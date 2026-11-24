@@ -200,8 +200,8 @@ test('setDocumentCookieDisabled', async () => {
 });
 
 test('setIdleOverride', async () => {
-  const start = `(async () => { const d = new IdleDetector(); window.__idle = []; d.onchange = () => __idle.push([d.userState, d.screenState]);
-    await d.start({ threshold: 60000 }); __idle.push(['started', d.userState, d.screenState]); window.__detector = d; })()`;
+  const start = `(async () => { const d = new IdleDetector(); const out = window.__idle = []; d.onchange = () => out.push([d.userState, d.screenState]);
+    await d.start({ threshold: 60000 }); out.push(['started', d.userState, d.screenState]); window.__detector = d; })()`;
   await both(
     async side => {
       await side.send('Emulation.setIdleOverride', { isUserActive: false, isScreenUnlocked: true });
@@ -212,6 +212,130 @@ test('setIdleOverride', async () => {
     side => side.send('Emulation.clearIdleOverride'),
     () => evaluate(`__idle.slice(-2)`)
   );
+});
+
+test('setIdleOverride changes a detector started before it', async () => {
+  await both(
+    async side => {
+      await evaluate(`(async () => { const d = new IdleDetector(); const out = window.__early = []; d.onchange = () => out.push([d.userState, d.screenState]);
+        await d.start({ threshold: 60000 }); window.__earlyDetector = d; })()`);
+      await side.send('Emulation.setIdleOverride', { isUserActive: false, isScreenUnlocked: false });
+      await evaluate(`new Promise(r => setTimeout(r, 200))`);
+    },
+    side => side.send('Emulation.clearIdleOverride'),
+    () => evaluate(`[__early.at(-1), __earlyDetector.userState, __earlyDetector.screenState]`)
+  );
+});
+
+test("two sessions: the time zone and locale are the first one's, the others are the latest's", async () => {
+  assert.ok(env);
+  // Each side's second session: Chrome's a CDP session of its own, ours one more agent session.
+  const chromeB = await t.page.createCDPSession();
+  await evaluate(`window.__second = window.DevtoolsAnywhere.createCdpSession()`);
+  const second = (side: Side) =>
+    side === t.chrome
+      ? (method: string, params: object) => chromeB.send(method as never, params as never)
+      : (method: string, params: object) =>
+          t.page.evaluate(
+            (m, p) =>
+              (window as unknown as { __second: { call(m: string, p: object): Promise<unknown> } }).__second.call(m, p),
+            method,
+            params
+          );
+  const outcome = (p: Promise<unknown>) =>
+    p.then(
+      () => 'ok',
+      (e: Error) => e.message.replace(/^Protocol error \([^)]*\): /, '')
+    );
+  const read = () =>
+    evaluate(`new Promise(r => navigator.geolocation.getCurrentPosition(p => r(p.coords.latitude), () => r(null), { timeout: 500 })).then(geo => ({
+      geo, zone: Intl.DateTimeFormat().resolvedOptions().timeZone, locale: Intl.DateTimeFormat().resolvedOptions().locale,
+      cookie: navigator.cookieEnabled, points: navigator.maxTouchPoints }))`);
+  const run = async (side: Side) => {
+    const a = (m: string, p: object) => (side.send as (m: string, p: object) => Promise<unknown>)(m, p);
+    const b = second(side);
+    const out: unknown[] = [];
+    for (const [send, n] of [
+      [a, 1],
+      [b, 2],
+    ] as const) {
+      out.push(
+        await outcome(send('Emulation.setTimezoneOverride', { timezoneId: n === 1 ? 'Asia/Tokyo' : 'Europe/Berlin' }))
+      );
+      out.push(await outcome(send('Emulation.setLocaleOverride', { locale: n === 1 ? 'ja' : 'de' })));
+      await send('Emulation.setGeolocationOverride', { latitude: n, longitude: 1, accuracy: 1 });
+      await send('Emulation.setDocumentCookieDisabled', { disabled: true });
+      await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: n + 1 });
+    }
+    out.push(await read());
+    out.push(await outcome(b('Emulation.setTimezoneOverride', { timezoneId: '' })));
+    out.push(await outcome(b('Emulation.setLocaleOverride', {})));
+    out.push(await read());
+    for (const [m, p] of [
+      ['Emulation.clearGeolocationOverride', {}],
+      ['Emulation.setTimezoneOverride', { timezoneId: '' }],
+      ['Emulation.setLocaleOverride', {}],
+      ['Emulation.setDocumentCookieDisabled', { disabled: false }],
+      ['Emulation.setTouchEmulationEnabled', { enabled: false }],
+    ] as const)
+      await a(m, p);
+    return out;
+  };
+  const chrome = await run(t.chrome);
+  await chromeB.detach();
+  const ours = await run(t.ours);
+  assert.deepEqual(ours, chrome);
+  assert.deepEqual(chrome.slice(0, 4), [
+    'ok',
+    'ok',
+    'Timezone override is already in effect',
+    'Another locale override is already in effect',
+  ]);
+});
+
+test('setDefaultBackgroundColorOverride on screen: behind a page without a background, not one with', async () => {
+  assert.ok(env);
+  const s = await openPage(env, []);
+  try {
+    const color = { r: 0, g: 128, b: 255, a: 1 };
+    /** The color Chrome paints at (5, 5), with the body's background `body`. */
+    const paint = async (body: string) => {
+      await s.page.evaluate(b => {
+        document.body.innerHTML = '';
+        document.body.style.cssText = 'margin:0;background:' + b;
+      }, body);
+      await s.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const shot = await s.chrome.send('Page.captureScreenshot', {
+        clip: { x: 0, y: 0, width: 10, height: 10, scale: 1 },
+      });
+      return s.page.evaluate(async d => {
+        const img = new Image();
+        img.src = 'data:image;base64,' + d;
+        await img.decode();
+        const canvas = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
+        const g = canvas.getContext('2d');
+        if (!g) throw new Error('no 2d context');
+        g.drawImage(img, 0, 0);
+        return [...g.getImageData(5, 5, 1, 1).data].slice(0, 3);
+      }, shot.data);
+    };
+    const results: unknown[] = [];
+    for (const side of [s.chrome, s.ours]) {
+      await side.send('Emulation.setDefaultBackgroundColorOverride', { color });
+      results.push([
+        await paint('none'),
+        await paint('rgb(200, 0, 0)'),
+        await s.page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor),
+      ]);
+      await side.send('Emulation.setDefaultBackgroundColorOverride', {});
+      results.push(await paint('none'));
+    }
+    assert.deepEqual(results[2], results[0]);
+    assert.deepEqual(results[3], results[1]);
+    assert.deepEqual((results[0] as unknown[])[0], [0, 128, 255]);
+  } finally {
+    await s.page.close();
+  }
 });
 
 test('setTouchEmulationEnabled', async () => {

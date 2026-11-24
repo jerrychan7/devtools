@@ -3,6 +3,7 @@
 // Inside the page iframe of shell mode, it connects the page's CDP session to the shell and shows
 // the shell element's F12 button in the page.
 import {
+  applyEarly,
   childTargets,
   createCdpSession,
   currentMediaRewrite,
@@ -37,6 +38,8 @@ if (!('DevtoolsAnywhere' in window)) {
   // Shell configs may only point where this script trusts (trust.ts).
   if (script?.src) setShellScriptUrl(script.src);
   const probe = installProbe();
+  // A reloaded page's emulation, before its scripts when the probe loaded this bundle for it.
+  applyEarly();
   if (script?.src) {
     setBundleUrl(script.src);
     // DevTools' own code is not one of the page's requests.

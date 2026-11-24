@@ -259,6 +259,9 @@ const fetched = (frame: Page | Frame): Promise<Omit<Seen, 'gray' | 'safeTop'>> =
     };
   });
 
+/** What the first script of the page sees too. */
+const FIRST = ['timeZone', 'locale', 'cookieEnabled', 'touchPoints', 'latitude'] as const;
+
 /** The fields of `actual` that `expected` names. */
 const picked = (actual: Seen, expected: Partial<Seen>) =>
   Object.fromEntries(Object.keys(expected).map(key => [key, actual[key as keyof Seen]]));
@@ -278,13 +281,30 @@ async function runSteps(
     const frame = await reload();
     const expected = ours ? Object.fromEntries(Object.entries(all).filter(([key]) => key !== 'sentUA')) : all;
     assert.deepEqual(picked(await seen(frame), expected), expected, `step ${i + 1}`);
+    // The page's first script saw them too (first-script.js), touch with its event handlers.
+    const early: Record<string, unknown> = Object.fromEntries(
+      FIRST.filter(key => key in all).map(key => [key, all[key]])
+    );
+    if ('touchPoints' in all) early['touchHandlers'] = (all.touchPoints ?? 0) > 0;
+    if (!Object.keys(early).length) continue;
+    const first = await waitFor(() =>
+      frame.evaluate(() => {
+        const f = (window as unknown as { __first?: Record<string, unknown> }).__first;
+        return f && f['latitude'] !== undefined ? f : null;
+      })
+    );
+    assert.deepEqual(
+      Object.fromEntries(Object.keys(early).map(key => [key, first[key]])),
+      early,
+      `step ${i + 1}, first script`
+    );
   }
 }
 
 test('Chrome: the settings survive a reload, the latest of each; turned off, they do not', async () => {
   assert.ok(env);
   const chrome = await env.browser.newPage();
-  await chrome.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/fixture.html');
+  await chrome.goto(env.baseUrl + '/tests/e2e/pages/first-script.html?reload-settings');
   const session = await chrome.createCDPSession();
   await session.send('Network.enable');
   await runSteps(

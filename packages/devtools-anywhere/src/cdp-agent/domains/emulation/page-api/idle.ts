@@ -1,8 +1,9 @@
 // Emulation.setIdleOverride: the states IdleDetector gives. As in Chrome (measured on 159), a detector
 // still needs the permission and start() to have them; once started, it reads the override's states,
-// and gets a `change` event each time they change, when the override is set or cleared too. Done by
-// the getters of IdleDetector.prototype, replaced while an override is set, and its start(), which
-// notes the detectors started.
+// and gets a `change` event each time they change, when the override is set or cleared too, one
+// started before the override as well. Done by the getters of IdleDetector.prototype and its start(),
+// which notes the detectors started, replaced once the agent is loaded (watchIdleDetectors): the
+// detectors started before that are not seen.
 import type { Protocol } from 'devtools-protocol';
 import { onWindows, type PageWindow } from './windows';
 
@@ -44,12 +45,6 @@ function apply(w: PageWindow) {
   const ctor = (w as unknown as { IdleDetector?: { prototype: object } }).IdleDetector;
   if (!ctor) return;
   const proto = ctor.prototype;
-  if (!override) {
-    const saved = originals.get(proto);
-    if (saved) for (const key of KEYS) if (saved[key]) Object.defineProperty(proto, key, saved[key]);
-    originals.delete(proto);
-    return;
-  }
   if (originals.has(proto)) return;
   const saved: Record<string, PropertyDescriptor> = {};
   for (const key of KEYS) {
@@ -89,7 +84,11 @@ function apply(w: PageWindow) {
 function notify() {
   for (const [detector, last] of started) {
     const now = states(detector);
-    if (now[0] === null) continue;
+    if (now[0] === null) {
+      // Stopped (its signal aborted): no longer told.
+      if (last[0] !== null) started.delete(detector);
+      continue;
+    }
     if (now[0] === last[0] && now[1] === last[1]) continue;
     started.set(detector, now);
     detector.dispatchEvent(new Event('change'));
@@ -105,9 +104,16 @@ export function setIdle(session: object, params: Protocol.Emulation.SetIdleOverr
     screen: params.isScreenUnlocked ? 'unlocked' : 'locked',
   };
   owner = params ? session : undefined;
-  onWindows('idle', apply);
   notify();
-  if (!override) started.clear();
+}
+
+/**
+ * Notes the detectors the page starts from now on, in each of its windows, so that an override set
+ * later changes them too, as in Chrome (measured on 159: a detector started before the override reads
+ * it and gets a change event). Without an override, they give the browser's states.
+ */
+export function watchIdleDetectors(): void {
+  onWindows('idle', apply);
 }
 
 /** The session ends: its override goes. */

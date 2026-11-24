@@ -7,6 +7,9 @@ import { onWindows, shadow, type PageWindow } from './windows';
 let disabled = false;
 let owner: object | undefined;
 
+/** Whether document.cookie is disabled. */
+export const cookiesDisabled = () => disabled;
+
 function apply(w: PageWindow) {
   shadow(
     w.document,

@@ -16,6 +16,11 @@ type Coords = Record<'accuracy' | 'latitude' | 'longitude', number> &
 /** The override now in effect: undefined for none, null for a position that is unavailable. */
 let override: Coords | null | undefined;
 let owner: object | undefined;
+/** The params of the override in effect, kept across reloads (early.ts). */
+let params: Protocol.Emulation.SetGeolocationOverrideRequest | undefined;
+
+/** The params of the override in effect, or undefined for none. */
+export const geolocationParams = () => params;
 
 const PERMISSION_DENIED = 1;
 const POSITION_UNAVAILABLE = 2;
@@ -141,13 +146,13 @@ function apply(w: PageWindow) {
 
 const inRange = (v: number, limit: number) => v >= -limit && v <= limit;
 
-/** Sets the override (`params`) or, with undefined, clears it. */
+/** Sets the override (`given`) or, with undefined, clears it. */
 export function setGeolocation(
   session: object,
-  params: Protocol.Emulation.SetGeolocationOverrideRequest | undefined
+  given: Protocol.Emulation.SetGeolocationOverrideRequest | undefined
 ): void {
-  if (params) {
-    const { latitude, longitude, accuracy } = params;
+  if (given) {
+    const { latitude, longitude, accuracy } = given;
     // Chrome checks the three it needs, and none of the others.
     if (
       (latitude !== undefined && !inRange(latitude, 90)) ||
@@ -162,10 +167,10 @@ export function setGeolocation(
             accuracy,
             latitude,
             longitude,
-            altitude: params.altitude ?? null,
-            altitudeAccuracy: params.altitudeAccuracy ?? null,
-            heading: params.heading ?? null,
-            speed: params.speed ?? null,
+            altitude: given.altitude ?? null,
+            altitudeAccuracy: given.altitudeAccuracy ?? null,
+            heading: given.heading ?? null,
+            speed: given.speed ?? null,
           };
     owner = session;
   } else {
@@ -173,6 +178,7 @@ export function setGeolocation(
     owner = undefined;
     watches.clear();
   }
+  params = given;
   onWindows('geolocation', apply);
   for (const watch of watches.values()) deliver(watch.w, watch.success, watch.error);
 }

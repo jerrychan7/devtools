@@ -55,3 +55,9 @@ export function shadow(target: object, key: PropertyKey, descriptor: PropertyDes
   if (descriptor) Object.defineProperty(target, key, { configurable: true, ...descriptor });
   else Reflect.deleteProperty(target, key);
 }
+
+/**
+ * The owner of what a reloaded page applies before its scripts (early.ts): no session's, which any
+ * session's command takes over.
+ */
+export const EARLY: object = {};

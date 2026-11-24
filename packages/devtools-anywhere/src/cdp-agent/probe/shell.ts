@@ -22,6 +22,14 @@ export const SHELL_MODE_KEY = 'devtools-anywhere:shell-mode';
  * keeps navigating the shell away), so that shell mode is not entered again in this tab. @internal
  */
 export const SHELL_REFUSED_KEY = 'devtools-anywhere:shell-refused';
+/**
+ * sessionStorage key of the emulation the page's scripts see that Chrome keeps across reloads (the
+ * time zone, locale, cookies disabled, touch, geolocation, default background): with it, the probe
+ * loads the bundle before the page's scripts, which applies it (page-api/early.ts).
+ *
+ * @internal
+ */
+export const EMULATION_KEY = 'devtools-anywhere:emulation';
 /** sessionStorage: when the shell was last written, to catch a page that navigates it away in a loop. */
 const SHELL_ENTRIES_KEY = 'devtools-anywhere:shell-entries';
 /** id of the page iframe in the shell document. @internal */

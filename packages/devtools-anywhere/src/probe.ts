@@ -39,6 +39,7 @@
 // in probe.iife.js) and `shell` query parameters, and kept while it answers that a shell in
 // another tab still uses it. The page's own workers are left alone.
 import {
+  EMULATION_KEY,
   cdnFrontendUrl,
   SHELL_KEY,
   SHELL_MODE_KEY,
@@ -138,6 +139,13 @@ if (bundle) probe.ownUrls.add(new URL(WORKER_SCRIPT, bundle).href);
 if (script?.src) probe.ownUrls.add(script.src);
 /** Whether this is the shell's top window, its document replaced with the shell by installProbe(). */
 const shellTop = window === top && readShellConfig() !== null;
+// Emulation that Chrome keeps across reloads, copied by the agent: the bundle applies it, loaded
+// here before the page's next script (page-api/early.ts). Only while the document is being parsed.
+try {
+  if (bundle && !shellTop && document.readyState === 'loading' && sessionStorage.getItem(EMULATION_KEY))
+    // An href has no quote in it.
+    document.write(`<script src="${bundle}"></script>`);
+} catch {}
 
 /** Whether `event` is a SHELL_REMOTE message from `source`, of this origin, not made up by a script. */
 const isRemoteMessage = (event: MessageEvent, source: MessageEventSource | null): event is MessageEvent<object> =>
