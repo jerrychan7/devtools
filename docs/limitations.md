@@ -33,7 +33,7 @@ Support, in the table below: "Supported" works as in Chrome; "Partly supported" 
 | Screenshots | Partly supported | `Page.captureScreenshot` is [rendered by snapDOM](#screenshots) and marked `approximate: true` |
 | Device mode | Partly supported | [In shell mode only, and it sets the size only](#device-mode) |
 | Fullscreen pages | Partly supported | [DevTools cannot be used while an element is fullscreen](#fullscreen-pages); Esc leaves fullscreen |
-| Rendering panel emulation | Partly supported | ["Emulate a focused page", auto dark mode and resetting the pinch zoom cannot be done](#rendering-emulation) and fail |
+| Rendering panel emulation | Partly supported | ["Emulate a focused page", auto dark mode, resetting the pinch zoom, disabling JavaScript and CPU throttling cannot be done](#rendering-emulation) and fail |
 | Emulated media | Partly supported | Media features and type [by rewriting the page's style sheets, `<source>` elements, image `sizes` and the queries `matchMedia()` gets](#emulated-media) |
 | Forced colors | Partly supported | [The system palette and the canvas as own style sheets, with the form controls only recoloured](#forced-colors) |
 | Emulated safe area insets | Partly supported | `env(safe-area-inset-*)` [read through custom properties in the page's style sheets and style attributes](#safe-area-insets) |
@@ -324,7 +324,9 @@ Not merged (off, or no probe in it):
 ### Rendering panel emulation
 
 - **"Emulate a focused page"**: cannot be done; turning it on fails. Why: using DevTools in the page really takes focus from its elements, and their `:focus` styles go.
-- **Auto dark mode and resetting the pinch zoom**: cannot be done either and fail.
+- **Auto dark mode and resetting the pinch zoom**: cannot be done either and fail. Why, for auto dark mode: Chrome darkens each element as it paints it, leaving computed styles alone, by rules a page cannot reproduce.
+- **Disabling JavaScript** (`Emulation.setScriptExecutionDisabled`): cannot be done; turning it on fails. Why: Chrome stops the page's timers and listeners at once and keeps its scripts from running after a reload; a page cannot stop its own scripts.
+- **CPU throttling** (`Emulation.setCPUThrottlingRate` above 1): cannot be done; it fails. Why: Chrome slows the page's script itself; a page cannot slow or preempt its own script.
 - Every command the page cannot carry out fails with "Not supported in the page: <why>"; those that could be done but are not yet are in the [roadmap](roadmap.md).
 
 <a id="emulated-media"></a>
