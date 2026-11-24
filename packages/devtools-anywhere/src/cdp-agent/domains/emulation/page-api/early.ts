@@ -7,7 +7,8 @@
 // (applyEarly), taking over what the early bundle wrapped, owned by no session until a session's
 // re-sent command takes it over. A session that ends takes its settings out of the copy, as it does out of the page.
 import type { Protocol } from 'devtools-protocol';
-import { EMULATION_KEY, readCopy, type EmulationCopy } from './early-handle';
+import { linkOpener } from './opener-link';
+import { copyHolder, readCopy, type EmulationCopy } from './early-handle';
 import { setDefaultBackground } from '../../page/render';
 import { paintDefaultBackground } from '../paint/default-background';
 import { cookiesDisabled, setCookieDisabled } from './cookies';
@@ -41,16 +42,14 @@ export function persist(): void {
   const geolocation = geolocationParams();
   if (geolocation) copy.geolocation = geolocation;
   if (background) copy.background = background;
-  try {
-    if (Object.keys(copy).length) sessionStorage.setItem(EMULATION_KEY, JSON.stringify(copy));
-    else sessionStorage.removeItem(EMULATION_KEY);
-  } catch {
-    // Storage that throws (or is full): the next document starts without, until the relay re-sends.
-  }
+  // Kept in memory, written to sessionStorage when the document goes (probe/early-copy.ts).
+  copyHolder().emulation = Object.keys(copy).length ? JSON.stringify(copy) : null;
 }
 
 /** Applies the copy, if any, before the page's scripts: called when the bundle runs. */
 export function applyEarly(): void {
+  // The time zone and locale shared with an opener or opened tab of the same site, another origin.
+  linkOpener();
   const copy = readCopy();
   if (!copy) return;
   try {

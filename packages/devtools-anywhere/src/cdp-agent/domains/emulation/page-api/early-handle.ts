@@ -1,19 +1,13 @@
 // What the early bundle (early-entry.ts) leaves for the agent: the copy of the emulation Chrome keeps
 // across reloads that both read, and the state of what the early bundle wrapped, which the agent's
 // modules take over instead of wrapping again. Imports a constant and types only.
+import { takeCopy, type CopyHolder } from '../../../probe/early-copy';
 import { PROBE_KEY } from '../../../probe/types';
 import type { GeoState } from './geolocation-realm';
 import type { IdleState } from './idle-realm';
 import type { Mask, TimeLocale } from './time-locale-realm';
 
-/**
- * sessionStorage key of the emulation the page's scripts see that Chrome keeps across reloads (the
- * time zone, locale, cookies disabled, touch, geolocation, default background): with it, the probe
- * loads the early bundle before the page's scripts, which applies it (early.ts).
- *
- * @internal
- */
-export const EMULATION_KEY = 'devtools-anywhere:emulation';
+export { EMULATION_KEY } from '../../../probe/early-copy';
 
 /** The copy kept in sessionStorage (early.ts writes it). */
 export interface EmulationCopy {
@@ -52,32 +46,33 @@ export function leaveHandle(w: object, handle: EarlyHandle): void {
   Object.defineProperty(w, HANDLE, { value: handle, configurable: true });
 }
 
-/**
- * Whether this document is the first of a tab another page opened with an opener (window.open()), which
- * the browser gives a copy of the opener's sessionStorage: the copy is then the opener's, not this tab's.
- */
-function opened(): boolean {
-  const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-  // The top page's window is meant: the copy is read there only (the early bundle and the agent's top).
-  return window.opener !== null && history.length === 1 && navigation?.type === 'navigate';
+/** The holder of the copy (the probe), or a holder of its own without one. */
+export function copyHolder(): CopyHolder {
+  // The top page's window is meant: the copy is the page document's (the early bundle and the agent's top).
+  const page = globalThis as Window & typeof globalThis;
+  const holder = (Reflect.get(page, PROBE_KEY) as CopyHolder | undefined) ?? (ownHolder ??= {});
+  takeCopy(page, holder);
+  return holder;
 }
+let ownHolder: CopyHolder | undefined;
 
 /**
- * The copy in sessionStorage, or null when there is none (or storage throws). In a tab the page opened,
- * the opener's copy is cut to what Chrome gives such a tab (measured on 159: the time zone and locale,
- * which a renderer's pages share; not cookies, touch nor geolocation), and kept so for its reloads.
+ * The copy (probe/early-copy.ts), or null when there is none. In a tab the page opened, the opener's is cut
+ * to what Chrome gives such a tab (measured on 159: the time zone and locale, which a renderer's pages
+ * share; not cookies, touch nor geolocation), and kept so for its reloads.
  */
 export function readCopy(): EmulationCopy | null {
+  const holder = copyHolder();
   try {
-    let copy = JSON.parse(sessionStorage.getItem(EMULATION_KEY) ?? 'null') as EmulationCopy | null;
+    let copy = JSON.parse(holder.emulation ?? 'null') as EmulationCopy | null;
     if (!copy || typeof copy !== 'object') return null;
-    if (opened()) {
+    if (holder.emulationOfOpener) {
       const { timeZone, locale } = copy;
       copy = {};
       if (timeZone) copy.timeZone = timeZone;
       if (locale) copy.locale = locale;
-      if (Object.keys(copy).length) sessionStorage.setItem(EMULATION_KEY, JSON.stringify(copy));
-      else sessionStorage.removeItem(EMULATION_KEY);
+      holder.emulation = Object.keys(copy).length ? JSON.stringify(copy) : null;
+      holder.emulationOfOpener = false;
     }
     return copy;
   } catch {

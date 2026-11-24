@@ -1,5 +1,6 @@
 import type { WorkerRegistry } from './workers';
 import type { NativeTable } from './natives';
+import type { CopyHolder } from './early-copy';
 
 /** Global key the probe is installed under, so the CDP agent can find an earlier probe. */
 export const PROBE_KEY = '__devtoolsAnywhereProbe__';
@@ -261,7 +262,7 @@ export interface TopNatives {
 }
 
 /** @internal */
-export interface Probe {
+export interface Probe extends CopyHolder {
   version: 1;
   /**
    * natives.ts's hide(): a proxy of a function of a window whose text Function.prototype.toString gives as

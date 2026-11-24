@@ -1,0 +1,265 @@
+// The copy of the emulation Chrome keeps across reloads, out of the page's sight (probe/early-copy.ts),
+// and the time zone and locale a tab shares with its opener of the same site but another origin
+// (domains/emulation/page-api/opener-link.ts), each compared with Chrome 159. Our side goes through the
+// remote server, as a remote DevTools would.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Page } from 'puppeteer-core';
+import { startRemoteServer, type RemoteServer } from '@devtools-anywhere/remote-server';
+import { startServer } from '../../playground/server.ts';
+import { launch, setUpAndTearDown } from '../support/browser.ts';
+import type { Env } from '../support/browser.ts';
+
+let env: Env | undefined;
+let remote: RemoteServer | undefined;
+/** The same files from another port: another origin of the same site. */
+let other: { url: string; close(): void } | undefined;
+
+setUpAndTearDown(
+  async () => {
+    env = await launch();
+    remote = await startRemoteServer({ port: 0, host: '127.0.0.1', token: false });
+    other = await startServer(0);
+  },
+  async () => {
+    await env?.close();
+    await remote?.close();
+    other?.close();
+  }
+);
+
+const KEY = 'devtools-anywhere:emulation';
+
+async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Promise<NonNullable<T>> {
+  const start = Date.now();
+  for (;;) {
+    const value = await Promise.resolve()
+      .then(get)
+      .catch(() => null);
+    if (value) return value;
+    if (Date.now() - start > timeout) throw new Error('timed out');
+    await new Promise(r => setTimeout(r, 100));
+  }
+}
+
+/** A stand-in remote DevTools client. */
+class Client {
+  private seq = 0;
+  private readonly answers = new Map<number, (message: unknown) => void>();
+  readonly socket: WebSocket;
+  private constructor(socket: WebSocket) {
+    this.socket = socket;
+    socket.onmessage = event => {
+      const message: unknown = JSON.parse(String(event.data));
+      const id: unknown = typeof message === 'object' && message !== null ? Reflect.get(message, 'id') : undefined;
+      if (typeof id === 'number') this.answers.get(id)?.(message);
+    };
+  }
+  static async connect(url: string) {
+    const socket = new WebSocket(url);
+    await new Promise((resolve, reject) => {
+      socket.onopen = resolve;
+      socket.onerror = reject;
+    });
+    return new Client(socket);
+  }
+  call(method: string, params: object = {}) {
+    const id = ++this.seq;
+    this.socket.send(JSON.stringify({ id, method, params }));
+    return new Promise(resolve => this.answers.set(id, resolve));
+  }
+}
+
+/** A page to drive and its side: Chrome's (a CDP session) or ours (the remote server). */
+interface Driven {
+  page: Page;
+  send(method: string, params: object): Promise<unknown>;
+  /** Reloads the page, and waits until it takes commands again. */
+  reload(): Promise<void>;
+  close(): Promise<void>;
+}
+
+/** Opens `path` (with a tag of its own) on `base` for `side`. */
+async function drive(ours: boolean, base: string, tag: string): Promise<Driven> {
+  assert.ok(env && remote);
+  const at = new URL(remote.url).origin;
+  const page = await env.browser.newPage();
+  await page.goto(
+    ours
+      ? `${base}/tests/e2e/pages/remote-page.html?local&reload-settings&${tag}&remote=${encodeURIComponent(at + '/')}`
+      : `${base}/tests/e2e/pages/first-script.html?reload-settings&${tag}`
+  );
+  if (!ours) {
+    const session = await page.createCDPSession();
+    return {
+      page,
+      send: (method, params) => session.send(method as 'Network.enable', params),
+      reload: async () => void (await page.reload()),
+      close: async () => {
+        await session.detach();
+        await page.close();
+      },
+    };
+  }
+  const listed = await waitFor(async () => {
+    const list: { url: string; webSocketDebuggerUrl: string }[] = await (await fetch(`${at}/json/list`)).json();
+    return list.find(t => t.url.includes(tag));
+  });
+  const client = await Client.connect(listed.webSocketDebuggerUrl);
+  const ready = () =>
+    waitFor(
+      async () => !JSON.stringify(await client.call('Runtime.evaluate', { expression: '1' })).includes('"error"')
+    );
+  return {
+    page,
+    send: async (method, params) => {
+      const answer = JSON.stringify(await client.call(method, params));
+      assert.doesNotMatch(answer, /"error"/, `${method}: ${answer}`);
+    },
+    reload: async () => {
+      const before = await page.evaluate(() => performance.timeOrigin);
+      await page.reload();
+      // Polled: a wait in the page that was there is lost with it.
+      await waitFor(() =>
+        page.evaluate(
+          t => performance.timeOrigin !== t && document.readyState === 'complete' && !!window.DevtoolsAnywhere,
+          before
+        )
+      );
+      await ready();
+    },
+    close: async () => {
+      client.socket.close();
+      await page.close();
+    },
+  };
+}
+
+const zone = (page: Page) => page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+const seesKey = (page: Page) =>
+  page.evaluate(k => Object.keys(sessionStorage).includes(k) || sessionStorage.getItem(k) !== null, KEY);
+
+/** The key the page sees, and what its first script saw, across a reload and a back/forward cache restore. */
+async function hidden(ours: boolean) {
+  assert.ok(env);
+  const d = await drive(ours, env.baseUrl, ours ? 'hidden-ours' : 'hidden-chrome');
+  const out: unknown[] = [];
+  await d.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' });
+  out.push(await seesKey(d.page));
+  await d.reload();
+  out.push(
+    await seesKey(d.page),
+    await d.page.evaluate(() => (window as unknown as { __first: { timeZone: string } }).__first.timeZone)
+  );
+  // Away and back: from the back/forward cache when the browser keeps the page there.
+  await d.page.evaluate(() => {
+    addEventListener('pageshow', e => Reflect.set(window, '__restored', [e.persisted, Object.keys(sessionStorage)]));
+  });
+  await d.page.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/fixture.html?away');
+  await d.page.goBack();
+  out.push(await seesKey(d.page), await zone(d.page));
+  const restored = (await d.page.evaluate(() => Reflect.get(window, '__restored'))) as [boolean, string[]] | undefined;
+  out.push(restored ? restored[1].includes(KEY) : false);
+  await d.send('Emulation.setTimezoneOverride', { timezoneId: '' });
+  await d.close();
+  return out;
+}
+
+test('the page never sees the copy, and its next document still applies it first', async () => {
+  const chrome = await hidden(false);
+  assert.deepEqual(chrome, [false, false, 'Asia/Tokyo', false, 'Asia/Tokyo', false]);
+  assert.deepEqual(await hidden(true), chrome);
+});
+
+test('restored from the back/forward cache, the page does not see the copy either', async () => {
+  assert.ok(env);
+  const page = await env.browser.newPage();
+  try {
+    const url = env.baseUrl + '/tests/e2e/pages/early-probe.html?reload-settings';
+    await page.goto(url);
+    // The copy as the agent leaves it, then a load that takes it.
+    await page.evaluate(k => sessionStorage.setItem(k, JSON.stringify({ timeZone: 'Asia/Tokyo' })), KEY);
+    await page.reload();
+    const first = await page.evaluate(() => (window as unknown as { __first: { timeZone: string } }).__first.timeZone);
+    await page.evaluate(() => {
+      addEventListener('pageshow', e =>
+        Reflect.set(window, '__restored', [e.persisted, sessionStorage.getItem('devtools-anywhere:emulation')])
+      );
+    });
+    // Away and back, until the browser restores it from the cache (a busy browser may evict it).
+    let restored: unknown;
+    for (let i = 0; i < 3; i++) {
+      await page.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/fixture.html?away' + i);
+      await page.goBack();
+      restored = await page.evaluate(() => Reflect.get(window, '__restored'));
+      if (Array.isArray(restored) && restored[0] === true) break;
+      if (!restored)
+        await page.evaluate(() => {
+          addEventListener('pageshow', e =>
+            Reflect.set(window, '__restored', [e.persisted, sessionStorage.getItem('devtools-anywhere:emulation')])
+          );
+        });
+    }
+    const seen = await seesKey(page);
+    // A new document again (not from the cache): its first script still gets it.
+    await page.goto(url + '&again');
+    const again = await page.evaluate(() => (window as unknown as { __first: { timeZone: string } }).__first.timeZone);
+    assert.deepEqual(
+      [first, restored, seen, again, await seesKey(page)],
+      ['Asia/Tokyo', [true, null], false, 'Asia/Tokyo', false]
+    );
+  } finally {
+    await page.close();
+  }
+});
+
+/** What a tab opened on `target` sees of its opener's time zone and locale: at once, live, after the opener reloads. */
+async function openedOn(ours: boolean, target: string, tag: string) {
+  assert.ok(env);
+  const d = await drive(ours, env.baseUrl, tag);
+  await d.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' });
+  await d.send('Emulation.setLocaleOverride', { locale: 'de-DE' });
+  const created = new Promise<Page | null>(resolve => env?.browser.once('targetcreated', t => resolve(t.page())));
+  const path = ours
+    ? `/tests/e2e/pages/remote-page.html?local&reload-settings&${tag}-opened&remote=${encodeURIComponent(new URL(remote?.url ?? '').origin + '/')}`
+    : `/tests/e2e/pages/first-script.html?reload-settings&${tag}-opened`;
+  await d.page.evaluate(url => void window.open(url), target + path);
+  const tab = await created;
+  assert.ok(tab);
+  await tab.waitForFunction(() => document.readyState === 'complete');
+  const settled = async (expected: string) => {
+    // Ours hears it by message: given a few hellos to arrive. Chrome's are there at once.
+    await waitFor(async () => (await zone(tab)) === expected || null, 5000).catch(() => {});
+    return [await zone(tab), await tab.evaluate(() => Intl.DateTimeFormat().resolvedOptions().locale)];
+  };
+  const out: unknown[] = [await settled('Asia/Tokyo')];
+  await d.send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Berlin' });
+  out.push(await settled('Europe/Berlin'));
+  await d.reload();
+  await d.send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Paris' });
+  out.push(await settled('Europe/Paris'));
+  await d.send('Emulation.setTimezoneOverride', { timezoneId: '' });
+  await d.send('Emulation.setLocaleOverride', {});
+  out.push(await settled(Intl.DateTimeFormat().resolvedOptions().timeZone));
+  await tab.close();
+  await d.close();
+  return out;
+}
+
+test('a tab of the same site, another origin, shares its opener’s time zone and locale, as in Chrome', async () => {
+  assert.ok(other);
+  // The same host, another port.
+  const target = other.url.replace('127.0.0.1', new URL(env?.baseUrl ?? '').hostname);
+  const chrome = await openedOn(false, target, 'site-chrome');
+  assert.deepEqual(chrome[1], ['Europe/Berlin', 'de-DE']);
+  assert.deepEqual(await openedOn(true, target, 'site-ours'), chrome);
+});
+
+test('a tab of another site does not', async () => {
+  assert.ok(other && env);
+  const host = new URL(env.baseUrl).hostname === 'localhost' ? '127.0.0.1' : 'localhost';
+  const target = other.url.replace(new URL(other.url).hostname, host);
+  const chrome = await openedOn(false, target, 'cross-chrome');
+  assert.notEqual((chrome[0] as string[])[0], 'Asia/Tokyo');
+  assert.deepEqual(await openedOn(true, target, 'cross-ours'), chrome);
+});

@@ -39,8 +39,8 @@
 // in probe.iife.js) and `shell` query parameters, and kept while it answers that a shell in
 // another tab still uses it. The page's own workers are left alone.
 import {
-  EMULATION_KEY,
   cdnFrontendUrl,
+  takeCopy,
   SHELL_KEY,
   SHELL_MODE_KEY,
   SHELL_PAGE_ID,
@@ -143,8 +143,11 @@ const shellTop = window === top && readShellConfig() !== null;
 // bundle and small, applies what scripts see of it, loaded here before the page's next script (the
 // agent takes it over once loaded: page-api/early.ts). Only while the document is being parsed. Were
 // the browser to block it (a cross-site script written on a slow network), the agent applies it later.
+// The copy is the page document's: the top window's, or in shell mode the page iframe's; out of the
+// page's sight from here (probe/early-copy.ts).
+if ((window === top && !shellTop) || shellPage) takeCopy(window, probe);
 try {
-  if (bundle && !shellTop && document.readyState === 'loading' && sessionStorage.getItem(EMULATION_KEY)) {
+  if (bundle && !shellTop && document.readyState === 'loading' && probe.emulation) {
     const early = new URL(EARLY_SCRIPT, bundle).href;
     probe.ownUrls.add(early);
     // An href has no quote in it.

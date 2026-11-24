@@ -23,7 +23,7 @@ import { CLIENT_TAB } from './messages';
 export * from './types';
 export * from './shell';
 // The copy of the emulation that the early bundle applies (domains/emulation/page-api/early.ts).
-export { EMULATION_KEY } from '../domains/emulation/page-api/early-handle';
+export { EMULATION_KEY, takeCopy } from './early-copy';
 export { cdnFrontendUrl } from './trust';
 export { keep } from './network';
 
