@@ -37,6 +37,7 @@
     "./probe.iife.js": "./dist/probe.iife.js",
     "./devtools-anywhere-early.iife.js": "./dist/devtools-anywhere-early.iife.js",
     "./devtools-anywhere-service-worker.js": "./dist/devtools-anywhere-service-worker.js",
+    "./devtools-anywhere-worker.js": "./dist/devtools-anywhere-worker.js",
     "./snapdom.js": "./dist/snapdom.js",
     "./accessibility.js": "./dist/accessibility.js"
   },

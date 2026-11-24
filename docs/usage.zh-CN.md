@@ -256,7 +256,7 @@ npx -p @devtools-anywhere/remote-server devtools-anywhere-remote
 
 | 包 | 内容 |
 |---|---|
-| `devtools-anywhere` | `probe.iife.js`、`devtools-anywhere.iife.js`（组件）、`devtools-anywhere-service-worker.js`、`snapdom.js`、`accessibility.js`、`chromium-html.css`（及 `chromium-html.LICENSE.txt`）；组件、事件和各属性的 TypeScript 类型。没有可以 import 的模块 |
+| `devtools-anywhere` | `probe.iife.js`、`devtools-anywhere.iife.js`（组件）、`devtools-anywhere-early.iife.js`（刷新后在页面脚本之前应用模拟）、`devtools-anywhere-worker.js`（专用 Worker 启动时带的 agent）、`devtools-anywhere-service-worker.js`、`snapdom.js`、`accessibility.js`、`chromium-html.css`（及 `chromium-html.LICENSE.txt`）；组件、事件和各属性的 TypeScript 类型。没有可以 import 的模块 |
 | `@devtools-anywhere/devtools-frontend` | 前端，英文和中文界面 |
 | `@devtools-anywhere/devtools-frontend-locales` | 其余 80 种界面语言；和前端放在同一目录。缺少的语言退回英文 |
 | `@devtools-anywhere/vite-plugin` | Vite 插件 |
