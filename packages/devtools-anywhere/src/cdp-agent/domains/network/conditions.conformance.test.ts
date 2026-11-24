@@ -167,6 +167,71 @@ describe('Network conditions', () => {
     );
   });
 
+  test('overrideNetworkState offline only changes what the page is told', async () => {
+    const state = async (side: Side) => {
+      await side.send('Network.overrideNetworkState', { ...ONLINE, offline: true });
+      const during = await t.page.evaluate(() => navigator.onLine);
+      await side.send('Network.overrideNetworkState', ONLINE);
+      return { during, after: await t.page.evaluate(() => navigator.onLine) };
+    };
+    assert.deepEqual(await state(t.ours), await state(t.chrome));
+    const { chrome } = await compare(
+      side => side.send('Network.overrideNetworkState', { ...ONLINE, offline: true }),
+      side => side.send('Network.overrideNetworkState', ONLINE),
+      'override-state'
+    );
+    assert.deepEqual(chrome.failures, [undefined, undefined, undefined]);
+  });
+
+  test('requests and navigator.onLine are set apart, by the commands that set each', async () => {
+    const rule = (urlPattern: string, offline: boolean) => ({ ...ONLINE, urlPattern, offline });
+    const run = async (side: Side) => {
+      const byRule = (params: Protocol.Network.EmulateNetworkConditionsByRuleRequest) =>
+        side.send('Network.emulateNetworkConditionsByRule', params);
+      const emulate = (offline: boolean) => side.send('Network.emulateNetworkConditions', { ...ONLINE, offline });
+      const override = (offline: boolean) => side.send('Network.overrideNetworkState', { ...ONLINE, offline });
+      const cases: Record<string, () => Promise<unknown>> = {
+        ruleWithoutPattern: () => byRule({ matchedNetworkConditions: [rule('', true)] }),
+        ruleMatching: () => byRule({ matchedNetworkConditions: [rule('*://*:*/api/*', true)] }),
+        topLevelNoMatch: () => byRule({ offline: true, matchedNetworkConditions: [rule('*://*:*/nomatch*', false)] }),
+        topLevelMatch: () => byRule({ offline: true, matchedNetworkConditions: [rule('*://*:*/api/*', false)] }),
+        topLevelNoRules: () => byRule({ offline: true, matchedNetworkConditions: [] }),
+        rulesAfterOffline: async () => {
+          await emulate(true);
+          await byRule({ matchedNetworkConditions: [] });
+        },
+        onlineStateAfterOffline: async () => {
+          await emulate(true);
+          await override(false);
+        },
+        onlineAfterOfflineState: async () => {
+          await override(true);
+          await emulate(false);
+        },
+        onlineAfterRules: async () => {
+          await byRule({ offline: true, matchedNetworkConditions: [rule('', false)] });
+          await emulate(false);
+        },
+      };
+      const seen: Record<string, unknown> = {};
+      for (const [name, setUp] of Object.entries(cases)) {
+        await setUp();
+        seen[name] = await t.page.evaluate(async () => ({
+          fetch: await fetch('/api/echo?slots').then(
+            r => r.status,
+            () => 'failed'
+          ),
+          onLine: navigator.onLine,
+        }));
+        await byRule({ matchedNetworkConditions: [] });
+        await emulate(false);
+        await override(false);
+      }
+      return seen;
+    };
+    assert.deepEqual(await run(t.ours), await run(t.chrome));
+  });
+
   test('setExtraHTTPHeaders replaces the request headers of the page', async () => {
     const run = async (side: Side) => {
       await side.clear();

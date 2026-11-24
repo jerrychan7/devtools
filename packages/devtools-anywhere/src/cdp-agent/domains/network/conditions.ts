@@ -30,8 +30,13 @@ interface Settings {
   wildcards: RegExp[];
   headers: Record<string, string>;
   cacheDisabled: boolean;
-  /** Offline for every request (true), for those matching the rules' patterns, or not at all. */
+  /**
+   * Which requests fail as offline: every one (true), none, or by the first rule matching them
+   * (emulateNetworkConditionsByRule). Chrome keeps it apart from what navigator.onLine says.
+   */
   offline: boolean | Protocol.Network.NetworkConditions[];
+  /** What navigator.onLine says: set by emulateNetworkConditions and overrideNetworkState only. */
+  toldOffline: boolean;
   userAgent?: Protocol.Network.SetUserAgentOverrideRequest | undefined;
 }
 
@@ -162,7 +167,7 @@ function applyNavigator() {
   const all = [...sessions.values()];
   // The latest session's, as the last command wins in Chrome.
   const ua = all.reverse().find(s => s.userAgent)?.userAgent;
-  const offline = all.some(s => s.offline === true);
+  const offline = all.some(isOffline);
   const values: Record<string, unknown> = {};
   if (ua) {
     const slash = ua.userAgent.indexOf('/');
@@ -191,7 +196,10 @@ function applyNavigator() {
     }
 }
 
-/** Whether the page was offline for every request, to tell it when that changes. */
+/** Whether the session tells the page it is offline. */
+const isOffline = (s: Settings) => s.toldOffline;
+
+/** Whether the page was told it is offline, to tell it when that changes. */
 let wasOffline = false;
 
 /** Whether the frame registry is watched for new documents, which get the overrides too. */
@@ -209,7 +217,7 @@ function update(probe: Probe) {
       if (type !== 'detached' && sessions.size) applyNavigator();
     });
   }
-  const offline = [...sessions.values()].some(s => s.offline === true);
+  const offline = [...sessions.values()].some(isOffline);
   if (offline !== wasOffline) {
     wasOffline = offline;
     for (const frame of frames) frame.document.defaultView?.dispatchEvent(new Event(offline ? 'offline' : 'online'));
@@ -229,6 +237,7 @@ export function registerConditions(session: CdpSession, probe: Probe) {
     wildcards: [],
     headers: {},
     cacheDisabled: false,
+    toldOffline: false,
     offline: false,
   };
   /** Changes this session's settings and applies them. */
@@ -269,19 +278,20 @@ export function registerConditions(session: CdpSession, probe: Probe) {
     // these with no throttling on every connection, which succeeds.
     emulateNetworkConditions: (params: Protocol.Network.EmulateNetworkConditionsRequest) => {
       if (throttles(params)) throw new CdpError(NO_THROTTLING);
-      set({ offline: params.offline });
+      set({ offline: params.offline, toldOffline: params.offline });
     },
+    // Chrome fails no request with it: only navigator.onLine and the online and offline events change.
     overrideNetworkState: (params: Protocol.Network.OverrideNetworkStateRequest) => {
       if (throttles(params)) throw new CdpError(NO_THROTTLING);
-      set({ offline: params.offline });
+      set({ toldOffline: params.offline });
     },
     emulateNetworkConditionsByRule: (params: Protocol.Network.EmulateNetworkConditionsByRuleRequest) => {
       const rules = params.matchedNetworkConditions;
       if (rules.some(throttles)) throw new CdpError(NO_THROTTLING);
-      // Rules without a pattern are for every request: offline for the page as a whole.
-      set({
-        offline: params.offline || (rules.every(c => !c.urlPattern) ? rules.some(c => c.offline) : rules),
-      });
+      // In Chrome, the rules replace what emulateNetworkConditions set for requests, not
+      // navigator.onLine; a request matching none goes out, and the top-level offline is only
+      // for the requests that match one.
+      set({ offline: rules.map(c => ({ ...c, offline: c.offline || !!params.offline })) });
       return { ruleIds: rules.map((_, i) => `rule-${i}`) };
     },
   });
