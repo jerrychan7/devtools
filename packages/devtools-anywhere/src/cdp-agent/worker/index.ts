@@ -133,6 +133,8 @@ function start(url: string, module: boolean) {
   // they would before its first listener.
   let ready = !module && !waiting;
   const held: MessageEvent[] = [];
+  /** A held message is being given to the worker's listeners: not to hold again. */
+  let releasing = false;
   let control: MessagePort | undefined;
   let loaded = false;
   w.addEventListener('message', event => {
@@ -163,7 +165,7 @@ function start(url: string, module: boolean) {
       guard(() => connect(port, state));
       return;
     }
-    if (!ready) {
+    if (!ready && !releasing) {
       event.stopImmediatePropagation();
       held.push(event);
     }
@@ -216,18 +218,35 @@ function start(url: string, module: boolean) {
     control?.postMessage({ loaded: 1 } satisfies PortMessage);
   };
   /** The page's messages held so far, to the module's listeners now, in their order. */
+  // One a task, as the browser delivers them, so that what one message's listener awaits settles
+  // before the next; those that come meanwhile wait behind them.
+  let draining = false;
   const release = () => {
-    if (ready) return;
-    ready = true;
-    for (const event of held.splice(0))
-      w.dispatchEvent(
-        new MessageEvent(event.type, {
-          data: event.data,
-          ports: [...event.ports],
-          origin: event.origin,
-          lastEventId: event.lastEventId,
-        })
-      );
+    if (ready || draining) return;
+    draining = true;
+    const next = () => {
+      const event = held.shift();
+      if (!event) {
+        ready = true;
+        draining = false;
+        return;
+      }
+      releasing = true;
+      try {
+        w.dispatchEvent(
+          new MessageEvent(event.type, {
+            data: event.data,
+            ports: [...event.ports],
+            origin: event.origin,
+            lastEventId: event.lastEventId,
+          })
+        );
+      } finally {
+        releasing = false;
+      }
+      setTimeout(next);
+    };
+    next();
   };
   /** Runs the page's classic script, then gives it the messages held while the worker waited. */
   const runClassic = () => {
