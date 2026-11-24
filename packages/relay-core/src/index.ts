@@ -54,6 +54,11 @@ const field = (params: unknown, name: string): unknown =>
  * The other settings of a session Chrome keeps across reloads (measured): each command's slot,
  * where a later one replaces it (Network's and Emulation's user agent are one override, and so
  * are offline's commands), and whether its params turn the setting off, which is then not kept.
+ * Chrome has two of the last (the conditions of requests: emulateNetworkConditions and its rules;
+ * navigator.onLine: emulateNetworkConditions and overrideNetworkState), the page's agent one
+ * offline state, the last set: the slot is the agent's, so that a new instance has what the last
+ * one had. Kept too, with nothing of the page's to re-send: touch emulation, focus emulation and
+ * the auto dark mode (no-ops or rejected here).
  */
 const KEPT = new Map<string, { slot: string; off: (params: unknown) => boolean }>(
   Object.entries({
@@ -81,6 +86,8 @@ const KEPT = new Map<string, { slot: string; off: (params: unknown) => boolean }
     },
     'Emulation.setEmulatedVisionDeficiency': { slot: 'vision', off: params => field(params, 'type') === 'none' },
     'Emulation.setSafeAreaInsetsOverride': { slot: 'safeArea', off: params => isEmpty(field(params, 'insets')) },
+    'Emulation.setEmitTouchEventsForMouse': { slot: 'emitTouch', off: params => field(params, 'enabled') !== true },
+    'Network.enableReportingApi': { slot: 'reporting', off: params => field(params, 'enable') !== true },
   })
 );
 

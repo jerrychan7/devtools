@@ -177,6 +177,8 @@ test('a new page instance is sent, before the enables, the settings Chrome keeps
   // One override with Network's, as in Chrome: the latest holds.
   take('Emulation.setUserAgentOverride', { userAgent: 'E' });
   take('Emulation.setEmulatedMedia', { media: 'print' });
+  take('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
+  take('Network.enableReportingApi', { enable: true });
   // Rejected: the one before stays.
   take('Network.setBlockedURLs', { urls: 5 }, { error: { code: -32602, message: 'Invalid' } });
   relay.delivered.length = 0;
@@ -188,6 +190,8 @@ test('a new page instance is sent, before the enables, the settings Chrome keeps
     ['Network.emulateNetworkConditions', { offline: true, ...conditions }],
     ['Emulation.setUserAgentOverride', { userAgent: 'E' }],
     ['Emulation.setEmulatedMedia', { media: 'print' }],
+    ['Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' }],
+    ['Network.enableReportingApi', { enable: true }],
     ['Network.enable', {}],
   ]);
   // Turned off, they are not sent again (offline by the other command of its slot); one the page
@@ -198,6 +202,8 @@ test('a new page instance is sent, before the enables, the settings Chrome keeps
   take('Network.overrideNetworkState', { offline: false, ...conditions });
   take('Network.setUserAgentOverride', { userAgent: '' });
   take('Emulation.setEmulatedMedia', { media: '', features: [] });
+  take('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+  take('Network.enableReportingApi', { enable: false });
   relay.hide();
   relay.fromClient({ id: ++id, method: 'Network.setBlockedURLs', params: { urls: ['*b*'] } });
   relay.delivered.length = 0;
