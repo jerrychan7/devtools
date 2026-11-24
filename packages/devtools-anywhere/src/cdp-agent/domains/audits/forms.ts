@@ -38,13 +38,27 @@ export function findFormIssues(doc: Document, form: AddFormIssue) {
   for (const same of ids.values()) {
     if (same.length > 1) for (const el of same) form('FormDuplicateIdForInputError', el, 'id');
   }
+  // Chrome checks a label's `for` once per form autofill extracts (each outermost form with
+  // controls, and the controls outside any form): a name in that form makes it
+  // FormLabelForNameError, otherwise FormLabelForMatchesNonExistingIdError, so with two forms
+  // a label naming a control by name gets both.
+  const groups = new Map<Element | null, Set<string>>();
+  for (const el of controls) {
+    let owner: Element | null = (el as HTMLInputElement).form;
+    for (let up = owner?.parentElement?.closest('form'); up; up = up.parentElement?.closest('form')) owner = up;
+    const names = groups.get(owner) ?? new Set<string>();
+    names.add(el.getAttribute('name') ?? '');
+    groups.set(owner, names);
+  }
   for (const label of doc.querySelectorAll('label')) {
+    if (label.control) continue;
     const target = label.getAttribute('for');
     if (target === null) {
-      if (!label.control) form('FormLabelHasNeitherForNorNestedInputError', label, '');
-    } else if (!doc.getElementById(target)) {
-      const byName = controls.some(el => el.getAttribute('name') === target);
-      form(byName ? 'FormLabelForNameError' : 'FormLabelForMatchesNonExistingIdError', label, 'for');
+      if (controls.length) form('FormLabelHasNeitherForNorNestedInputError', label, '');
+    } else {
+      for (const names of groups.values()) {
+        form(names.has(target) ? 'FormLabelForNameError' : 'FormLabelForMatchesNonExistingIdError', label, 'for');
+      }
     }
   }
 }
