@@ -24,7 +24,7 @@ mergedFrames.registerRoutes('Network', {
 });
 
 /** What one session asked for. */
-interface Settings {
+export interface Settings {
   patterns: Protocol.Network.BlockPattern[];
   /** setBlockedURLs' deprecated `urls`, as regular expressions. */
   wildcards: RegExp[];
@@ -41,6 +41,9 @@ interface Settings {
 }
 
 const sessions = new Map<CdpSession, Settings>();
+
+/** Told every session's settings each time they change (sw-conditions.ts). */
+export const settingsListeners = new Set<(all: Settings[]) => void>();
 
 /** Whether a URLPattern string matches `url`; one that does not parse matches nothing. */
 function matches(pattern: string, url: string): boolean {
@@ -208,6 +211,7 @@ let watchingFrames = false;
 /** Applies what the sessions now ask for: the probe's hook, the navigator, online and offline events. */
 function update(probe: Probe) {
   probe.intercept = sessions.size ? intercept : undefined;
+  for (const listener of settingsListeners) listener([...sessions.values()]);
   applyNavigator();
   // Chrome overrides the navigator of every document of the target, the iframes' that come or
   // navigate later too: here, once the registry finds them.

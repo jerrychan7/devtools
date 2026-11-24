@@ -23,6 +23,12 @@
 // the page that requested them; the probe adds them to its records. Cross-origin, ranged and
 // non-GET requests pass through untouched, so the page's behavior does not change.
 //
+// It applies DevTools' network conditions (blocked URLs, offline, extra headers, the cache disabled) to the
+// requests of the shell's page and its workers, which the probe's fetch() and XHR hooks do not see: the agent posts
+// them (cdp-agent/domains/network/sw-conditions.ts). A request DevTools blocks or has offline fails as in Chrome,
+// and the page is told how; headers go only where the request's mode lets a worker add them. Requests served from
+// the memory cache never reach the worker.
+//
 // A page's own scripts cannot be paused, so in the same-origin scripts it passes through, each
 // `debugger` statement is replaced by a statement of the same length calling a function the probe defines,
 // which logs a warning with the stack instead. Lines and columns stay as they were. The Sources
@@ -46,7 +52,13 @@ declare const DEVTOOLS_ANYWHERE_REWRITE_BUILD: string;
 // The lexer alone (through the rewrite): the agent's entry points would bring DOM code into the worker.
 import { RewriteCache, cacheStore } from './debugger-rewrite/cache';
 import { rewriteDebugger } from './debugger-rewrite/rewrite';
-import { RESPONSE_DETAILS, type ResponseDetails } from './cdp-agent/probe/messages';
+import {
+  NETWORK_CONDITIONS,
+  RESPONSE_DETAILS,
+  type NetworkConditions,
+  type ResponseDetails,
+} from './cdp-agent/probe/messages';
+import { conditionsFor } from './cdp-agent/probe/sw-conditions';
 import { REWRITE_CACHE, SHELL_HANDSHAKE, SHELL_QUERY } from './shell-messages';
 
 const params = new URL(self.location.href).searchParams;
@@ -106,15 +118,53 @@ self.addEventListener('message', event => {
     event.waitUntil(shellOpen().then(open => port.postMessage(open)));
     return;
   }
-  if (!(source instanceof Client) || event.data?.type !== SHELL_HANDSHAKE) return;
+  if (!(source instanceof Client)) return;
+  if (event.data?.type === NETWORK_CONDITIONS) {
+    event.waitUntil(storeConditions(event.data as NetworkConditions));
+    return;
+  }
+  if (event.data?.type !== SHELL_HANDSHAKE) return;
   event.waitUntil(
-    loadShells().then(async ids => {
-      ids.add(source.id);
-      const cache = await caches.open(SHELL_CACHE);
-      await cache.put(shellKey(source.id), new Response(''));
-    })
+    Promise.all([
+      loadShells().then(async ids => {
+        ids.add(source.id);
+        const cache = await caches.open(SHELL_CACHE);
+        await cache.put(shellKey(source.id), new Response(''));
+      }),
+      // A new shell is a new DevTools, which sends its own conditions.
+      storeConditions(undefined),
+    ])
   );
 });
+
+/**
+ * What DevTools changes about the page's requests (cdp-agent/domains/network/sw-conditions.ts), as the agent last
+ * posted it: kept in the Cache API, as the worker may be restarted at any time, and kept while the page reloads,
+ * until its new agent posts them again. `current` is what is known synchronously, to decide in the fetch event
+ * whether to answer a request at all; undefined until loaded.
+ */
+let current: NetworkConditions | null | undefined;
+const conditionsKey = new URL('/__devtools-anywhere-conditions', self.location.href).href;
+const conditionsLoaded = caches
+  .open(SHELL_CACHE)
+  .then(cache => cache.match(conditionsKey))
+  .then(response => response?.json() as Promise<NetworkConditions> | undefined)
+  .catch(() => undefined)
+  .then(stored => (current === undefined ? (current = stored ?? null) : current));
+
+/** Whether the conditions change anything. */
+const active = (c: NetworkConditions | null | undefined): c is NetworkConditions =>
+  !!c &&
+  (c.cacheDisabled ||
+    Object.keys(c.headers).length > 0 ||
+    c.sessions.some(s => s.patterns.length || s.wildcards.length || s.offline !== false));
+
+async function storeConditions(conditions: NetworkConditions | undefined) {
+  current = active(conditions) ? conditions : null;
+  const cache = await caches.open(SHELL_CACHE);
+  if (current) await cache.put(conditionsKey, new Response(JSON.stringify(current)));
+  else await cache.delete(conditionsKey);
+}
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', event =>
@@ -128,28 +178,112 @@ self.addEventListener('activate', event =>
   )
 );
 
+/** Same-origin subresources whose details are reported (see `report`). */
+const reported = (request: Request) =>
+  DESTINATIONS.has(request.destination) &&
+  request.method === 'GET' &&
+  !request.headers.has('range') &&
+  new URL(request.url).origin === self.location.origin;
+
 self.addEventListener('fetch', event => {
   const request = event.request;
   if (!probe) return;
-  if (request.mode === 'navigate') {
-    // Only iframe navigations: top-level pages pass through untouched.
-    if (request.destination !== 'iframe') return;
-    event.respondWith(
-      shellOpen().then(open => (open ? inject(request, probe, event.resultingClientId) : fetch(request)))
-    );
-  } else if (
-    DESTINATIONS.has(request.destination) &&
-    request.method === 'GET' &&
-    !request.headers.has('range') &&
-    new URL(request.url).origin === self.location.origin
-  ) {
-    event.respondWith(
-      Promise.all([shellOpen(), self.clients.get(event.clientId)]).then(([open, client]) =>
-        open && client?.frameType !== 'top-level' ? report(event, client?.type === 'window') : fetch(request)
-      )
-    );
-  }
+  const navigation = request.mode === 'navigate';
+  // Only iframe navigations: top-level pages pass through untouched.
+  if (navigation && request.destination !== 'iframe') return;
+  // Other requests only while DevTools changes requests (or before that is known): passed through otherwise.
+  if (!navigation && !reported(request) && current !== undefined && !active(current)) return;
+  event.respondWith(handle(event, probe));
 });
+
+/**
+ * Answers a request the shell's page (or a worker of it) makes: as DevTools' conditions have it (failed, or
+ * with headers added and the HTTP cache bypassed), the page given the probe, the subresource reported.
+ */
+async function handle(event: FetchEvent, probeUrl: string): Promise<Response> {
+  const request = event.request;
+  const navigation = request.mode === 'navigate';
+  const [open, client] = await Promise.all([
+    shellOpen(),
+    navigation ? undefined : self.clients.get(event.clientId),
+    conditionsLoaded,
+  ]);
+  // Navigations carry no clientId: an iframe navigation is checked against the shells alone.
+  if (!open || client?.frameType === 'top-level') return fetch(request);
+  const conditions = active(current) ? current : undefined;
+  if (conditions) {
+    const failure = failureOf(conditions, request, client);
+    if (failure) {
+      // Resource Timing has an entry for a failed subresource of a window (status 0), not for a worker's script:
+      // the page's record of it is failed in turn (probe/network.ts), if the message comes first. Posted right
+      // before the error, it was measured to arrive after the entry: the error waits a little.
+      if (client?.type === 'window' && !navigation && !WORKER_SCRIPTS.has(request.destination)) {
+        client.postMessage({
+          type: RESPONSE_DETAILS,
+          url: request.url,
+          requestHeaders: headersToObject(request.headers),
+          status: 0,
+          statusText: '',
+          responseHeaders: {},
+          ...failure,
+        } satisfies ResponseDetails);
+        await new Promise(resolve => setTimeout(resolve, FAILURE_DELAY));
+      }
+      // A network error has EventSource reconnect (readyState 0); Chrome's block closes it (2), as a response
+      // other than 200 does.
+      if (failure.blockedReason && request.headers.get('accept') === 'text/event-stream')
+        return new Response(null, { status: 204 });
+      return Response.error();
+    }
+  }
+  const changed = conditions ? withConditions(request, conditions) : request;
+  if (navigation) return inject(changed, probeUrl, event.resultingClientId);
+  if (reported(request)) return report(event, changed, client?.type === 'window');
+  return fetch(changed);
+}
+
+const WORKER_SCRIPTS = new Set(['worker', 'sharedworker']);
+/** How long a failed request waits for the page to get the message saying so (milliseconds). */
+const FAILURE_DELAY = 10;
+
+/**
+ * How Chrome fails a request DevTools blocks (Network.setBlockedURLs) or has offline, if it does. Blocking holds
+ * for a page's subresources, fetch(), beacons and EventSource, not for navigations, workers' scripts or what
+ * workers request; offline for all of them.
+ */
+function failureOf(
+  conditions: NetworkConditions,
+  request: Request,
+  client: Client | undefined
+): Pick<ResponseDetails, 'errorText' | 'blockedReason'> | undefined {
+  const { blocked, offline } = conditionsFor(conditions.sessions, request.url);
+  const blockable =
+    request.mode !== 'navigate' && !WORKER_SCRIPTS.has(request.destination) && client?.type === 'window';
+  if (blocked && blockable) return { errorText: '', blockedReason: 'inspector' };
+  if (offline) return { errorText: 'net::ERR_INTERNET_DISCONNECTED' };
+  return undefined;
+}
+
+/**
+ * The request with DevTools' extra headers and the HTTP cache bypassed, as far as a worker can: headers only on
+ * same-origin requests whose mode lets them through (not no-cors ones: style sheets, scripts and images of
+ * markup), and only GET and HEAD requests, which have no body to carry over. A navigation's request rebuilt is a
+ * same-origin one, so a cross-origin navigation is left as it is.
+ */
+function withConditions(request: Request, conditions: NetworkConditions): Request {
+  const sameOrigin = new URL(request.url).origin === self.location.origin;
+  if ((request.method !== 'GET' && request.method !== 'HEAD') || (request.mode === 'navigate' && !sameOrigin))
+    return request;
+  const init: RequestInit = {};
+  const entries = Object.entries(conditions.headers);
+  if (entries.length && sameOrigin && request.mode !== 'no-cors') {
+    const headers = new Headers(request.headers);
+    for (const [name, value] of entries) headers.set(name, value);
+    init.headers = headers;
+  }
+  if (conditions.cacheDisabled && request.cache !== 'only-if-cached') init.cache = 'reload';
+  return Object.keys(init).length ? new Request(request, init) : request;
+}
 
 const headersToObject = (headers: Headers) => Object.fromEntries(headers.entries());
 
@@ -158,8 +292,7 @@ const headersToObject = (headers: Headers) => Object.fromEntries(headers.entries
  * (kept alive by `waitUntil`): the message still arrives before the request's Resource Timing
  * entry, which only exists once the page has read the response.
  */
-async function report(event: FetchEvent, fromWindow: boolean): Promise<Response> {
-  const request = event.request;
+async function report(event: FetchEvent, request: Request, fromWindow: boolean): Promise<Response> {
   const original = await fetch(request);
   const integrityUrls = probed.get(event.clientId);
   const response =

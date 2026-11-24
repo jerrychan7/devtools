@@ -1,4 +1,4 @@
-// Messages the probe gets from shell mode's Service Worker (service-worker.ts). No DOM types: the worker is
+// Messages between the agent and shell mode's Service Worker (service-worker.ts). No DOM types: the worker is
 // type-checked with the WebWorker library.
 /** Type of the message shell mode's Service Worker posts the page with what it saw of a request. */
 export const RESPONSE_DETAILS = 'devtools-anywhere:response';
@@ -10,4 +10,32 @@ export interface ResponseDetails {
   status: number;
   statusText: string;
   responseHeaders: Record<string, string>;
+  /** Set when the worker failed the request (DevTools blocked it, or has the page offline), as Chrome reports it. */
+  errorText?: string;
+  blockedReason?: 'inspector';
+}
+
+/**
+ * Type of the message the agent posts shell mode's Service Worker with what DevTools changes about the page's
+ * requests (Network.setBlockedURLs, offline, setExtraHTTPHeaders, setCacheDisabled): the worker applies it to the
+ * requests it sees, which the probe's fetch() and XHR hooks do not (sw-conditions.ts).
+ */
+export const NETWORK_CONDITIONS = 'devtools-anywhere:network-conditions';
+
+/** What one DevTools session blocks and has offline. */
+export interface SessionConditions {
+  /** setBlockedURLs' `urlPatterns`: URLPattern strings, the first match deciding. */
+  patterns: { urlPattern: string; block: boolean }[];
+  /** setBlockedURLs' `urls`, as the sources of regular expressions. */
+  wildcards: string[];
+  /** Offline for every request (true), for those matching a rule's URLPattern (the first match deciding), or not. */
+  offline: boolean | { urlPattern?: string | undefined; offline: boolean }[];
+}
+
+/** That message: every session's conditions, the headers they add, and whether one disabled the cache. */
+export interface NetworkConditions {
+  type: typeof NETWORK_CONDITIONS;
+  sessions: SessionConditions[];
+  headers: Record<string, string>;
+  cacheDisabled: boolean;
 }

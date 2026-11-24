@@ -152,9 +152,16 @@ function observeResources(sink: NetworkSink, w: Realm, serviceWorkerUrl: string 
     container.addEventListener('message', event => {
       const data: unknown = event.data;
       if (!data || typeof data !== 'object' || !isOurs(event.source)) return;
-      const { type, url, requestHeaders, status, statusText, responseHeaders } = data as Record<string, unknown>;
+      const { type, url, requestHeaders, status, statusText, responseHeaders, errorText, blockedReason } =
+        data as Record<string, unknown>;
       if (type !== RESPONSE_DETAILS || typeof url !== 'string') return;
       const patch: Partial<ProbeRequest> = {};
+      // Failed by the worker (DevTools' conditions): its Resource Timing entry has status 0.
+      if (typeof errorText === 'string') {
+        patch.state = 'failed';
+        patch.errorText = errorText;
+        if (blockedReason === 'inspector') patch.blockedReason = blockedReason;
+      }
       const req = headers(requestHeaders);
       if (req) patch.requestHeaders = req;
       if (typeof status === 'number') patch.status = status;
