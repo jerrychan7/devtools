@@ -329,3 +329,43 @@ test('in shell mode, a tab the page opens of its origin has its time zone at onc
   assert.deepEqual(chrome, ['Asia/Tokyo', 'Europe/Berlin']);
   assert.deepEqual(await openedInShell(true, 'shell-ours'), chrome);
 });
+
+/** The times (ms after the open) of our messages the opener at `openerUrl` hears in 6s from a tab with the agent it opens. */
+async function hellosTo(openerUrl: string, tag: string) {
+  assert.ok(env && remote);
+  const page = await env.browser.newPage();
+  // Before any listener of the page or of the agent.
+  await page.evaluateOnNewDocument(() => {
+    const seen: number[] = [];
+    Reflect.set(window, '__seen', seen);
+    addEventListener(
+      'message',
+      e => JSON.stringify(e.data).includes('__devtoolsAnywhereTimeLocale__') && seen.push(performance.now()),
+      true
+    );
+  });
+  await page.goto(openerUrl);
+  const created = new Promise<Page | null>(resolve => env?.browser.once('targetcreated', t => resolve(t.page())));
+  const opened = await page.evaluate(
+    url => [performance.now(), void window.open(url)][0] as number,
+    `${env.baseUrl}/tests/e2e/pages/remote-page.html?local&${tag}&remote=${encodeURIComponent(new URL(remote.url).origin + '/')}`
+  );
+  const tab = await created;
+  await new Promise(r => setTimeout(r, 6000));
+  const seen = await page.evaluate(() => Reflect.get(window, '__seen') as number[]);
+  await tab?.close();
+  await page.close();
+  return seen.map(t => t - opened);
+}
+
+test('the opened tab says hello only to an opener of its site, and less often once it answered', async () => {
+  assert.ok(env && other && remote);
+  const host = new URL(env.baseUrl).hostname;
+  // Another site, without the agent: Chrome posts nothing there, and nor do we.
+  const crossSite = `${env.baseUrl.replace(host, host === 'localhost' ? '127.0.0.1' : 'localhost')}/packages/devtools-anywhere/test-support/fixture.html`;
+  assert.deepEqual(await hellosTo(crossSite, 'hello-cross'), []);
+  // The same site with the agent, which answers: a hello every three seconds after that.
+  const sameSite = `${other.url.replace('127.0.0.1', host)}/tests/e2e/pages/remote-page.html?local&hello-opener&remote=${encodeURIComponent(new URL(remote.url).origin + '/')}`;
+  const seen = await hellosTo(sameSite, 'hello-same');
+  assert.ok(seen.length >= 1 && seen.length <= 4, `hellos at ${seen.join(', ')}`);
+});

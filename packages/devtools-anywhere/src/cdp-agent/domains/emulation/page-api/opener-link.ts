@@ -4,8 +4,9 @@
 // 127.0.0.1 across ports share them; a.localhost and b.localhost, localhost and 127.0.0.1 do not). Here the
 // two say them to each other with postMessage: the opened tab to its opener (window.opener), the opener to
 // the tabs that said hello to it, whose opener it is. Only a time zone and a locale are taken, only from
-// that window, and only when it is of the same site; the opened tab says hello again every second, so
-// that a reloaded opener learns of it. The opened tab's first scripts run before the opener's answer comes.
+// that window, and only when it is of the same site. The opened tab says hello only to its referrer's
+// origin, when of its site: every second until the opener answers, then every three, so that a reloaded
+// opener learns of it. The opened tab's first scripts run before the opener's answer comes.
 import { EARLY } from './windows';
 import { currentTimeLocale, setLocale, setTimeZone, timeLocaleListeners } from './time-locale';
 import type { TimeLocale } from './time-locale-realm';
@@ -13,6 +14,7 @@ import type { TimeLocale } from './time-locale-realm';
 /** Marks our messages. */
 const TAG = '__devtoolsAnywhereTimeLocale__';
 const HELLO_EVERY = 1000;
+const HELLO_ANSWERED = 3000;
 
 interface Message {
   [TAG]: 1;
@@ -137,11 +139,28 @@ export function linkOpener(): void {
   timeLocaleListeners.add(say);
   const opener = page.opener as Window | null;
   if (!opener || !otherOrigin(opener)) return;
-  // A hello says nothing: sent to whatever origin the opener has, which answers if of this site.
+  // The opener's origin, before it answers: the referrer's (cross-origin, the browser's default policy
+  // sends the origin). A hello goes to that origin only, and only when it is of this site: a window of
+  // another origin there, or another site, gets none. None without a referrer (a policy of no-referrer).
+  const target = referrerOrigin();
+  if (!target || target === location.origin || !sameSite(target)) return;
+  // Every second until the opener answers, then less often: its new document, once it reloads, learns
+  // of this tab from the next hello.
   const hello = () => {
-    if (opener.closed) return clearInterval(timer);
-    opener.postMessage(message({ hello: 1 }), '*');
+    if (opener.closed) return;
+    opener.postMessage(message({ hello: 1 }), openerOrigin ?? target);
+    setTimeout(hello, openerOrigin ? HELLO_ANSWERED : HELLO_EVERY);
   };
-  const timer = setInterval(hello, HELLO_EVERY);
   hello();
+}
+
+/** The origin of this document's referrer, or undefined. */
+function referrerOrigin(): string | undefined {
+  try {
+    const get = Object.getOwnPropertyDescriptor(page.Document.prototype, 'referrer')?.get;
+    const origin = new URL(get?.call(page.document) as string).origin;
+    return origin === 'null' ? undefined : origin;
+  } catch {
+    return undefined;
+  }
 }

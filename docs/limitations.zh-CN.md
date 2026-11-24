@@ -345,7 +345,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **Chrome**：改变浏览器告诉页面的值。
 - **devtools-anywhere**：包装页面的 API，给出同样的值：`navigator.geolocation`、`Date` 和 `Intl`（以及专用 Worker 的时区和语言区域）、`document.cookie` 和 `navigator.cookieEnabled`、`IdleDetector`、`maxTouchPoints`、pointer 和 hover 媒体特性以及触摸事件属性；页面没有背景时在其下方画出默认背景色。刷新后借助为刷新保留的副本（见下）和一个小的提前脚本，在页面脚本之前生效；`sessionStorage` 不可用时，等 agent 加载后才生效。默认背景色画在根元素的 `::before` 上（页面自己给 `::before` 写了样式时改用 `::after`），所以 `getComputedStyle(html, '::before')` 读到的是我们的值；两个都被页面用了时，改画在根元素自身的背景上，`getComputedStyle(html)` 会读到它。原因：其他能画在页面下方的办法都要加元素，页面的 DOM 查询会看到。
 - **为刷新保留的副本**：页面的第一个脚本把它从 `sessionStorage` 取出，在 `pagehide` 时写回，页面看不到它；只有页面自己的 `pagehide` 监听器能看到，因为它们在我们之后执行。标签页的渲染进程崩溃时副本会丢失，之后设置要等 agent 加载后才生效。原因：渲染进程没了就无法再写存储，而页面自己的 `pagehide` 监听器之后，页面里已没有能再运行的时机。
-- **同站不同源的被打开标签页**：Chrome 让 `window.open` 打开的标签页立即带上打开者的时区和语言区域，包括它最早的脚本。这里同站但不同源（例如另一个端口）的标签页通过 `postMessage` 在约一秒内拿到，所以它最早的脚本看到的是真实值。原因：这样的标签页无法同步读取打开者（`window.opener.document` 会抛错），两个源都能同步读取的存储只有 cookie，而 cookie 页面可见且会随请求发送。
+- **同站不同源的被打开标签页**：Chrome 让 `window.open` 打开的标签页立即带上打开者的时区和语言区域，包括它最早的脚本。这里同站但不同源（例如另一个端口）的标签页通过 `postMessage` 在约一秒内拿到，所以它最早的脚本看到的是真实值。原因：这样的标签页无法同步读取打开者（`window.opener.document` 会抛错），两个源都能同步读取的存储只有 cookie，而 cookie 页面可见且会随请求发送。被打开的标签页只向其 referrer 的源打招呼，所以引用策略不发送 referrer（`no-referrer`）的打开者与它不共享。原因：标签页读不到打开者的源，而发往任意源的招呼会被其他站点页面的监听器收到。
 
 <a id="rendering-emulation"></a>
 
