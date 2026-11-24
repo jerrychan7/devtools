@@ -37,6 +37,25 @@ export interface NetworkSink {
  */
 const NOWHERE = '//0.0.0.0:1/';
 
+/** EventSources' attempts that failed before opening, waiting for their Resource Timing entry. */
+const refused = new WeakSet<ProbeRequest>();
+
+/**
+ * Ends an attempt that failed before opening as Chrome does: finished when the source refused a
+ * response (an error status, another type), failed otherwise (CORS, no response). Resource Timing
+ * gives such a response's start, not its status: 0 (another origin's start too, without
+ * Timing-Allow-Origin).
+ */
+function settleRefused(rec: ProbeRequest, entry: PerformanceResourceTiming, update: Update) {
+  refused.delete(rec);
+  update(
+    rec,
+    entry.responseStart
+      ? { state: 'done', status: entry.responseStatus, endTime: now() }
+      : { state: 'failed', errorText: 'net::ERR_FAILED', endTime: now() }
+  );
+}
+
 /** Marks a hooked window (its global object: a navigation may replace it), with what tags its requests. */
 const HOOKED = Symbol();
 
@@ -202,11 +221,14 @@ function observeResources(sink: NetworkSink, w: Realm, serviceWorkerUrl: string 
       return;
     // An EventSource's requests and beacons are hooked too: a beacon's entry completes its record.
     if (entry.startTime >= hooked && entry.initiatorType !== 'navigation') {
-      const own = requests.find(
-        r => r.url === entry.name && (r.type === 'EventSource' || (r.type === 'Ping' && r.state === 'pending'))
-      );
+      const own =
+        requests.find(r => r.url === entry.name && refused.has(r)) ??
+        requests.find(
+          r => r.url === entry.name && (r.type === 'EventSource' || (r.type === 'Ping' && r.state === 'pending'))
+        );
       if (own) {
-        if (own.type === 'Ping')
+        if (refused.has(own)) settleRefused(own, entry, update);
+        else if (own.type === 'Ping')
           update(own, {
             state: 'done',
             responseTime: (entry.responseStart || entry.responseEnd) + shift,
@@ -457,13 +479,20 @@ function hookEventSource(track: Track, update: Update, listen: Listen, probe: Pr
         mimeType: 'text/event-stream',
       })
     );
-    // A stream that ended is reconnected (readyState 0): its request finished.
-    listen.call(es, 'error', () =>
-      end(
-        es,
-        current.get(es)?.state === 'headers' ? { state: 'done' } : { state: 'failed', errorText: 'net::ERR_FAILED' }
-      )
-    );
+    // A stream that ended is reconnected (readyState 0): its request finished. An attempt that
+    // failed before opening is a request of its own, as each retry; one that closed the source is
+    // settled by its Resource Timing entry (settleRefused).
+    listen.call(es, 'error', () => {
+      const rec = current.get(es) ?? start();
+      if (rec.state === 'pending' && es.readyState === 2) {
+        // Its Resource Timing entry tells what failed: now, or once it comes.
+        current.delete(es);
+        refused.add(rec);
+        const entry = w.performance.getEntriesByName(rec.url).pop() as PerformanceResourceTiming | undefined;
+        if (entry && entry.startTime + w.performance.timeOrigin >= rec.startTime + performance.timeOrigin)
+          settleRefused(rec, entry, update);
+      } else end(es, rec.state === 'headers' ? { state: 'done' } : { state: 'failed', errorText: 'net::ERR_FAILED' });
+    });
     return es;
   });
   const proto = ES.prototype;

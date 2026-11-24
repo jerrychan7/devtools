@@ -31,6 +31,13 @@ setUpAndTearDown(
     server = http.createServer((req, res) => {
       hits.push(`${req.method} ${req.url}`);
       const cors = { 'access-control-allow-origin': '*' };
+      // Sources that fail before they open. Timing-Allow-Origin gives the page the status.
+      const bad = /^\/bad-(\w+)/.exec(req.url ?? '')?.[1];
+      const timed = { ...cors, 'timing-allow-origin': '*' };
+      if (bad === 'status') return void res.writeHead(404, timed).end('missing');
+      if (bad === 'type') return void res.writeHead(200, { ...timed, 'content-type': 'text/plain' }).end('data: x\n\n');
+      if (bad === 'cors') return void res.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: x\n\n');
+      if (bad === 'closed') return void req.socket.destroy();
       if (req.url?.startsWith('/sse')) {
         res.writeHead(200, { ...cors, 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
         res.write('retry: 300\n\ndata: one\n\n');
@@ -134,9 +141,16 @@ async function on(side: Side, setup: keyof typeof SETUPS, marker: string, code: 
   return { seen, events, hits: sent() };
 }
 
-async function compare(setup: keyof typeof SETUPS, name: string, code: string) {
+/** `known` turns Chrome's result into what the page can know of it, where it cannot know all. */
+async function compare(
+  setup: keyof typeof SETUPS,
+  name: string,
+  code: string,
+  known?: (chrome: Awaited<ReturnType<typeof on>>, ours: Awaited<ReturnType<typeof on>>) => void
+) {
   const chrome = await on(t.chrome, setup, `mk-${name}-${setup}-c`, code);
   const ours = await on(t.ours, setup, `mk-${name}-${setup}-o`, code);
+  known?.(chrome, ours);
   assert.deepEqual(ours, chrome);
   return chrome;
 }
@@ -194,6 +208,33 @@ describe('sendBeacon, EventSource and WebSocket', () => {
       await compare(setup, 'ws', WEB_SOCKET);
     });
   }
+
+  for (const bad of ['status', 'type', 'cors', 'closed'])
+    test(`EventSource failing before it opens: ${bad}`, async () => {
+      await compare(
+        'normal',
+        `es-${bad}`,
+        `new Promise(resolve => {
+          const log = [];
+          const es = new EventSource('OTHER/bad-${bad}?MARK');
+          es.onopen = () => log.push('open');
+          es.onerror = () => {
+            log.push('error ' + es.readyState);
+            if (es.readyState === 2 || log.length > 2) resolve(log), es.close();
+          };
+        })`,
+        (chrome, ours) => {
+          for (const e of chrome.events) {
+            // The page is not given the status of a response the source refused: ours is 0.
+            if (e.name === 'responseReceived') e.status = 0;
+            // Nor the net error of a connection closed without a response.
+            if (e.errorText === 'net::ERR_EMPTY_RESPONSE') e.errorText = 'net::ERR_FAILED';
+          }
+          // The source retries every 3 s: the server may get one more before it is closed.
+          if (bad === 'closed') chrome.hits = ours.hits = Math.min(chrome.hits, ours.hits, 3);
+        }
+      );
+    });
 
   test('the hooked classes and functions look like the browser’s', async () => {
     // What a page sees of them, in the test page and in one without devtools-anywhere.
