@@ -116,8 +116,6 @@ if (bundle && frontend && window === top && !readShellConfig() && shellByDefault
 }
 
 const probe = installProbe();
-// Dedicated workers get an agent of their own, from next to the bundle (cdp-agent/probe/workers.ts).
-if (bundle && !probe.workers) probe.workers = hookWorkers(window, bundle);
 // The worker agent's script, which each worker is started from (its Resource Timing entry): not the page's request.
 if (bundle) probe.ownUrls.add(new URL(WORKER_SCRIPT, bundle).href);
 // The probe's own request is DevTools', not the page's: left out of the Network panel.
@@ -151,6 +149,9 @@ const isShellWorker = (scriptUrl: string | undefined) => {
   const params = new URL(scriptUrl).searchParams;
   return !!params.get('probe')?.endsWith(`/${PROBE_SCRIPT}`) && params.has('shell');
 };
+// Dedicated workers get an agent of their own, from next to the bundle (cdp-agent/probe/workers.ts).
+if (bundle && !probe.workers)
+  probe.workers = hookWorkers(window, bundle, probe.fetch, worker => isShellWorker(worker.scriptURL));
 /**
  * Asks the worker whether a shell (maybe in another tab) still uses it. No answer within a
  * second (an older or stuck worker) counts as no.

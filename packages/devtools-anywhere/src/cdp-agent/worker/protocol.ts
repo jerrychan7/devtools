@@ -32,4 +32,10 @@ export interface PortMessage {
   loaded?: 1;
   /** Worker → page: the worker closed itself. */
   closed?: 1;
+  /**
+   * Worker → page: the page's script failed, as the browser tells the page with an error event on
+   * the Worker: a plain Event (the script failed to load, or a module to parse), or an ErrorEvent
+   * of these fields.
+   */
+  failed?: { message?: string; filename?: string; lineno?: number; colno?: number };
 }
