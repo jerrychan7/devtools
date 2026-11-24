@@ -339,6 +339,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 
 - **「模拟页面处于焦点」**：做不到，开启时返回错误。原因：在页面里使用 DevTools 时，焦点真的会离开页面元素，`:focus` 样式随之消失。
 - **自动深色模式、双指缩放重置**：同样做不到，返回错误。自动深色模式的原因：Chrome 在绘制时逐个元素换算颜色，计算样式不变，换算规则页面无法复现。
+- **刷新后的触摸模拟**：`document.createEvent('TouchEvent')` 返回的事件已经初始化，可以直接派发；Chrome 的未初始化，派发前会抛 InvalidStateError。原因：脚本造不出未初始化的事件。
 - **禁用 JavaScript**（`Emulation.setScriptExecutionDisabled`）：做不到，开启时返回错误。原因：Chrome 会立即停住页面的计时器和监听器，刷新后也不让页面脚本运行；页面停不住自己的脚本。
 - **CPU 限速**（`Emulation.setCPUThrottlingRate` 大于 1）：做不到，返回错误。原因：Chrome 直接放慢页面脚本的执行；页面无法放慢或抢占自己的脚本。
 - 页面做不到的命令一律返回错误「Not supported in the page: <原因>」；能做但还没做的见[路线图](roadmap.zh-CN.md)。

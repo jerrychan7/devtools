@@ -339,6 +339,7 @@ Not merged (off, or no probe in it):
 
 - **"Emulate a focused page"**: cannot be done; turning it on fails. Why: using DevTools in the page really takes focus from its elements, and their `:focus` styles go.
 - **Auto dark mode and resetting the pinch zoom**: cannot be done either and fail. Why, for auto dark mode: Chrome darkens each element as it paints it, leaving computed styles alone, by rules a page cannot reproduce.
+- **Touch emulation after a reload**: `document.createEvent('TouchEvent')` returns an event that is already initialized and can be dispatched, where Chrome's throws InvalidStateError until initialized. Why: script cannot create an uninitialized event.
 - **Disabling JavaScript** (`Emulation.setScriptExecutionDisabled`): cannot be done; turning it on fails. Why: Chrome stops the page's timers and listeners at once and keeps its scripts from running after a reload; a page cannot stop its own scripts.
 - **CPU throttling** (`Emulation.setCPUThrottlingRate` above 1): cannot be done; it fails. Why: Chrome slows the page's script itself; a page cannot slow or preempt its own script.
 - Every command the page cannot carry out fails with "Not supported in the page: <why>"; those that could be done but are not yet are in the [roadmap](roadmap.md).
