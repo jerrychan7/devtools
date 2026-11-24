@@ -278,4 +278,35 @@ describe('Audits form issues', () => {
       ],
     ]);
   });
+
+  test('a shadow root attached to an element already in the page is checked, as in Chrome', async () => {
+    const empty = (k: string) => `FormEmptyIdAndNameAttributesForInputError ${k} `;
+    const base = [empty('base')];
+    // No other change to the page: only the new root and what is put in it, in the same task as
+    // attachShadow or a later one, open or closed.
+    await expectSteps([
+      [
+        `document.body.insertAdjacentHTML('beforeend',
+          '<form><input data-k="base"></form><div id="h1"></div><div id="h2"></div><div id="h3"></div><div id="h4"></div>')`,
+        base,
+      ],
+      [
+        `document.getElementById('h1').attachShadow({ mode: 'open' }).innerHTML = '<input data-k="open-same">'`,
+        [...base, empty('open-same')],
+      ],
+      [
+        `document.getElementById('h2').attachShadow({ mode: 'closed' }).innerHTML = '<input data-k="closed-same">'`,
+        [...base, empty('open-same'), empty('closed-same')],
+      ],
+      [
+        `window.openLater = document.getElementById('h3').attachShadow({ mode: 'open' });
+         window.closedLater = document.getElementById('h4').attachShadow({ mode: 'closed' })`,
+        [...base, empty('open-same'), empty('closed-same')],
+      ],
+      [
+        `openLater.innerHTML = '<input data-k="open-later">'; closedLater.innerHTML = '<input data-k="closed-later">'`,
+        [...base, empty('open-same'), empty('closed-same'), empty('open-later'), empty('closed-later')],
+      ],
+    ]);
+  });
 });
