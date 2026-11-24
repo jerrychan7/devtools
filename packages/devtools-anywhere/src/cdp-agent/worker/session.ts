@@ -91,7 +91,7 @@ export function openSession(session: CdpSession, state: WorkerState, settings: S
 
   /** `replayed`: made before the session enabled Runtime, which Chrome sends without previews. */
   const sendConsole = (call: ConsoleCall, replayed = false) => {
-    const callFrames = framesOf(call.stack).slice(1);
+    const callFrames = framesOf(call.stack);
     session.emit('Runtime.consoleAPICalled', {
       type: call.type,
       args: call.args.map(arg =>

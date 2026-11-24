@@ -5,6 +5,7 @@
 // one session per client that attaches the worker's target.
 import { CLASSIC, HELLO, MODULE, type PortMessage, UP, WORKER_SCRIPT } from './protocol';
 import { parseStack } from '../core/stack';
+import { hookConsole } from './console';
 import { noSettings, type Wg, WorkerNetwork } from './network';
 import { openSession, type ConsoleCall, type WorkerState } from './session';
 import { CdpSession } from '../core/session';
@@ -38,11 +39,15 @@ function start(url: string, module: boolean) {
 
   const consoleCalls: ConsoleCall[] = [];
   const consoleListeners = new Set<(call: ConsoleCall) => void>();
-  hookConsole(call => {
-    consoleCalls.push(call);
-    if (consoleCalls.length > 1000) consoleCalls.shift();
-    consoleListeners.forEach(listener => listener(call));
-  });
+  hookConsole(
+    console,
+    call => {
+      consoleCalls.push(call);
+      if (consoleCalls.length > 1000) consoleCalls.shift();
+      consoleListeners.forEach(listener => listener(call));
+    },
+    guard
+  );
   const state: WorkerState = {
     url,
     network: undefined,
@@ -250,39 +255,6 @@ function rebaseUrls(resolve: (url: string) => string) {
     });
     Object.defineProperty(ctor.prototype, 'constructor', { value: proxy, writable: true, configurable: true });
     Reflect.set(w, name, proxy);
-  }
-}
-
-const CONSOLE_TYPES: Record<string, ConsoleCall['type']> = {
-  log: 'log',
-  info: 'info',
-  warn: 'warning',
-  error: 'error',
-  debug: 'debug',
-  dir: 'dir',
-  dirxml: 'dirxml',
-  table: 'table',
-  trace: 'trace',
-  group: 'startGroup',
-  groupCollapsed: 'startGroupCollapsed',
-  groupEnd: 'endGroup',
-  clear: 'clear',
-};
-
-function hookConsole(add: (call: ConsoleCall) => void) {
-  for (const [name, type] of Object.entries(CONSOLE_TYPES)) {
-    const native: unknown = Reflect.get(console, name);
-    if (typeof native !== 'function') continue;
-    Reflect.set(
-      console,
-      name,
-      new Proxy(native, {
-        apply(target, self, args: unknown[]) {
-          guard(() => add({ type, args, timestamp: Date.now(), stack: new Error().stack }));
-          return Reflect.apply(target, self, args);
-        },
-      })
-    );
   }
 }
 

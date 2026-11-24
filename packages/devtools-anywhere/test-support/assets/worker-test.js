@@ -44,6 +44,27 @@ const tasks = {
       name: self.name,
     };
   },
+  // The console's counters, timers and asserts, misused too.
+  consoles() {
+    console.count();
+    console.count('a');
+    console.count('a');
+    console.countReset('a');
+    console.countReset('none');
+    console.count('a');
+    console.time('t');
+    console.time('t');
+    console.timeLog('none');
+    console.timeEnd('none');
+    console.assert(true, 'not shown');
+    console.assert(false, 'shown', 1);
+    console.assert(false);
+    console.log();
+    console.group();
+    console.groupEnd();
+    console.log('end of consoles');
+    return 'logged';
+  },
   log(text) {
     console.log(text, [1, 2]);
     return 'logged';

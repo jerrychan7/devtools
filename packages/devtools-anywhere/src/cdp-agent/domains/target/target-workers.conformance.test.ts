@@ -407,6 +407,32 @@ describe('dedicated workers', () => {
     assert.deepEqual(b, a);
   });
 
+  test("the worker's console counters, timers and asserts, as Chrome reports them", async () => {
+    const [a, b] = await both(async side => {
+      await side.send('Runtime.enable', {}, true);
+      const from = (await side.events('Runtime.consoleAPICalled', true)).length;
+      await side.ask('consoles');
+      const calls = await until(async () => {
+        const all = (await side.events('Runtime.consoleAPICalled', true)).slice(from);
+        const last = all.at(-1);
+        return ((last?.['args'] as Json[] | undefined)?.[0]?.['value'] === 'end of consoles' && all) || undefined;
+      }, 'the console calls');
+      return calls.map(call => ({
+        type: call['type'],
+        args: (call['args'] as Json[]).map(arg => arg['value'] ?? arg['type']),
+        // Where it was called: the worker's script, at the call's line.
+        at: (() => {
+          const [frame] = ((call['stackTrace'] as Json | undefined)?.['callFrames'] ?? []) as Json[];
+          return frame && `${String(frame['url']).replace(/.*\//, '')}:${String(frame['lineNumber'])}`;
+        })(),
+      }));
+    });
+    // Timers' elapsed times differ.
+    const clean = (calls: typeof a) =>
+      calls.map(call => ({ ...call, args: call.args.map(arg => String(arg).replace(/[\d.]+ ms$/, 'N ms')) }));
+    assert.deepEqual(clean(b), clean(a));
+  });
+
   test("the worker's script sees itself as without the agent", async () => {
     const [a, b] = await both(async side => ({
       where: await side.ask('where'),
