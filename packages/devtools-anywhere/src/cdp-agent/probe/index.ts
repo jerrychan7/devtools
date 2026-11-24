@@ -221,7 +221,7 @@ export function installProbe(): Probe {
   // copied from another one (window.open() copies it, measured on Chrome 159), id included.
   if (shell && window === top) newTab();
   hookNetwork(probe, sink, w, listen, undefined, shell?.serviceWorker);
-  if (shell?.serviceWorker) register(w);
+  if (shell?.serviceWorker) register(w, shell.serviceWorker);
 
   if (shell && window === top) {
     // When it refuses (a loop), the page loads on its own: probe.ts sees no config left.
@@ -243,10 +243,17 @@ export function installProbe(): Probe {
 const DEBUGGER_HOOK = '_$dbg';
 
 /** Statements cannot be paused at: the shell's Service Worker makes each `debugger` log a warning. */
-/** Tells shell mode's worker which tab the window's document is in (messages.ts, CLIENT_TAB). */
-function register(w: Window) {
+/**
+ * Tells shell mode's worker which tab the window's document is in (messages.ts, CLIENT_TAB); not a worker of the
+ * site's own that controls it instead (its URL differs from ours in more than the query).
+ */
+function register(w: Window, serviceWorker: string) {
   try {
-    w.navigator.serviceWorker?.controller?.postMessage({ type: CLIENT_TAB, tab: tabId() });
+    const controller = w.navigator.serviceWorker?.controller;
+    const ours = new URL(serviceWorker, w.location.href);
+    const url = controller && new URL(controller.scriptURL);
+    if (url && url.origin === ours.origin && url.pathname === ours.pathname)
+      controller.postMessage({ type: CLIENT_TAB, tab: tabId() });
   } catch {
     // An opaque origin.
   }

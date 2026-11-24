@@ -97,7 +97,7 @@ export function hookNetwork(
   hookXhr(track, sink.update, listen, probe, w);
   hookBeacon(track, sink.update, probe, w);
   hookEventSource(track, sink.update, listen, probe, w);
-  observeResources({ ...sink, add }, w, listen, serviceWorkerUrl);
+  observeResources(probe, { ...sink, add }, w, listen, serviceWorkerUrl);
 }
 
 // ---- other requests (Resource Timing) ----
@@ -140,7 +140,13 @@ function resourceType(entry: PerformanceResourceTiming, mimeType: string): Reque
  * `buffered` also delivers those from before the probe ran, such as the document itself and
  * fetch() and XHR requests made before the hooks (in an iframe, those of its first scripts).
  */
-function observeResources(sink: NetworkSink, w: Realm, listen: Listen, serviceWorkerUrl: string | undefined) {
+function observeResources(
+  probe: Probe,
+  sink: NetworkSink,
+  w: Realm,
+  listen: Listen,
+  serviceWorkerUrl: string | undefined
+) {
   const { add, update, requests } = sink;
   if (typeof w.PerformanceObserver === 'undefined') return;
   // An iframe's entries are timed from its own time origin; records from the top one's.
@@ -323,7 +329,15 @@ function observeResources(sink: NetworkSink, w: Realm, listen: Listen, serviceWo
       ...patch,
     };
     if (!patch && isOurs(container?.controller)) {
-      if (entry.entryType === 'resource' && !status && !entry.transferSize) return hold(rec);
+      // Only what the worker may fail and report on: a same-origin request (status 0 only when it fails), or one
+      // DevTools blocks or has offline (probe.intercept); another (a cross-origin one without CORS) is not held back.
+      if (
+        entry.entryType === 'resource' &&
+        !status &&
+        !entry.transferSize &&
+        (new URL(entry.name).origin === w.location.origin || probe.intercept?.(entry.name, 'Other', () => {})?.fail)
+      )
+        return hold(rec);
       awaiting.add(rec);
     }
     add(rec);

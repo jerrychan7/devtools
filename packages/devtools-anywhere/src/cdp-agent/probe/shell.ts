@@ -41,6 +41,8 @@ export interface ShellConfig {
   locked?: boolean;
   /** The probe's `data-no-toggler`: no toggler button. */
   noToggler?: boolean;
+  /** This tab's id (tabId). */
+  tab?: string;
 }
 
 /** What the shell's element takes from the page besides its URLs. @internal */
@@ -218,19 +220,22 @@ function replaceDocument(config: ShellConfig) {
   document.close();
 }
 
-/** sessionStorage: this tab's id, by which shell mode's Service Worker keeps DevTools' conditions. @internal */
-export const TAB_KEY = 'devtools-anywhere:tab';
-
 /**
- * This tab's id, made the first time it is asked for: the same in every document of the origin in the tab (the
- * shell, its page and their same-origin iframes), as sessionStorage is. Empty when sessionStorage cannot be used.
+ * This tab's id, by which shell mode's Service Worker keeps DevTools' conditions, made the first time it is asked
+ * for: the same in every document of the origin in the tab (the shell, its page and their same-origin iframes), as
+ * sessionStorage is. Kept in the shell config, so that the page sees no other key of ours. Empty outside shell mode.
  *
  * @internal
  */
 export function tabId(): string {
   try {
-    let id = sessionStorage.getItem(TAB_KEY);
-    if (!id) sessionStorage.setItem(TAB_KEY, (id = Math.random().toString(36).slice(2)));
+    const raw = sessionStorage.getItem(SHELL_KEY);
+    const config: unknown = raw === null ? null : JSON.parse(raw);
+    if (!config || typeof config !== 'object') return '';
+    const tab: unknown = Reflect.get(config, 'tab');
+    if (typeof tab === 'string' && tab) return tab;
+    const id = Math.random().toString(36).slice(2);
+    sessionStorage.setItem(SHELL_KEY, JSON.stringify({ ...config, tab: id }));
     return id;
   } catch {
     return '';
@@ -240,7 +245,11 @@ export function tabId(): string {
 /** Gives this tab a new id (see tabId), for a new shell. @internal */
 export function newTab(): void {
   try {
-    sessionStorage.removeItem(TAB_KEY);
+    const raw = sessionStorage.getItem(SHELL_KEY);
+    const config: unknown = raw === null ? null : JSON.parse(raw);
+    if (!config || typeof config !== 'object') return;
+    Reflect.deleteProperty(config, 'tab');
+    sessionStorage.setItem(SHELL_KEY, JSON.stringify(config));
   } catch {
     // sessionStorage cannot be used.
   }
