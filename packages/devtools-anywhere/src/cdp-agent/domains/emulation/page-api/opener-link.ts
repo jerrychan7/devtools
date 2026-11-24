@@ -16,6 +16,8 @@ const TAG = '__devtoolsAnywhereTimeLocale__';
 const HELLO_EVERY = 1000;
 const HELLO_ANSWERED = 3000;
 const HELLO_MOST = 60000;
+/** The cookies a page may have, readable, for its site to be told with one more. */
+const COOKIES_MOST = 150;
 
 interface Message {
   [TAG]: 1;
@@ -42,6 +44,11 @@ function siteOf(host: string): string | undefined {
   // nothing (an agent cluster keyed by origin), Chrome 159 logs a warning to the console on success.
   const cookie = Object.getOwnPropertyDescriptor(page.Document.prototype, 'cookie');
   if (!cookie?.get || !cookie.set) return undefined;
+  // Past 180 cookies on a registrable domain, Chrome 159 evicts the oldest down to 150 (measured): a page
+  // near that many is left alone (docs/limitations.md). Those it cannot read (HttpOnly, another path) are
+  // not counted.
+  const had = cookie.get.call(page.document) as string;
+  if (had && had.split('; ').length >= COOKIES_MOST) return undefined;
   const name = `__devtools_anywhere_site_${Math.random().toString(36).slice(2)}`;
   for (const suffix of suffixes) {
     cookie.set.call(page.document, `${name}=1; domain=${suffix}; path=/`);
