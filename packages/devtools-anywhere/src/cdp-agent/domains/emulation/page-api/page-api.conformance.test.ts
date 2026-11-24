@@ -1,0 +1,289 @@
+// What the page's scripts see under Emulation's overrides of geolocation, time zone, locale, cookies,
+// idle state and touch, and the default background in screenshots: Chrome and we act on the same page,
+// each in turn sets, measures and clears. The commands the page cannot do fail with why.
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { launch, openPage, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
+import type { Env, Side, TestPage } from '../../../../../test-support/conformance.ts';
+
+let env: Env | undefined;
+let t: TestPage;
+
+setUpAndTearDown(
+  async () => {
+    env = await launch();
+    t = await openPage(env, []);
+    await env.browser
+      .defaultBrowserContext()
+      .overridePermissions(new URL(env.baseUrl).origin, ['geolocation', 'idle-detection']);
+  },
+  () => env?.close()
+);
+
+/** What each side gives for `read` under `set`, cleared with `clear` after; they must be the same. */
+async function both<T>(
+  set: (side: Side) => Promise<unknown>,
+  clear: (side: Side) => Promise<unknown>,
+  read: () => Promise<T>
+) {
+  const results: T[] = [];
+  for (const side of [t.chrome, t.ours]) {
+    await set(side);
+    try {
+      results.push(await read());
+    } finally {
+      await clear(side);
+    }
+  }
+  const [chrome, ours] = results;
+  assert.deepEqual(ours, chrome);
+  return chrome as T;
+}
+
+/** The reply of each side to a command: the result, or the error's message. */
+async function replies(method: string, params: object) {
+  const out: unknown[] = [];
+  for (const side of [t.chrome, t.ours])
+    out.push(
+      await (side.send as (m: string, p: object) => Promise<unknown>)(method, params).then(
+        r => r,
+        (e: Error) => e.message.replace(/^Protocol error \([^)]*\): /, '')
+      )
+    );
+  return out;
+}
+
+const evaluate = <T>(source: string) => t.page.evaluate(source) as Promise<T>;
+
+describe('setGeolocationOverride', () => {
+  const position = (options = '{}') =>
+    evaluate(`new Promise(r => navigator.geolocation.getCurrentPosition(
+      p => r({ json: JSON.stringify(p.coords), keys: Object.keys(p).concat(Object.keys(p.coords)), recent: Math.abs(p.timestamp - Date.now()) < 5000,
+        tag: Object.prototype.toString.call(p), position: p instanceof GeolocationPosition, coords: p.coords instanceof GeolocationCoordinates,
+        latitude: p.coords.latitude, altitude: p.coords.altitude }),
+      e => r({ code: e.code, message: e.message, keys: Object.keys(e), error: e instanceof GeolocationPositionError }), ${options}))`);
+  const clear = (side: Side) => side.send('Emulation.clearGeolocationOverride');
+  const set = (params: object) => (side: Side) => side.send('Emulation.setGeolocationOverride', params);
+
+  test('a position, with the optional fields or without', async () => {
+    const some = await both(set({ latitude: 1.5, longitude: 2.5, accuracy: 7 }), clear, () => position());
+    assert.equal((some as { latitude: number }).latitude, 1.5);
+    await both(
+      set({ latitude: 1, longitude: 2, accuracy: 3, altitude: 4, altitudeAccuracy: 5, heading: 6, speed: 7 }),
+      clear,
+      () => position()
+    );
+  });
+
+  test('unavailable without latitude, longitude or accuracy; a timeout of 0 times out', async () => {
+    for (const params of [{}, { latitude: 1 }, { latitude: 1, longitude: 2 }])
+      assert.equal(((await both(set(params), clear, () => position())) as { code: number }).code, 2);
+    await both(set({ latitude: 1, longitude: 2, accuracy: 3 }), clear, () => position('{ timeout: 0 }'));
+  });
+
+  test('out of range values are refused', async () => {
+    for (const params of [
+      { latitude: 90.0001, longitude: 0, accuracy: 1 },
+      { latitude: 0, longitude: -180.5, accuracy: 1 },
+      { latitude: 0, longitude: 0, accuracy: -1 },
+      { latitude: -90, longitude: 180, accuracy: 0, heading: 400, speed: -1 },
+    ]) {
+      const [chrome, ours] = await replies('Emulation.setGeolocationOverride', params);
+      assert.deepEqual(ours, chrome, JSON.stringify(params));
+    }
+    await t.chrome.send('Emulation.clearGeolocationOverride');
+    await t.ours.send('Emulation.clearGeolocationOverride');
+  });
+
+  test('a watch gets each new position', async () => {
+    await both(
+      async side => {
+        await side.send('Emulation.setGeolocationOverride', { latitude: 9, longitude: 9, accuracy: 1 });
+        await evaluate(
+          `(window.__seen = [], window.__watch = navigator.geolocation.watchPosition(p => __seen.push(p.coords.latitude)))`
+        );
+        await evaluate(`new Promise(r => setTimeout(r, 200))`);
+        await side.send('Emulation.setGeolocationOverride', { latitude: 10, longitude: 9, accuracy: 1 });
+      },
+      async side => {
+        await evaluate(`navigator.geolocation.clearWatch(__watch)`);
+        await clear(side);
+      },
+      async () => {
+        await evaluate(`new Promise(r => setTimeout(r, 300))`);
+        // The first and the last: Chrome may report the position unavailable in between.
+        return evaluate(`[__seen[0], __seen.at(-1)]`);
+      }
+    );
+  });
+});
+
+describe('setTimezoneOverride and setLocaleOverride', () => {
+  const read = () =>
+    evaluate<{
+      zone: string;
+      locale: string;
+    }>(`(() => { const d = new Date(Date.UTC(2020, 6, 1, 12, 0, 0)); const w = new Date(Date.UTC(2020, 0, 15, 23, 30)); return {
+      zone: Intl.DateTimeFormat().resolvedOptions().timeZone, locale: Intl.DateTimeFormat().resolvedOptions().locale,
+      number: new Intl.NumberFormat().resolvedOptions().locale, collator: Intl.Collator().resolvedOptions().locale,
+      offset: [d.getTimezoneOffset(), w.getTimezoneOffset()], fields: [w.getFullYear(), w.getMonth(), w.getDate(), w.getDay(), w.getHours(), w.getMinutes()],
+      string: [d.toString(), d.toDateString(), d.toTimeString(), String(w)], local: [d.toLocaleString(), d.toLocaleDateString(), d.toLocaleTimeString()],
+      numbers: [(1234567.891).toLocaleString(), 12n.toLocaleString(), [1.5, d].toLocaleString()],
+      made: [new Date(2020, 0, 1).getTime(), new Date(2020, 6, 1, 12, 30).getTime(), Date.parse('2020-03-01T10:00'), Date.parse('2020-03-01'),
+        Date.parse('2020-03-01T10:00Z'), new Date('Mar 1 2020 10:00').getTime(), new Date('Mar 1 2020 10:00 GMT+0100').getTime()],
+      set: [new Date(0).setHours(5), new Date(0).setFullYear(2001, 1, 2), new Date(NaN).setFullYear(2001), new Date(NaN).setHours(1)],
+      called: typeof Date(), instance: new Date() instanceof Date, ctor: new Date().constructor === Date,
+      text: ['I'.toLocaleLowerCase(), 'i'.toLocaleUpperCase(), 'a'.localeCompare('B'), 'ä'.localeCompare('z')],
+      language: navigator.language, relative: new Intl.RelativeTimeFormat().format(1, 'day'),
+      explicit: [new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' }).resolvedOptions().timeZone, (1234.5).toLocaleString('en-US')],
+    }; })()`);
+  const zone = (id: string) => (side: Side) => side.send('Emulation.setTimezoneOverride', { timezoneId: id });
+  const locale = (tag?: string) => (side: Side) => side.send('Emulation.setLocaleOverride', tag ? { locale: tag } : {});
+
+  test('a time zone, and an unknown one keeps it', async () => {
+    for (const id of ['Asia/Tokyo', 'America/New_York', 'Etc/GMT-3'])
+      assert.equal((await both(zone(id), zone(''), read)).zone, id);
+    // Chrome's ICU names it by its older id, Asia/Calcutta: the same as Intl's.
+    await both(zone('Asia/Kolkata'), zone(''), read);
+    await both(
+      async side => {
+        await zone('Asia/Tokyo')(side);
+        for (const id of ['Not/AZone', '+05:30', 'asia/tokyo']) await zone(id)(side);
+      },
+      zone(''),
+      read
+    );
+  });
+
+  test('a locale, and an unknown one is refused', async () => {
+    for (const tag of ['de-DE', 'ja', 'tr', 'ar-EG'])
+      assert.equal((await both(locale(tag), locale(), read)).locale, tag);
+    const [chrome, ours] = await replies('Emulation.setLocaleOverride', { locale: 'xx_bad!!' });
+    assert.deepEqual(ours, chrome);
+  });
+
+  test('both at once, and cleared', async () => {
+    await both(
+      async side => {
+        await zone('Europe/Berlin')(side);
+        await locale('de-DE')(side);
+      },
+      async side => {
+        await zone('')(side);
+        await locale()(side);
+      },
+      read
+    );
+    // Cleared: what the page had.
+    const before = await read();
+    await zone('Asia/Tokyo')(t.ours);
+    await zone('')(t.ours);
+    assert.deepEqual(await read(), before);
+  });
+});
+
+test('setDocumentCookieDisabled', async () => {
+  await evaluate(`document.cookie = 'kept=1'`);
+  const read = () =>
+    evaluate<{
+      frame: unknown;
+    }>(`(() => { const before = document.cookie; document.cookie = 'set' + Math.random().toString(36).slice(2) + '=1';
+      const f = document.createElement('iframe'); document.body.append(f); const frame = [f.contentDocument.cookie, f.contentWindow.navigator.cookieEnabled]; f.remove();
+      return { before, after: document.cookie, enabled: navigator.cookieEnabled, frame, keys: Object.keys(document) }; })()`);
+  const disabled = await both(
+    side => side.send('Emulation.setDocumentCookieDisabled', { disabled: true }),
+    side => side.send('Emulation.setDocumentCookieDisabled', { disabled: false }),
+    read
+  );
+  assert.deepEqual(disabled.frame, ['', false]);
+  assert.equal(await evaluate(`document.cookie`), 'kept=1');
+});
+
+test('setIdleOverride', async () => {
+  const start = `(async () => { const d = new IdleDetector(); window.__idle = []; d.onchange = () => __idle.push([d.userState, d.screenState]);
+    await d.start({ threshold: 60000 }); __idle.push(['started', d.userState, d.screenState]); window.__detector = d; })()`;
+  await both(
+    async side => {
+      await side.send('Emulation.setIdleOverride', { isUserActive: false, isScreenUnlocked: true });
+      await evaluate(start);
+      await side.send('Emulation.setIdleOverride', { isUserActive: true, isScreenUnlocked: false });
+      await evaluate(`new Promise(r => setTimeout(r, 200))`);
+    },
+    side => side.send('Emulation.clearIdleOverride'),
+    () => evaluate(`__idle.slice(-2)`)
+  );
+});
+
+test('setTouchEmulationEnabled', async () => {
+  await evaluate(`(() => { const s = document.createElement('style'); s.textContent = '@media (pointer: coarse) { #touched { order: 1 } } @media (hover: hover) { #touched { z-index: 2 } }';
+      document.head.append(s); const el = document.createElement('div'); el.id = 'touched'; document.body.append(el); })()`);
+  const read = () =>
+    evaluate<{ points: number }>(`(() => { const cs = getComputedStyle(document.getElementById('touched'));
+      return { points: navigator.maxTouchPoints, order: cs.order, z: cs.zIndex,
+        media: ['(pointer: coarse)', '(pointer: fine)', '(any-pointer: coarse)', '(hover: hover)', '(hover: none)', '(any-hover: hover)', '(pointer)', '(hover)'].map(q => matchMedia(q).matches) }; })()`);
+  const off = (side: Side) => side.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  assert.equal(
+    (await both(side => side.send('Emulation.setTouchEmulationEnabled', { enabled: true }), off, read)).points,
+    1
+  );
+  await both(side => side.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }), off, read);
+  const [chrome, ours] = await replies('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 0 });
+  assert.deepEqual(ours, chrome);
+  await off(t.chrome);
+  await off(t.ours);
+});
+
+test('setDefaultBackgroundColorOverride: the color behind a page without a background, in screenshots', async () => {
+  assert.ok(env);
+  const s = await openPage(env, []);
+  try {
+    await s.page.evaluate(() => {
+      document.body.innerHTML = '';
+      document.body.style.cssText = 'margin:0';
+    });
+    const snapdom = env.baseUrl + '/packages/devtools-anywhere/dist/snapdom.js';
+    const clip = { x: 0, y: 0, width: 20, height: 20, scale: 1 };
+    const color = { r: 255, g: 0, b: 0, a: 1 };
+    const ours = (await s.page.evaluate(
+      async (url, c, p) => {
+        const session = window.DevtoolsAnywhere.createCdpSession({ loadSnapdom: () => import(url) });
+        await session.call('Emulation.setDefaultBackgroundColorOverride', { color: c });
+        return session.call('Page.captureScreenshot', p);
+      },
+      snapdom,
+      color,
+      { clip }
+    )) as { data: string };
+    await s.chrome.send('Emulation.setDefaultBackgroundColorOverride', { color });
+    const chrome = await s.chrome.send('Page.captureScreenshot', { clip });
+    const center = (data: string) =>
+      s.page.evaluate(async d => {
+        const img = new Image();
+        img.src = 'data:image;base64,' + d;
+        await img.decode();
+        const canvas = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
+        const g = canvas.getContext('2d');
+        if (!g) throw new Error('no 2d context');
+        g.drawImage(img, 0, 0);
+        return [...g.getImageData(10, 10, 1, 1).data];
+      }, data);
+    const theirs = await center(chrome.data);
+    assert.deepEqual(theirs.slice(0, 3), [255, 0, 0]);
+    assert.deepEqual(await center(ours.data), theirs);
+  } finally {
+    await s.page.close();
+  }
+});
+
+test('script execution and CPU throttling cannot be done in the page: turning them off succeeds', async () => {
+  await assert.rejects(
+    t.ours.send('Emulation.setScriptExecutionDisabled', { value: true }),
+    /Not supported in the page: scripts/
+  );
+  await t.ours.send('Emulation.setScriptExecutionDisabled', { value: false });
+  await assert.rejects(
+    t.ours.send('Emulation.setCPUThrottlingRate', { rate: 4 }),
+    /Not supported in the page: the CPU/
+  );
+  await t.ours.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+});

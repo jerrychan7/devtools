@@ -9,6 +9,12 @@ import { onMediaRewriteChange, rewriteColorScheme, rewriteMedia, rewriteValues, 
 import { safeAreaCss, safeAreaRewrite } from './safe-area/safe-area';
 import { useShadowRoots } from './inject/trees';
 import { VISION, setVision, useVisionContext } from './paint/vision';
+import { setDefaultBackground } from '../page/render';
+import { endCookieDisabled, setCookieDisabled } from './page-api/cookies';
+import { endGeolocation, setGeolocation } from './page-api/geolocation';
+import { endIdle, setIdle } from './page-api/idle';
+import { endTimeLocale, setLocale, setTimeZone } from './page-api/time-locale';
+import { endTouch, setTouch } from './page-api/touch';
 
 /**
  * What each emulation is set to by which session: like Chrome's, it is the page's, the last
@@ -47,6 +53,7 @@ function emulateSafeArea(insets: Protocol.Emulation.SafeAreaInsets | null): bool
 const RESETS: Record<string, () => void> = {
   safeArea: () => void emulateSafeArea(null),
   vision: () => setVision('none'),
+  background: () => setDefaultBackground(undefined),
 };
 
 /** The media emulation of the page, as the sessions have set it (media.ts). */
@@ -79,6 +86,24 @@ export function registerEmulation(ctx: Context) {
       setVision(type);
       own(session, 'vision', type !== 'none');
     },
+    // What the page's scripts see is changed by wrapping the APIs that give it (page-api/).
+    setGeolocationOverride: (params: Protocol.Emulation.SetGeolocationOverrideRequest) =>
+      setGeolocation(session, params),
+    clearGeolocationOverride: () => setGeolocation(session, undefined),
+    setTimezoneOverride: ({ timezoneId }: Protocol.Emulation.SetTimezoneOverrideRequest) =>
+      setTimeZone(session, timezoneId),
+    setLocaleOverride: ({ locale }: Protocol.Emulation.SetLocaleOverrideRequest) => setLocale(session, locale),
+    setDocumentCookieDisabled: ({ disabled }: Protocol.Emulation.SetDocumentCookieDisabledRequest) =>
+      setCookieDisabled(session, disabled),
+    setIdleOverride: (params: Protocol.Emulation.SetIdleOverrideRequest) => setIdle(session, params),
+    clearIdleOverride: () => setIdle(session, undefined),
+    setTouchEmulationEnabled: (params: Protocol.Emulation.SetTouchEmulationEnabledRequest) => setTouch(session, params),
+    // The color behind a page with no background of its own, in Page.captureScreenshot's images
+    // (page/render.ts); the page on screen keeps the browser's.
+    setDefaultBackgroundColorOverride({ color }: Protocol.Emulation.SetDefaultBackgroundColorOverrideRequest) {
+      setDefaultBackground(color);
+      own(session, 'background', color !== undefined);
+    },
   });
   session.onReset(() => {
     // The session ends as a call with nothing, as Chrome's does: whoever set the media type, it goes.
@@ -87,6 +112,11 @@ export function registerEmulation(ctx: Context) {
     setForcedColors(media.forcedColors(), media.colorScheme());
     // Told of this change too, so that matchMedia() follows it; after that, this session's listener is not kept.
     stopMatchMedia();
+    endGeolocation(session);
+    endTimeLocale(session);
+    endCookieDisabled(session);
+    endIdle(session);
+    endTouch(session);
     for (const [what, owner] of owners) {
       if (owner !== session) continue;
       owners.delete(what);

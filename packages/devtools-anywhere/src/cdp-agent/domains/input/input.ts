@@ -540,7 +540,5 @@ export function registerInput({ session, frames }: Context) {
       emitTouch = p.enabled;
       endTouchIn();
     },
-    // The page's own touch support (maxTouchPoints, media queries) cannot be changed.
-    setTouchEmulationEnabled: () => {},
   });
 }

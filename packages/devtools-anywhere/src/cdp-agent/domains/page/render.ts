@@ -29,13 +29,21 @@ export type SnapdomLoader = () => Promise<{ snapdom: Snapdom }>;
  */
 export type Render = (clip: 'viewport' | PageRect, scale: number, dpr: number) => Promise<HTMLCanvasElement>;
 
-/** The color the browser paints behind the page: the root's or body's background, or white. */
+/** The color behind a page whose root and body have no background: white, or Emulation.setDefaultBackgroundColorOverride's. */
+let defaultBackground = '#fff';
+
+/** Sets the color behind the page in the images (Emulation.setDefaultBackgroundColorOverride), or with none, white. */
+export function setDefaultBackground(color: { r: number; g: number; b: number; a?: number } | undefined): void {
+  defaultBackground = color ? `rgba(${color.r}, ${color.g}, ${color.b}, ${color.a ?? 1})` : '#fff';
+}
+
+/** The color the browser paints behind the page: the root's or body's background, or the default one. */
 function background() {
   for (const el of [document.documentElement, document.body]) {
     const color = el && getComputedStyle(el).backgroundColor;
     if (color && color !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(color)) return color;
   }
-  return '#fff';
+  return defaultBackground;
 }
 
 /**
