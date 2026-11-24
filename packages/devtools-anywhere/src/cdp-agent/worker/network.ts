@@ -159,7 +159,7 @@ export class WorkerNetwork {
     // Chrome fails a blocked request before it would go out, offline or not.
     if (all.some(s => blocks(s, url)))
       return {
-        fail: { errorText: 'net::ERR_BLOCKED_BY_CLIENT', blockedReason: 'inspector' },
+        fail: { errorText: '', blockedReason: 'inspector' },
         headers: {},
         noCache: false,
       };

@@ -3,7 +3,8 @@
 // without it (its location, the base of its relative URLs), captures its console, errors and
 // requests from the start, runs the page's script, and answers CDP over the port the page hands it,
 // one session per client that attaches the worker's target.
-import { CLASSIC, HELLO, MODULE, type PortMessage } from './protocol';
+import { CLASSIC, HELLO, MODULE, type PortMessage, WORKER_SCRIPT } from './protocol';
+import { parseStack } from '../core/stack';
 import { noSettings, type Wg, WorkerNetwork } from './network';
 import { openSession, type ConsoleCall, type WorkerState } from './session';
 import { CdpSession } from '../core/session';
@@ -72,6 +73,7 @@ function start(url: string, module: boolean) {
       const [port, own] = event.ports as [MessagePort, MessagePort];
       control = own;
       if (loaded) control.postMessage({ loaded: 1 } satisfies PortMessage);
+      if (failure) report(...failure);
       const pageTimeOrigin = Reflect.get(data, 't');
       if (typeof pageTimeOrigin === 'number') {
         const perf = w.performance;
@@ -92,6 +94,30 @@ function start(url: string, module: boolean) {
       return Reflect.apply(target, self, args);
     },
   });
+  /** How the page's script failed, for the page to fire on the Worker; kept till the port comes. */
+  let failure: [NonNullable<PortMessage['failed']>, boolean] | undefined;
+  /** Whether the classic script ran to its end. */
+  let ran = false;
+  /** Tells the page; a script that never ran leaves a worker the browser would have ended. */
+  const report = (failed: NonNullable<PortMessage['failed']>, end: boolean) => {
+    failure = [failed, end];
+    if (!control) return;
+    control.postMessage({ failed } satisfies PortMessage);
+    if (end) w.close();
+  };
+  // A classic script that failed to load or to parse throws out of importScripts(): no uncaught
+  // error in the worker, but the page's error event as the browser fires it, without our call.
+  w.addEventListener('error', event => {
+    const error: unknown = event.error;
+    if (module || ran || !(error instanceof Error)) return;
+    const missing = error.name === 'NetworkError' && error.message.includes(`'${url}'`);
+    const syntax = error instanceof SyntaxError && event.filename === url;
+    if (!missing && !syntax) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const message = `Uncaught SyntaxError: ${error.message.replace(IMPORT_SCRIPTS, '')}`;
+    report(missing ? {} : { message, filename: url, lineno: event.lineno, colno: event.colno }, missing);
+  });
   hookErrors(state);
   const done = () => {
     loaded = true;
@@ -100,35 +126,89 @@ function start(url: string, module: boolean) {
   if (!module) {
     try {
       nativeImportScripts.call(w, url);
+      ran = true;
     } finally {
       done();
     }
     return;
   }
+  /** The page's messages held so far, to the module's listeners now, in their order. */
+  const release = () => {
+    if (ready) return;
+    ready = true;
+    for (const event of held.splice(0))
+      w.dispatchEvent(
+        new MessageEvent(event.type, {
+          data: event.data,
+          ports: [...event.ports],
+          origin: event.origin,
+          lastEventId: event.lastEventId,
+        })
+      );
+  };
+  // The browser delivers a module worker's messages once its module ran up to its first await:
+  // here, after the task where it adds its first message listener, or once it is done.
+  const proto = Object.getPrototypeOf(w) as object;
+  const add = w.addEventListener;
+  const onmessage = Object.getOwnPropertyDescriptor(proto, 'onmessage');
+  // Kept, forwarding, once the module started: deleting a global's property in V8 leaves the
+  // module's own `onmessage = …` unresolved.
+  let starting = false;
+  const started = () => {
+    if (starting) return;
+    starting = true;
+    setTimeout(release);
+  };
+  Object.defineProperty(w, 'addEventListener', {
+    configurable: true,
+    writable: true,
+    value: new Proxy(add, {
+      apply(target, self, args: unknown[]) {
+        const result = Reflect.apply(target, self, args);
+        if (args[0] === 'message') started();
+        return result;
+      },
+    }),
+  });
+  if (onmessage?.set)
+    Object.defineProperty(w, 'onmessage', {
+      configurable: true,
+      get: () => onmessage.get?.call(w),
+      set(value: unknown) {
+        started();
+        onmessage.set?.call(w, value);
+      },
+    });
   // Dynamic import: the module's own imports resolve against its URL, as they would.
   import(/* @vite-ignore */ url).then(
     () => {
       done();
-      ready = true;
-      for (const event of held.splice(0))
-        w.dispatchEvent(
-          new MessageEvent(event.type, {
-            data: event.data,
-            ports: [...event.ports],
-            origin: event.origin,
-            lastEventId: event.lastEventId,
-          })
-        );
+      release();
     },
     (error: unknown) => {
       done();
-      // Thrown again outside the promise: the worker's error event, as for a module that fails.
-      setTimeout(() => {
-        throw error;
-      });
+      // A module that failed to load or to parse: a plain error event, as the browser's, and no
+      // worker. One that threw: an ErrorEvent at the throw, and the worker goes on.
+      const frame = parseStack(error instanceof Error ? error.stack : undefined, () => '').find(
+        f => f.url && !f.url.includes(WORKER_SCRIPT)
+      );
+      if (!frame) return report({}, true);
+      report(
+        {
+          message: `Uncaught ${String(error)}`,
+          filename: frame.url,
+          lineno: frame.lineNumber + 1,
+          colno: frame.columnNumber + 1,
+        },
+        false
+      );
+      release();
     }
   );
 }
+
+/** What importScripts() puts before the message of an error of the script it ran. */
+const IMPORT_SCRIPTS = /^Failed to execute 'importScripts' on 'WorkerGlobalScope': /;
 
 let nativeImportScripts: (...urls: string[]) => void = () => {};
 
