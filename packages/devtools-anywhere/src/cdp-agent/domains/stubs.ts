@@ -91,5 +91,14 @@ export function registerStubs(session: CdpSession) {
     setFocusEmulationEnabled: ({ enabled }: Protocol.Emulation.SetFocusEmulationEnabledRequest) => {
       if (enabled) throw new CdpError('Not supported in the page: focus is given by the browser');
     },
+    // The page's scripts cannot be paused (its timers, its listeners), nor kept from running when it
+    // loads. Not disabling them is what the page does already.
+    setScriptExecutionDisabled: ({ value }: Protocol.Emulation.SetScriptExecutionDisabledRequest) => {
+      if (value) throw new CdpError('Not supported in the page: scripts are run by the browser');
+    },
+    // Scripts cannot be made slower: nothing in the page interrupts them. A rate of 1 or less is none.
+    setCPUThrottlingRate: ({ rate }: Protocol.Emulation.SetCPUThrottlingRateRequest) => {
+      if (rate > 1) throw new CdpError('Not supported in the page: the CPU is throttled by the browser');
+    },
   });
 }
