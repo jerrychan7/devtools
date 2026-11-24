@@ -50,7 +50,7 @@ import {
   setShellScriptUrl,
   storeShellConfig,
 } from './cdp-agent/probe';
-import { hookWorkers } from './cdp-agent/probe/workers';
+import { hookWorkers, type WorkerPolicy } from './cdp-agent/probe/workers';
 import { WORKER_SCRIPT } from './cdp-agent/worker/protocol';
 import type { DevtoolsAnywhereApi } from './api';
 import { BUNDLE_SCRIPT, PROBE_SCRIPT } from './embedder';
@@ -85,6 +85,22 @@ const idInQuery = attribute('data-id-in-query') !== null;
 const frameOrigins = attribute('data-frame-origins');
 // Only in an iframe: the top window has no parent to trust.
 const parentOrigins = window === top ? null : attribute('data-parent-origins');
+
+/** The page's policies, as the shell's Service Worker saw them (`data-worker-policy`), if it did. */
+const workerPolicy = (): WorkerPolicy | undefined => {
+  try {
+    const value: unknown = JSON.parse(attribute('data-worker-policy') ?? 'null');
+    if (typeof value !== 'object' || value === null) return undefined;
+    const csp: unknown = Reflect.get(value, 'csp');
+    const coep: unknown = Reflect.get(value, 'coep');
+    return {
+      csp: Array.isArray(csp) ? csp.map(String) : [],
+      coep: typeof coep === 'string' ? coep : null,
+    };
+  } catch {
+    return undefined;
+  }
+};
 
 /** Whether to enter shell mode by default; storage that throws counts as no. */
 const shellByDefault = () => {
@@ -150,8 +166,8 @@ const isShellWorker = (scriptUrl: string | undefined) => {
   return !!params.get('probe')?.endsWith(`/${PROBE_SCRIPT}`) && params.has('shell');
 };
 // Dedicated workers get an agent of their own, from next to the bundle (cdp-agent/probe/workers.ts).
-if (bundle && !probe.workers)
-  probe.workers = hookWorkers(window, bundle, probe.fetch, worker => isShellWorker(worker.scriptURL));
+// The shell's Service Worker tells the policies of the page's response it saw (service-worker.ts).
+if (bundle && !probe.workers) probe.workers = hookWorkers(window, bundle, workerPolicy());
 /**
  * Asks the worker whether a shell (maybe in another tab) still uses it. No answer within a
  * second (an older or stuck worker) counts as no.

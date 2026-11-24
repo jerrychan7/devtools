@@ -15,6 +15,12 @@ export const HELLO = '__devtoolsAnywhereWorker';
  * What the worker agent's URL carries after `#`: `c` or `m` (a classic or a module worker), then the
  * URL of the page's script, encoded.
  */
+/**
+ * The worker agent's first message to the page, `{ [HELLO]: UP }`, posted as the worker's own as
+ * soon as it runs: the worker started (the probe's listener takes it before the page's).
+ */
+export const UP = 'up';
+
 export const CLASSIC = 'c';
 export const MODULE = 'm';
 

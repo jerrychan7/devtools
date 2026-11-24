@@ -41,6 +41,7 @@ export type ProbeScriptAttributes = {
     'data-no-toggler'?: true;
     'data-service-worker'?: string | true;
     'data-remote'?: string | true;
+    'data-worker-policy'?: string;
     'data-id-in-query'?: true;
     'data-frame-origins'?: string;
     'data-parent-origins'?: string;

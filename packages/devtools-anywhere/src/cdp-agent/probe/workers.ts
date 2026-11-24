@@ -1,5 +1,6 @@
-import { CLASSIC, HELLO, MODULE, type PortMessage, WORKER_SCRIPT } from '../worker/protocol';
+import { CLASSIC, HELLO, MODULE, type PortMessage, UP, WORKER_SCRIPT } from '../worker/protocol';
 import { allowsWorker } from './csp';
+import { hide } from './natives';
 
 /** A dedicated worker the page started, with the port to its agent. */
 export interface WorkerRecord {
@@ -26,26 +27,43 @@ export interface WorkerRegistry {
 /** How long, in ms, a blob URL the page revoked stays usable for a worker that has not loaded it. */
 const REVOKE_DELAY = 10_000;
 
+/** What the shell's Service Worker saw of the page's response (`data-worker-policy`). */
+export interface WorkerPolicy {
+  /** Its Content-Security-Policy and Content-Security-Policy-Report-Only headers. */
+  csp: string[];
+  /** Its Cross-Origin-Embedder-Policy header, if any. */
+  coep: string | null;
+}
+
+/** A worker started with the agent, till the agent says it runs, or the start fails. */
+interface Starting {
+  /** The page's messages meanwhile, cloned as posted (their transfers taken), for whichever worker runs. */
+  queue: { data: unknown; transfer: Transferable[] }[];
+  /** The browser's worker the page's worker became, when the agent's failed to start. */
+  native?: Worker;
+  up: boolean;
+}
+
 /**
  * Starts each dedicated worker of the page's origin (a same-origin script, or a blob: of the origin)
  * with the worker agent's script (next to the `bundle`) in front of the page's (src/cdp-agent/worker/), and hands
  * it two ports: the page's agent makes the worker a target of its own on it (domains/target/workers.ts).
  * Only when that script is of the page's origin, as a worker's script must be; data: URLs and other
- * origins' scripts are left as they are. The `Worker` the page sees is a proxy of its own: its name,
- * length, prototype and `instanceof` are the browser's.
+ * origins' scripts are left as they are. `Worker`, its `postMessage` and `terminate` are the page's
+ * as before to it (natives.ts, `hide`).
  *
- * Never where it could fail as the page's own would not: only once the page's policies are known to
- * let the agent's script be a worker and to ask for no Trusted Types (csp.ts), those of its `<meta>`
- * elements at the time and those of its response, read from the HTTP cache with `fetch` (the
- * page's own, before it was hooked) without going to the network; till then, and when the
- * response is not in the cache or a Service Worker other than the shell's (`ownController`) would
- * see the read, or when the page has an embedder policy (COEP), workers are the browser's. Nor for a Trusted Types URL, nor when making ours throws.
+ * The page's policies are known exactly where the shell's Service Worker saw its response (`policy`):
+ * a worker is started with the agent only if they let the agent's script be a worker, ask for no
+ * Trusted Types and set no embedder policy (csp.ts). Elsewhere only its `<meta>` policies are known,
+ * and the agent is tried: a Trusted Types URL, or a construction that throws, gets the browser's
+ * worker at once; an agent's worker that fails before it runs (blocked by a policy, its script
+ * missing) is replaced by the browser's worker of the page's arguments, which gets the page's
+ * messages so far and whose events the page's Worker fires.
  */
 export function hookWorkers(
   w: Window & typeof globalThis,
   bundle: string,
-  fetch: typeof globalThis.fetch,
-  ownController: (worker: ServiceWorker) => boolean
+  policy: WorkerPolicy | undefined
 ): WorkerRegistry | undefined {
   const agent = new URL(WORKER_SCRIPT, bundle).href;
   const Native = w.Worker;
@@ -53,49 +71,28 @@ export function hookWorkers(
   const list: WorkerRecord[] = [];
   const listeners = new Set<(record: WorkerRecord) => void>();
   const endListeners = new Set<(record: WorkerRecord) => void>();
-  const post = Native.prototype.postMessage;
-  const terminate = Native.prototype.terminate;
+  const { postMessage: post, terminate } = Native.prototype;
+  const { addEventListener: listen, dispatchEvent: dispatch } = w.EventTarget.prototype;
   const revoke = w.URL.revokeObjectURL;
   /** Blob URLs a worker has yet to load: the page's revocations of them wait. */
   const loading = new Map<string, number>();
   const revoked = new Set<string>();
   const byWorker = new WeakMap<Worker, WorkerRecord>();
-  const dispatch = w.EventTarget.prototype.dispatchEvent;
-  /** The policies of the page's response; undefined till known, or when it cannot be. */
-  let responsePolicies: string[] | undefined;
-  let controller: ServiceWorker | null | undefined;
-  try {
-    controller = w.navigator.serviceWorker?.controller;
-  } catch {}
-  const read = () =>
-    fetch(w.location.href, { cache: 'only-if-cached', mode: 'same-origin' }).then(
-      response => {
-        const { headers } = response;
-        // A worker of a page with an embedder policy needs one in its own script's response, which
-        // the agent's may not have: the page's own workers are left alone there.
-        const coep = headers.get('cross-origin-embedder-policy');
-        if (coep && !/^\s*unsafe-none\b/.test(coep)) return;
-        responsePolicies = ['content-security-policy', 'content-security-policy-report-only'].flatMap(
-          name => headers.get(name) ?? []
-        );
-      },
-      () => {}
-    );
-  if (!controller || ownController(controller)) void read();
+  const starting = new WeakMap<Worker, Starting>();
   const trusted: unknown = Reflect.get(w, 'trustedTypes');
   const isTrustedUrl = (value: unknown) =>
     typeof trusted === 'object' &&
     trusted !== null &&
     Reflect.apply(Reflect.get(trusted, 'isScriptURL'), trusted, [value]) === true;
-  /** Whether the page's policies now surely let the agent's script be a worker. */
+  /** Whether the page's policies, as far as known, let the agent's script be a worker. */
   const allowed = () => {
-    if (!responsePolicies) return false;
+    if (policy?.coep && !/^\s*unsafe-none\b/.test(policy.coep)) return false;
     const metas = Array.from(w.document.querySelectorAll('meta[http-equiv]'), meta =>
       /^content-security-policy$/i.test(meta.getAttribute('http-equiv') ?? '')
         ? (meta.getAttribute('content') ?? '')
         : ''
     ).filter(Boolean);
-    return allowsWorker([...responsePolicies, ...metas], new URL(agent), w.location.origin);
+    return allowsWorker([...(policy?.csp ?? []), ...metas], new URL(agent), w.location.origin);
   };
 
   const done = (url: string) => {
@@ -110,14 +107,15 @@ export function hookWorkers(
   const end = (record: WorkerRecord) => {
     if (record.ended) return;
     record.ended = true;
-    list.splice(list.indexOf(record), 1);
+    const at = list.indexOf(record);
+    if (at >= 0) list.splice(at, 1);
     endListeners.forEach(listener => listener(record));
     // Nothing more comes from a worker that is gone.
     record.port.close();
     record.control?.close();
   };
 
-  w.URL.revokeObjectURL = new Proxy(revoke, {
+  w.URL.revokeObjectURL = hide(w, revoke, {
     apply(target, self, args) {
       const url = String(args[0]);
       if (!loading.has(url)) return Reflect.apply(target, self, args);
@@ -125,7 +123,25 @@ export function hookWorkers(
     },
   });
 
-  const proxy = new Proxy(Native, {
+  /** The browser's worker of the page's arguments, in place of the agent's that failed to start. */
+  function fallBack(worker: Worker, state: Starting, args: unknown[], blob: string | undefined) {
+    const native: Worker = Reflect.construct(Native, args);
+    state.native = native;
+    if (blob) done(blob);
+    for (const type of ['message', 'messageerror', 'error'])
+      listen.call(native, type, event => {
+        const copy =
+          event instanceof MessageEvent
+            ? new MessageEvent(type, { data: event.data, ports: [...event.ports], origin: event.origin })
+            : event instanceof ErrorEvent
+              ? new ErrorEvent(type, event)
+              : new Event(type);
+        if (!dispatch.call(worker, copy)) event.preventDefault();
+      });
+    for (const { data, transfer } of state.queue.splice(0)) post.call(native, data, { transfer });
+  }
+
+  const proxy = hide(w, Native, {
     construct(target, args: unknown[], newTarget) {
       let url: URL | undefined;
       try {
@@ -152,8 +168,10 @@ export function hookWorkers(
       } catch {
         return Reflect.construct(target, args, newTarget);
       }
-      const blob = url.protocol === 'blob:';
-      if (blob) loading.set(href, (loading.get(href) ?? 0) + 1);
+      const blob = url.protocol === 'blob:' ? href : undefined;
+      if (blob) loading.set(blob, (loading.get(blob) ?? 0) + 1);
+      const state: Starting = { queue: [], up: false };
+      starting.set(worker, state);
       // Until the page's agent listens, what the worker says waits in the first port; the second
       // is the probe's own, for what it needs to know at once.
       const channel = new w.MessageChannel();
@@ -167,24 +185,55 @@ export function hookWorkers(
         control: control.port1,
         ended: false,
       };
-      byWorker.set(worker, record);
+      // Before the page's own listeners: the agent's first message says it runs; an error before
+      // it, that it did not start.
+      listen.call(worker, 'message', event => {
+        if (state.up || (event as MessageEvent).data?.[HELLO] !== UP) return;
+        event.stopImmediatePropagation();
+        state.up = true;
+        byWorker.set(worker, record);
+        for (const { data, transfer } of state.queue.splice(0)) post.call(worker, data, { transfer });
+        list.push(record);
+        listeners.forEach(listener => listener(record));
+      });
+      listen.call(worker, 'error', event => {
+        if (state.up || state.native) return;
+        event.stopImmediatePropagation();
+        event.preventDefault();
+        fallBack(worker, state, args, blob);
+      });
       control.port1.onmessage = (event: MessageEvent<PortMessage>) => {
-        if (event.data.loaded && blob) done(href);
+        if (event.data.loaded && blob) done(blob);
         if (event.data.closed) end(record);
         // The page's script failed to load or to run: the worker's error as the browser fires it.
         const failed = event.data.failed;
         if (failed)
           dispatch.call(worker, failed.message === undefined ? new Event('error') : new ErrorEvent('error', failed));
       };
-      if (blob) setTimeout(() => loading.has(href) && done(href), REVOKE_DELAY);
-      list.push(record);
-      listeners.forEach(listener => listener(record));
+      if (blob) setTimeout(() => loading.has(blob) && done(blob), REVOKE_DELAY);
       return worker;
     },
   });
-  Native.prototype.terminate = new Proxy(terminate, {
+  Native.prototype.postMessage = hide(w, post, {
+    apply(target, self: Worker, args: unknown[]) {
+      const state = starting.get(self);
+      if (!state || (state.up && !state.native)) return Reflect.apply(target, self, args);
+      if (state.native) return Reflect.apply(target, state.native, args);
+      // Cloned now, as the browser would, its transfers taken from the page: posted once a worker runs.
+      const [data, options] = args;
+      const transfer: Transferable[] = Array.isArray(options)
+        ? options
+        : ((typeof options === 'object' && options !== null ? Reflect.get(options, 'transfer') : undefined) ?? []);
+      if (!args.length) return Reflect.apply(target, self, args);
+      state.queue.push(w.structuredClone({ data, transfer }, { transfer }));
+    },
+  });
+  Native.prototype.terminate = hide(w, terminate, {
     apply(target, self: Worker, args) {
       const result = Reflect.apply(target, self, args);
+      const state = starting.get(self);
+      if (state?.native) Reflect.apply(target, state.native, []);
+      if (state) state.queue.length = 0;
       const record = byWorker.get(self);
       if (record) end(record);
       return result;

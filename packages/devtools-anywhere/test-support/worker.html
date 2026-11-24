@@ -8,16 +8,8 @@
       if (!location.search.includes('chrome')) document.write('<script src="../dist/probe.iife.js"><\/script>');
     </script>
     <script>
-      // The page's worker, started before the agent loads, once the probe can know the page's
-      // policies: it reads the page's response from the HTTP cache when it starts
-      // (cdp-agent/probe/workers.ts), so this read, started later, settles after it; a task more,
-      // after its callback. Till then, the probe leaves workers to the browser.
-      window.started = fetch(location.href, { cache: 'only-if-cached', mode: 'same-origin' })
-        .catch(() => {})
-        .then(() => new Promise(r => setTimeout(r)))
-        .then(() => {
-          window.worker = new Worker('assets/worker-test.js', { name: 'test' });
-        });
+      // The page's worker, started before the agent loads.
+      window.worker = new Worker('assets/worker-test.js', { name: 'test' });
       /** Asks the worker to run `task`; resolves with its answer. */
       window.ask = (task, target = window.worker) =>
         new Promise(resolve => {

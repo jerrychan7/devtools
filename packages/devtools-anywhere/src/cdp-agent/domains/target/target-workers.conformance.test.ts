@@ -53,8 +53,7 @@ const ask = (page: Page) => (name: string, arg?: unknown) =>
 
 async function chromeSide(env: Env): Promise<WSide> {
   const page = await env.browser.newPage();
-  await page.goto(pageUrl(env, '?chrome&cacheable'));
-  await page.evaluate('started');
+  await page.goto(pageUrl(env, '?chrome'));
   const root = await page.createCDPSession();
   const events: Event[] = [];
   let worker: CDPSession | undefined;
@@ -96,8 +95,7 @@ async function chromeSide(env: Env): Promise<WSide> {
 
 async function oursSide(env: Env): Promise<WSide> {
   const page = await env.browser.newPage();
-  await page.goto(pageUrl(env, '?cacheable'));
-  await page.evaluate('started');
+  await page.goto(pageUrl(env));
   await page.addScriptTag({ path: CDP_BUNDLE });
   await page.evaluate(() => {
     const w = window as unknown as Json & { __msgs: Json[] };

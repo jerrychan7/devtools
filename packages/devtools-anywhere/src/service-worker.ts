@@ -60,6 +60,8 @@ import {
   type ResponseDetails,
 } from './cdp-agent/probe/messages';
 import { blocks, offlineFor } from './cdp-agent/probe/sw-conditions';
+import type { WorkerPolicy } from './cdp-agent/probe/workers';
+import type { ProbeScriptAttributes } from './probe-script';
 import { REWRITE_CACHE, SHELL_HANDSHAKE, SHELL_QUERY } from './shell-messages';
 
 const params = new URL(self.location.href).searchParams;
@@ -452,7 +454,19 @@ async function inject(request: Request, probeUrl: string, clientId: string): Pro
     }
     markupTail = markup.slice(-SNIFF_OVERLAP);
   };
-  const tag = new TextEncoder().encode(`<script src="${probeUrl.replace(/"/g, '&quot;')}"></script>`);
+  // The policies of the page's response, which the page cannot read: the probe decides with them
+  // where its dedicated workers may start with the worker agent (cdp-agent/probe/workers.ts).
+  const policy = JSON.stringify({
+    csp: ['content-security-policy', 'content-security-policy-report-only'].flatMap(
+      name => response.headers.get(name) ?? []
+    ),
+    coep: response.headers.get('cross-origin-embedder-policy'),
+  } satisfies WorkerPolicy);
+  const attribute = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  const policyName: keyof ProbeScriptAttributes = 'data-worker-policy';
+  const tag = new TextEncoder().encode(
+    `<script src="${attribute(probeUrl)}" ${policyName}="${attribute(policy)}"></script>`
+  );
   // Searched as single-byte text, so string offsets are byte offsets: the page's bytes pass
   // through as they are, whatever its encoding (any ASCII-compatible charset finds <head>).
   const latin1 = new TextDecoder('latin1');

@@ -4,11 +4,14 @@
     <meta charset="utf-8" />
     <title>worker policy fixture</title>
     <script>
-      // `?csp=<policy>` puts the policy in a <meta>; the probe comes first, but for Chrome's side (`?chrome`).
+      // `?csp=<policy>` puts the policy in a <meta>; the probe comes first, but for Chrome's side
+      // (`?chrome`). `?fallback` gives the probe a bundle where there is none, so that the worker
+      // agent's script is missing and every worker falls back to the browser's.
       {
         const query = new URLSearchParams(location.search);
         const policy = query.get('csp');
-        const probe = query.has('chrome') ? '' : '<script src="../dist/probe.iife.js"><\/script>';
+        const bundle = query.has('fallback') ? ' data-bundle="../no-bundle/devtools-anywhere.iife.js"' : '';
+        const probe = query.has('chrome') ? '' : `<script src="../dist/probe.iife.js"${bundle}><\/script>`;
         const meta = policy ? `<meta http-equiv="Content-Security-Policy" content="${policy}">` : '';
         document.write(probe + meta);
       }
@@ -41,15 +44,6 @@
           worker.postMessage('ping');
           setTimeout(() => resolve(seen), wait);
         });
-      /**
-       * Resolves once the probe can know the page's policies: it reads the page's response from the
-       * HTTP cache when it starts (cdp-agent/probe/workers.ts), so this read, started later, settles
-       * after it; a task more, after its callback.
-       */
-      window.policiesKnown = () =>
-        fetch(location.href, { cache: 'only-if-cached', mode: 'same-origin' })
-          .catch(() => {})
-          .then(() => new Promise(r => setTimeout(r)));
     </script>
   </head>
   <body></body>

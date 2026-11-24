@@ -38,6 +38,12 @@ export type ProbeScriptAttributes = {
   'data-service-worker'?: string | true;
   /** Connects to a remote debugging server: this URL, by default the one the probe is served from. */
   'data-remote'?: string | true;
+  /**
+   * Set by the shell's Service Worker on the probe it adds: the policies of the page's response, as
+   * JSON `{ csp: string[], coep: string | null }`, for the probe to know where its dedicated workers
+   * may start with the worker agent. Not for pages to set.
+   */
+  'data-worker-policy'?: string;
   /** Connects to the remote server's URL itself, the target in the query. */
   'data-id-in-query'?: true;
   /**

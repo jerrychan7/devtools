@@ -3,7 +3,7 @@
 // without it (its location, the base of its relative URLs), captures its console, errors and
 // requests from the start, runs the page's script, and answers CDP over the port the page hands it,
 // one session per client that attaches the worker's target.
-import { CLASSIC, HELLO, MODULE, type PortMessage, WORKER_SCRIPT } from './protocol';
+import { CLASSIC, HELLO, MODULE, type PortMessage, UP, WORKER_SCRIPT } from './protocol';
 import { parseStack } from '../core/stack';
 import { noSettings, type Wg, WorkerNetwork } from './network';
 import { openSession, type ConsoleCall, type WorkerState } from './session';
@@ -27,6 +27,9 @@ const kind = hash[0];
 const script = decodeURIComponent(hash.slice(1));
 
 function start(url: string, module: boolean) {
+  // The worker runs: the page's probe, which takes this before the page's listeners, stops waiting
+  // to replace it with the browser's worker (probe/workers.ts).
+  w.postMessage({ [HELLO]: UP });
   const base = new URL(url);
   /** A URL the worker's code gave, against its script's URL, as without the agent. */
   const resolve = (input: string) => new URL(input, base).href;

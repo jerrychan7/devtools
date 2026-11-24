@@ -679,3 +679,12 @@ test('offline fails the page reloading itself, and Network says so', async () =>
     await tab.close();
   }
 });
+
+test("the worker tells the probe it adds the policies of the page's response", async () => {
+  const frame = await pageFrame();
+  const policy = await frame.evaluate(() =>
+    document.querySelector('script[data-worker-policy]')?.getAttribute('data-worker-policy')
+  );
+  // The playground's pages have neither a CSP nor an embedder policy.
+  assert.deepEqual(JSON.parse(policy ?? 'null'), { csp: [], coep: null });
+});

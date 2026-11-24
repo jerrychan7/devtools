@@ -18,16 +18,13 @@ setUpAndTearDown(
 
 const AGENT = 'devtools-anywhere-worker.js';
 
-/** Opens the fixture with `query`, with the probe or not (`chrome`), once the probe knows its policies. */
+/** Opens the fixture with `query`, with the probe or not (`chrome`). */
 async function open(query: string, probe: boolean): Promise<Page> {
   assert.ok(env);
   const page = await env.browser.newPage();
   const params = new URLSearchParams(query);
   if (!probe) params.set('chrome', '');
-  // Cached: the probe reads the page's policies from the HTTP cache.
-  params.set('cacheable', '');
   await page.goto(`${env.baseUrl}/packages/devtools-anywhere/test-support/worker-policy.html?${params}`);
-  await page.evaluate(() => (window as unknown as { policiesKnown(): Promise<void> }).policiesKnown());
   return page;
 }
 
@@ -132,4 +129,67 @@ test("Trusted Types: the browser's worker, its violations only", async () => {
   assert.deepEqual(ours.seen, native.seen);
   assert.deepEqual(ours.violations, native.violations);
   assert.equal(ours.agent, false);
+});
+
+test("the agent's worker failing to start: the browser's worker, with the page's messages", async () => {
+  // Messages before and after the fall-back, one with a port transferred, and the port's answer.
+  const source = `new Promise(resolve => {
+    const seen = [];
+    const worker = new Worker(URL.createObjectURL(new Blob([\`
+      onmessage = e => {
+        if (e.ports[0]) e.ports[0].postMessage('via port ' + e.data);
+        else postMessage('got ' + e.data);
+      };
+    \`], { type: 'text/javascript' })));
+    worker.onmessage = e => seen.push(e.data);
+    worker.onerror = e => seen.push('error ' + e.constructor.name);
+    const channel = new MessageChannel();
+    channel.port1.onmessage = e => seen.push(e.data);
+    worker.postMessage('a');
+    worker.postMessage('b', [channel.port2]);
+    try {
+      channel.port2.postMessage(1);
+      seen.push('port still usable');
+    } catch (e) {
+      seen.push('port ' + e.name);
+    }
+    setTimeout(() => worker.postMessage('c'), 300);
+    setTimeout(() => resolve({ seen, constructor: worker.constructor === Worker, instance: worker instanceof Worker }), 800);
+  })`;
+  const { native, ours } = await both('fallback', source);
+  assert.deepEqual(ours.seen, native.seen);
+  assert.equal(ours.agent, false);
+});
+
+test("the agent's worker failing to start: the page's script failing as without the agent", async () => {
+  for (const options of ['{}', "{ type: 'module' }"]) {
+    const { native, ours } = await both('fallback', RUN_URL('assets/worker-throws.js', options));
+    assert.deepEqual(ours.seen, native.seen, options);
+    const missing = await both('fallback', RUN_URL('assets/no-such-worker.js', options));
+    assert.deepEqual(missing.ours.seen, missing.native.seen, options);
+  }
+});
+
+test("the agent's worker failing to start: terminate() ends the browser's worker", async () => {
+  const source = `new Promise(resolve => {
+    const seen = [];
+    const worker = new Worker('assets/worker-pong.js');
+    worker.onmessage = e => seen.push(e.data);
+    setTimeout(() => {
+      worker.postMessage('ping');
+      setTimeout(() => {
+        worker.terminate();
+        worker.postMessage('ping');
+        setTimeout(() => resolve(seen), 300);
+      }, 300);
+    }, 300);
+  })`;
+  const { native, ours } = await both('fallback', source);
+  assert.deepEqual(ours.seen, native.seen);
+});
+
+test("Worker, postMessage and terminate read as the browser's", async () => {
+  const source = `[Worker, Worker.prototype.postMessage, Worker.prototype.terminate, URL.revokeObjectURL].map(f => [String(f), f.name, f.length])`;
+  const { native, ours } = await both('', source);
+  assert.deepEqual(ours.seen, native.seen);
 });
