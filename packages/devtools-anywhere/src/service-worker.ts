@@ -53,6 +53,7 @@ declare const DEVTOOLS_ANYWHERE_REWRITE_BUILD: string;
 import { RewriteCache, cacheStore } from './debugger-rewrite/cache';
 import { rewriteDebugger } from './debugger-rewrite/rewrite';
 import {
+  CLIENT_TAB,
   NETWORK_CONDITIONS,
   RESPONSE_DETAILS,
   type NetworkConditions,
@@ -88,29 +89,55 @@ const probed = new Map<string, Set<string>>();
 const rewriteStore = cacheStore(self.location.href);
 const rewrites = new RewriteCache({ store: rewriteStore, build: DEVTOOLS_ANYWHERE_REWRITE_BUILD });
 
-/** Client ids of shell documents that made the handshake (loaded lazily from the cache). */
-let shells: Promise<Set<string>> | undefined;
+/** Shell documents that made the handshake, by client id, with their tab (loaded lazily from the cache). */
+let shells: Promise<Map<string, string>> | undefined;
 const loadShells = () =>
   (shells ??= caches
     .open(SHELL_CACHE)
-    .then(cache => cache.keys())
-    .then(keys => new Set(keys.map(key => decodeURIComponent(key.url.slice(key.url.lastIndexOf('/') + 1)))))
-    .catch(() => new Set<string>()));
+    .then(async cache => {
+      const out = new Map<string, string>();
+      for (const key of await cache.keys())
+        out.set(
+          decodeURIComponent(key.url.slice(key.url.lastIndexOf('/') + 1)),
+          (await (await cache.match(key))?.text()) ?? ''
+        );
+      return out;
+    })
+    .catch(() => new Map<string, string>()));
 
-/** True while a shell that made the handshake is still open as a top-level window. */
-async function shellOpen(): Promise<boolean> {
+/** The tabs of the shells that made the handshake and are still open as top-level windows. */
+async function openTabs(): Promise<Set<string>> {
   const ids = await loadShells();
-  let open = false;
-  for (const id of ids) {
+  const tabs = new Set<string>();
+  for (const [id, tab] of ids) {
     const client = await self.clients.get(id);
-    if (client && client.frameType === 'top-level') open = true;
+    if (client && client.frameType === 'top-level') tabs.add(tab);
     else if (!client) {
       ids.delete(id);
       void caches.open(SHELL_CACHE).then(cache => cache.delete(shellKey(id)));
     }
   }
-  return open;
+  return tabs;
 }
+
+/** True while a shell that made the handshake is still open as a top-level window. */
+const shellOpen = async () => (await openTabs()).size > 0;
+
+/**
+ * The tab of each document under shell mode, by client id (CLIENT_TAB): a request's conditions are those of the
+ * tab of the document that made it. Not kept: after a restart, documents are found by the only shell open.
+ */
+const clientTabs = new Map<string, string>();
+
+/** No conditions, for `tab`. */
+const none = (tab: string): NetworkConditions => ({
+  type: NETWORK_CONDITIONS,
+  sessions: [],
+  headers: {},
+  cacheDisabled: false,
+  own: [],
+  tab,
+});
 
 self.addEventListener('message', event => {
   const source = event.source;
@@ -121,41 +148,45 @@ self.addEventListener('message', event => {
     return;
   }
   if (!(source instanceof Client)) return;
+  const tab = String(event.data?.tab ?? '');
+  if (event.data?.type === CLIENT_TAB) {
+    clientTabs.set(source.id, tab);
+    return;
+  }
   if (event.data?.type === NETWORK_CONDITIONS) {
-    event.waitUntil(storeConditions(event.data as NetworkConditions));
+    event.waitUntil(storeConditions({ ...(event.data as NetworkConditions), tab }));
     return;
   }
   if (event.data?.type !== SHELL_HANDSHAKE) return;
+  clientTabs.set(source.id, tab);
   event.waitUntil(
     loadShells().then(async ids => {
-      // A new shell is a new DevTools, which sends its own conditions: those of a shell gone are dropped. One back
-      // from the back/forward cache keeps its DevTools and theirs (its id may have been dropped meanwhile: a cached
-      // client is not found), and so does another shell still open (the conditions are the origin's, not a tab's).
-      const others = await shellOpen();
-      ids.add(source.id);
+      ids.set(source.id, tab);
       const cache = await caches.open(SHELL_CACHE);
       await Promise.all([
-        cache.put(shellKey(source.id), new Response('')),
-        event.data.restored || others || storeConditions(undefined),
+        cache.put(shellKey(source.id), new Response(tab)),
+        // A new shell is a new DevTools, which sends its own conditions: those of the tab's shell before are
+        // dropped. One back from the back/forward cache keeps its DevTools and theirs.
+        event.data.restored || storeConditions(none(tab)),
       ]);
     })
   );
 });
 
 /**
- * What DevTools changes about the page's requests (cdp-agent/domains/network/sw-conditions.ts), as the agent last
- * posted it: kept in the Cache API, as the worker may be restarted at any time, and kept while the page reloads,
- * until its new agent posts them again. `current` is what is known synchronously, to decide in the fetch event
- * whether to answer a request at all; undefined until loaded.
+ * What DevTools changes about the requests of each tab's page (cdp-agent/domains/network/sw-conditions.ts), as its
+ * agent last posted it: kept in the Cache API, as the worker may be restarted at any time, and kept while the page
+ * reloads, until its new agent posts them again. `current` is what is known synchronously, to decide in the fetch
+ * event whether to answer a request at all; undefined until loaded.
  */
-let current: NetworkConditions | null | undefined;
+let current: Map<string, NetworkConditions> | undefined;
 const conditionsKey = new URL('/__devtools-anywhere-conditions', self.location.href).href;
 const conditionsLoaded = caches
   .open(SHELL_CACHE)
   .then(cache => cache.match(conditionsKey))
-  .then(response => response?.json() as Promise<NetworkConditions> | undefined)
+  .then(response => response?.json() as Promise<[string, NetworkConditions][]> | undefined)
   .catch(() => undefined)
-  .then(stored => (current === undefined ? (current = stored ?? null) : current));
+  .then(stored => (current ??= new Map(Array.isArray(stored) ? stored : [])));
 
 /** Whether the conditions change anything. */
 const active = (c: NetworkConditions | null | undefined): c is NetworkConditions =>
@@ -164,11 +195,24 @@ const active = (c: NetworkConditions | null | undefined): c is NetworkConditions
     Object.keys(c.headers).length > 0 ||
     c.sessions.some(s => s.patterns.length || s.wildcards.length || s.offline !== false));
 
-async function storeConditions(conditions: NetworkConditions | undefined) {
-  current = active(conditions) ? conditions : null;
+async function storeConditions(conditions: NetworkConditions) {
+  const all = (current ??= new Map());
+  const tab = conditions.tab;
+  if (active(conditions)) all.set(tab, conditions);
+  else all.delete(tab);
   const cache = await caches.open(SHELL_CACHE);
-  if (current) await cache.put(conditionsKey, new Response(JSON.stringify(current)));
+  if (all.size) await cache.put(conditionsKey, new Response(JSON.stringify([...all])));
   else await cache.delete(conditionsKey);
+}
+
+/**
+ * The tab a request is made in: that of its document (for a navigation, the document the frame has before it, if
+ * any), or, when the worker does not know it, that of the only shell open.
+ */
+function tabOf(event: FetchEvent, tabs: Set<string>): string | undefined {
+  const known = clientTabs.get(event.clientId);
+  if (known !== undefined) return known;
+  return tabs.size === 1 ? [...tabs][0] : undefined;
 }
 
 self.addEventListener('install', () => self.skipWaiting());
@@ -197,7 +241,7 @@ self.addEventListener('fetch', event => {
   // Only iframe navigations: top-level pages pass through untouched.
   if (navigation && request.destination !== 'iframe') return;
   // Other requests only while DevTools changes requests (or before that is known): passed through otherwise.
-  if (!navigation && !reported(request) && current !== undefined && !active(current)) return;
+  if (!navigation && !reported(request) && current && !current.size) return;
   event.respondWith(handle(event, probe));
 });
 
@@ -208,30 +252,38 @@ self.addEventListener('fetch', event => {
 async function handle(event: FetchEvent, probeUrl: string): Promise<Response> {
   const request = event.request;
   const navigation = request.mode === 'navigate';
-  const [open, client] = await Promise.all([
-    shellOpen(),
+  const [tabs, client] = await Promise.all([
+    openTabs(),
     navigation ? undefined : self.clients.get(event.clientId),
     conditionsLoaded,
   ]);
-  // Navigations carry no clientId: an iframe navigation is checked against the shells alone.
-  if (!open || client?.frameType === 'top-level') return fetch(request);
-  const conditions = active(current) ? current : undefined;
+  // A navigation's clientId is the frame's document before it, if any: it is checked against the shells alone.
+  if (!tabs.size || client?.frameType === 'top-level') return fetch(request);
+  const tab = tabOf(event, tabs);
+  const found = tab === undefined || !tabs.has(tab) ? undefined : current?.get(tab);
+  const conditions = active(found) ? found : undefined;
   if (conditions) {
     const failure = failureOf(conditions, request, client);
     if (failure) {
+      const details = {
+        type: RESPONSE_DETAILS,
+        url: request.url,
+        requestHeaders: headersToObject(request.headers),
+        status: 0,
+        statusText: '',
+        responseHeaders: {},
+        ...failure,
+      } satisfies ResponseDetails;
       // Resource Timing has an entry for a failed subresource of a window (status 0), not for a worker's script:
       // the page's record of it is failed in turn (probe/network.ts), which holds such entries for the message.
-      if (client?.type === 'window' && !navigation && !WORKER_SCRIPTS.has(request.destination)) {
-        client.postMessage({
-          type: RESPONSE_DETAILS,
-          url: request.url,
-          requestHeaders: headersToObject(request.headers),
-          status: 0,
-          statusText: '',
-          responseHeaders: {},
-          ...failure,
-        } satisfies ResponseDetails);
-      }
+      if (client?.type === 'window' && !navigation && !WORKER_SCRIPTS.has(request.destination))
+        client.postMessage(details);
+      // A failed iframe navigation has an entry in its parent's document, which made the request (its referrer)
+      // when the parent navigates it: the tab's documents at that URL are told.
+      if (navigation)
+        for (const c of await self.clients.matchAll({ type: 'window' }))
+          if (c.url === request.referrer && c.frameType !== 'top-level' && clientTabs.get(c.id) === tab)
+            c.postMessage(details);
       return Response.error();
     }
   }

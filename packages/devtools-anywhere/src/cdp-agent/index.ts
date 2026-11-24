@@ -53,6 +53,7 @@ export {
   setShellScriptUrl,
   storeShellConfig,
   storeShellOpen,
+  tabId,
 } from './probe/shell';
 export { isTrusted } from './probe/trust';
 export { FRAME_ID, LOADER_ID } from './core/context';

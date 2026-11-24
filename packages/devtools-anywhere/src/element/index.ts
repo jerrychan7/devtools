@@ -14,6 +14,7 @@ import {
   SHELL_MODE_KEY,
   storeShellConfig,
   storeShellOpen,
+  tabId,
   type CdpSession,
   type ParentLink,
   type AccessibilityLoader,
@@ -421,7 +422,8 @@ export class DevtoolsAnywhereElement extends HTMLElement {
    * forgot it, and connectedCallback does not run again, so the handshake is made again.
    */
   private onShellPageshow = (event: PageTransitionEvent) => {
-    if (event.persisted) navigator.serviceWorker?.controller?.postMessage({ type: SHELL_HANDSHAKE, restored: true });
+    if (event.persisted)
+      navigator.serviceWorker?.controller?.postMessage({ type: SHELL_HANDSHAKE, tab: tabId(), restored: true });
   };
 
   /**
@@ -481,7 +483,7 @@ export class DevtoolsAnywhereElement extends HTMLElement {
     window.addEventListener('pageshow', this.onShellPageshow);
     // A worker already active controls this shell: tell it right away, before the page frame
     // navigates, instead of after register() and ready.
-    navigator.serviceWorker.controller?.postMessage({ type: SHELL_HANDSHAKE });
+    navigator.serviceWorker.controller?.postMessage({ type: SHELL_HANDSHAKE, tab: tabId() });
     const url = new URL(config.serviceWorker);
     url.searchParams.set('probe', new URL(PROBE_SCRIPT, config.bundle).href);
     // Marks the worker as the shell's (see probe.ts), which unregisters a leftover one.
@@ -490,7 +492,7 @@ export class DevtoolsAnywhereElement extends HTMLElement {
       await navigator.serviceWorker.register(url.href, { scope: '/' });
       // Tells the worker this window is a shell: it only touches requests while one is open.
       const registration = await navigator.serviceWorker.ready;
-      registration.active?.postMessage({ type: SHELL_HANDSHAKE });
+      registration.active?.postMessage({ type: SHELL_HANDSHAKE, tab: tabId() });
     } catch (e) {
       // Not a secure context, or the scope is not allowed: shell mode works without it.
       console.warn('[devtools-anywhere] Service Worker not registered:', e);

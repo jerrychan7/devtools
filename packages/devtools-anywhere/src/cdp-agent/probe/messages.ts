@@ -40,4 +40,12 @@ export interface NetworkConditions {
   cacheDisabled: boolean;
   /** devtools-anywhere's own URLs (the probe, the bundle, the worker agent): left alone, as DevTools' are in Chrome. */
   own: string[];
+  /** The tab whose DevTools these are (probe/shell.ts, tabId): other tabs' shells keep theirs, as in Chrome. */
+  tab: string;
 }
+
+/**
+ * Type of the message each document under shell mode posts the worker as it starts, with its tab's id (`tab`): the
+ * worker finds the conditions of a request by the tab of the document that made it.
+ */
+export const CLIENT_TAB = 'devtools-anywhere:client-tab';

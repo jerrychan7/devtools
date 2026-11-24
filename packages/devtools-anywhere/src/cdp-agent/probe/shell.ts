@@ -217,3 +217,22 @@ function replaceDocument(config: ShellConfig) {
 <devtools-anywhere devtools-frontend-url="${escapeAttr(config.frontend)}"></devtools-anywhere></body></html>`);
   document.close();
 }
+
+/** sessionStorage: this tab's id, by which shell mode's Service Worker keeps DevTools' conditions. @internal */
+export const TAB_KEY = 'devtools-anywhere:tab';
+
+/**
+ * This tab's id, made the first time it is asked for: the same in every document of the origin in the tab (the
+ * shell, its page and their same-origin iframes), as sessionStorage is. Empty when sessionStorage cannot be used.
+ *
+ * @internal
+ */
+export function tabId(): string {
+  try {
+    let id = sessionStorage.getItem(TAB_KEY);
+    if (!id) sessionStorage.setItem(TAB_KEY, (id = Math.random().toString(36).slice(2)));
+    return id;
+  } catch {
+    return '';
+  }
+}

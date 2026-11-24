@@ -4,7 +4,7 @@
 // each time they change (conditions.ts). Not on load: the worker keeps the last ones, so that they hold while the
 // page reloads, as Chrome's do, until the relay replays the commands to the new document's agent.
 import { NETWORK_CONDITIONS, type NetworkConditions } from '../../probe/messages';
-import { readShellConfig } from '../../probe/shell';
+import { readShellConfig, tabId } from '../../probe/shell';
 import { type Settings, settingsListeners } from './conditions';
 import type { Probe } from '../../probe/types';
 
@@ -40,6 +40,7 @@ export function conditionsMessage(all: Settings[], own: Iterable<string>): Netwo
     headers,
     cacheDisabled: all.some(s => s.cacheDisabled),
     own: [...own],
+    tab: tabId(),
   };
 }
 

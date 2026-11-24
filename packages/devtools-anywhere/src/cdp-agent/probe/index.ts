@@ -17,7 +17,8 @@ import {
   type ToolRecord,
 } from './types';
 
-import { isShellPage, readShellConfig, writeShellDocument } from './shell';
+import { isShellPage, readShellConfig, tabId, writeShellDocument } from './shell';
+import { CLIENT_TAB } from './messages';
 
 export * from './types';
 export * from './shell';
@@ -69,7 +70,12 @@ export function installProbe(): Probe {
       // A window with its own probe keeps that probe's hooks: its records, from the start, are
       // tagged and taken into this one's buffers.
       const other = ownProbe(win);
-      if (!other) return hookNetwork(probe, sink, win, listen, frame);
+      if (!other) {
+        // Its requests' failures and details come from shell mode's worker too, to its own window.
+        const worker = readShellConfig()?.serviceWorker;
+        if (worker) register(win);
+        return hookNetwork(probe, sink, win, listen, frame, worker);
+      }
       if (adopted.has(other)) return;
       adopted.add(other);
       const take = (rec: ProbeRequest) => {
@@ -211,6 +217,7 @@ export function installProbe(): Probe {
   };
   const shell = readShellConfig();
   hookNetwork(probe, sink, w, listen, undefined, shell?.serviceWorker);
+  if (shell?.serviceWorker) register(w);
 
   if (shell && window === top) {
     // When it refuses (a loop), the page loads on its own: probe.ts sees no config left.
@@ -232,6 +239,15 @@ export function installProbe(): Probe {
 const DEBUGGER_HOOK = '_$dbg';
 
 /** Statements cannot be paused at: the shell's Service Worker makes each `debugger` log a warning. */
+/** Tells shell mode's worker which tab the window's document is in (messages.ts, CLIENT_TAB). */
+function register(w: Window) {
+  try {
+    w.navigator.serviceWorker?.controller?.postMessage({ type: CLIENT_TAB, tab: tabId() });
+  } catch {
+    // An opaque origin.
+  }
+}
+
 function hookDebugger(addLog: (entry: ProbeLog) => void, w: Window = window) {
   Object.defineProperty(w, DEBUGGER_HOOK, {
     value() {
