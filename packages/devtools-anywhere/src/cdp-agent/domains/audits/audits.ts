@@ -48,7 +48,7 @@ function isLimitedQuirks(doc: Document): boolean {
  * quirks mode documents and form issues (from the DOM, as Chrome's autofill finds them). Cookie,
  * CORS and mixed content issues are the browser's alone.
  */
-export function registerAudits({ session, nodes, frames }: Context) {
+export function registerAudits({ session, nodes, frames, probe }: Context) {
   const top = frames.top;
   const win = top.window;
   /**
@@ -246,11 +246,18 @@ export function registerAudits({ session, nodes, frames }: Context) {
     }
   }
 
-  session.onReset(() => {
+  /** Stops listening for shadow roots the page attaches. */
+  let stopRoots: (() => void) | null = null;
+
+  function stop() {
     enabled = false;
     mutations?.disconnect();
     mutations = null;
-  });
+    stopRoots?.();
+    stopRoots = null;
+  }
+
+  session.onReset(stop);
 
   session.register('Audits', {
     enable() {
@@ -262,13 +269,17 @@ export function registerAudits({ session, nodes, frames }: Context) {
         scan ||= win.setTimeout(check, 50);
       });
       mutations.observe(win.document, { subtree: true, childList: true, attributes: true });
+      // A shadow root attached to an element already in the page changes no tree the observer
+      // sees: watch it from the start, as Chrome checks what is put in it.
+      stopRoots = probe.onShadowRoot(root => {
+        mutations?.observe(root, { subtree: true, childList: true, attributes: true });
+        scan ||= win.setTimeout(check, 50);
+      });
       check();
     },
 
     disable() {
-      enabled = false;
-      mutations?.disconnect();
-      mutations = null;
+      stop();
       win.clearTimeout(scan);
       scan = 0;
     },
