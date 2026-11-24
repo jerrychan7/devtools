@@ -396,45 +396,40 @@ test('the blocks of several DevTools sessions add up', async () => {
   assert.equal(await loadImage('/playground/icon.svg?sessions-2'), 'load');
 });
 
-test(
-  "a nested iframe's blocked subresource is reported failed",
-  { todo: 'the record ends as finished with status 0: the nested document is seen as not controlled' },
-  async () => {
-    // The page was reloaded by the cases before: its new agent has Network enabled again.
-    await ours('Network.enable');
-    const frame = await pageFrame();
-    await frame.evaluate(
-      () =>
-        new Promise(resolve => {
-          const iframe = document.createElement('iframe');
-          iframe.id = 'nested';
-          iframe.onload = resolve;
-          iframe.src = '/tests/e2e/pages/no-probe.html?nested';
-          document.body.append(iframe);
-        })
-    );
-    await frontendFrame().evaluate(() => (window.received = []));
-    await ours('Network.setBlockedURLs', { urls: ['*nested-img*'] });
-    const seen = await frame.evaluate(
-      () =>
-        new Promise(resolve => {
-          const w = document.querySelector<HTMLIFrameElement>('#nested')?.contentWindow as typeof window;
-          const img = w.document.createElement('img');
-          img.onload = () => resolve('load');
-          img.onerror = () => resolve('error');
-          img.src = '/playground/icon.svg?nested-img';
-        })
-    );
-    await ours('Network.setBlockedURLs', { urls: [] });
-    assert.equal(seen, 'error');
-    await new Promise(r => setTimeout(r, 500));
-    const ended = await waitFor(async () => {
-      const out = outcomes(await oursEvents(), 'nested-img');
-      return Object.keys(out).length ? out : undefined;
-    });
-    assert.deepEqual(ended, { '': { errorText: '', blockedReason: 'inspector' } });
-  }
-);
+test("a nested iframe's blocked subresource is reported failed", async () => {
+  // The page was reloaded by the cases before: its new agent has Network enabled again.
+  await ours('Network.enable');
+  const frame = await pageFrame();
+  await frame.evaluate(
+    () =>
+      new Promise(resolve => {
+        const iframe = document.createElement('iframe');
+        iframe.id = 'nested';
+        iframe.onload = resolve;
+        iframe.src = '/tests/e2e/pages/no-probe.html?nested';
+        document.body.append(iframe);
+      })
+  );
+  await frontendFrame().evaluate(() => (window.received = []));
+  await ours('Network.setBlockedURLs', { urls: ['*nested-img*'] });
+  const seen = await frame.evaluate(
+    () =>
+      new Promise(resolve => {
+        const w = document.querySelector<HTMLIFrameElement>('#nested')?.contentWindow as typeof window;
+        const img = w.document.createElement('img');
+        img.onload = () => resolve('load');
+        img.onerror = () => resolve('error');
+        img.src = '/playground/icon.svg?nested-img';
+      })
+  );
+  await ours('Network.setBlockedURLs', { urls: [] });
+  assert.equal(seen, 'error');
+  const ended = await waitFor(async () => {
+    const out = outcomes(await oursEvents(), 'nested-');
+    return Object.keys(out).length ? out : undefined;
+  });
+  assert.deepEqual(ended, { img: { errorText: '', blockedReason: 'inspector' } });
+});
 
 test('blocked URLs hold when the shell comes back from the back/forward cache', async () => {
   await ours('Network.setBlockedURLs', { urls: ['*bfcache-*'] });
