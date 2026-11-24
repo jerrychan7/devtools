@@ -21,7 +21,7 @@ function testingBuild(): [string, string] | undefined {
 /**
  * `CHROME_PATH` if set; else the Chrome for Testing of the version the frontend is built from
  * (`packages/devtools-frontend/package.json`'s `chrome`), where CI's install step puts it
- * (`~/.cache/chrome-for-testing`); else the installed Google Chrome.
+ * (`~/.cache/chrome-for-testing`); else, on macOS, the installed Google Chrome.
  */
 export function chromePath(): string {
   const set = process.env['CHROME_PATH'];
@@ -36,5 +36,8 @@ export function chromePath(): string {
       if (existsSync(file)) return file;
     }
   }
-  return SYSTEM_CHROME;
+  if (process.platform === 'darwin') return SYSTEM_CHROME;
+  throw new Error(
+    'No Chrome for the tests: set CHROME_PATH, or install Chrome for Testing into ~/.cache/chrome-for-testing (see DEV.md)'
+  );
 }
