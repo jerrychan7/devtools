@@ -253,6 +253,66 @@ describe('User agent override', () => {
       assert.deepEqual(chrome.after, original);
     });
 
+  test('iframes created or navigated after the override get it too', async () => {
+    // What a window's navigator shows, the high-entropy values included.
+    const PAGE = `(async () => {
+      const seen = async w => {
+        const n = w.navigator;
+        return {
+          userAgent: n.userAgent,
+          appVersion: n.appVersion,
+          platform: n.platform,
+          language: n.language,
+          languages: [...n.languages],
+          userAgentData: JSON.stringify(n.userAgentData),
+          high: JSON.stringify(await n.userAgentData.getHighEntropyValues(['architecture', 'model'])),
+        };
+      };
+      const loaded = f => new Promise(r => f.addEventListener('load', r, { once: true }));
+      const tick = () => new Promise(r => setTimeout(r, 50));
+      const blank = document.createElement('iframe');
+      document.body.append(blank);
+      const sync = blank.contentWindow.navigator.userAgent;
+      await tick();
+      const created = await seen(blank.contentWindow);
+      const page = document.createElement('iframe');
+      page.src = '/packages/devtools-anywhere/test-support/fixture.html?ua-frame';
+      document.body.append(page);
+      await loaded(page);
+      const loadedPage = await seen(page.contentWindow);
+      page.contentWindow.location.href = '/api/echo?ua-frame-next';
+      await loaded(page);
+      await tick();
+      const navigated = await seen(page.contentWindow);
+      blank.remove();
+      page.remove();
+      return { sync, created, loadedPage, navigated };
+    })()`;
+    const run = async (side: Side) => {
+      await side.send('Network.setUserAgentOverride', {
+        userAgent: 'Frame/1.0 (Y)',
+        platform: 'FramePlat',
+        acceptLanguage: 'es-MX,es;q=0.8',
+        userAgentMetadata: {
+          brands: [{ brand: 'F', version: '2' }],
+          fullVersionList: [],
+          platform: 'FP',
+          platformVersion: '3',
+          architecture: 'x86',
+          model: 'M',
+          mobile: false,
+        },
+      });
+      const seen = await t.page.evaluate(PAGE);
+      await side.send('Network.setUserAgentOverride', { userAgent: '' });
+      return seen as { sync: string };
+    };
+    const chrome = await run(t.chrome);
+    const ours = await run(t.ours);
+    assert.equal(chrome.sync, 'Frame/1.0 (Y)');
+    assert.deepEqual(ours, chrome);
+  });
+
   test('the user agent goes in the request headers', async () => {
     const run = async (side: Side) => {
       await side.clear();

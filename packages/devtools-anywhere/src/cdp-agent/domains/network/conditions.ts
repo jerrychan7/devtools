@@ -136,11 +136,15 @@ function userAgentData(meta: Protocol.Emulation.UserAgentMetadata | undefined) {
     { ...low },
     {
       getHighEntropyValues: {
+        // Chrome gives the keys in alphabetical order.
         value: (hints: string[]) =>
-          Promise.resolve({
-            ...low,
-            ...Object.fromEntries(Object.entries(high).filter(([key]) => hints.includes(key))),
-          }),
+          Promise.resolve(
+            Object.fromEntries(
+              Object.entries(high)
+                .filter(([key]) => key in low || hints.includes(key))
+                .sort(([a], [b]) => (a < b ? -1 : 1))
+            )
+          ),
       },
       toJSON: { value: () => low },
     }
@@ -184,10 +188,21 @@ function applyNavigator() {
 /** Whether the page was offline for every request, to tell it when that changes. */
 let wasOffline = false;
 
+/** Whether the frame registry is watched for new documents, which get the overrides too. */
+let watchingFrames = false;
+
 /** Applies what the sessions now ask for: the probe's hook, the navigator, online and offline events. */
 function update(probe: Probe) {
   probe.intercept = sessions.size ? intercept : undefined;
   applyNavigator();
+  // Chrome overrides the navigator of every document of the target, the iframes' that come or
+  // navigate later too: here, once the registry finds them.
+  if (sessions.size && !watchingFrames) {
+    watchingFrames = true;
+    frames.onChange(({ type }) => {
+      if (type !== 'detached' && sessions.size) applyNavigator();
+    });
+  }
   const offline = [...sessions.values()].some(s => s.offline === true);
   if (offline !== wasOffline) {
     wasOffline = offline;
