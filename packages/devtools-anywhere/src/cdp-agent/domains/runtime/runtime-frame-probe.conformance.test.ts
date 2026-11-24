@@ -66,7 +66,7 @@ async function settle(
   frame: string,
   tag: string,
   names: string[],
-  sides = { ours: t.ours, chrome: t.chrome }
+  sides: { ours: Side; chrome?: Side } = { ours: t.ours, chrome: t.chrome }
 ) {
   const [end1, end2] = [`${tag}-end1`, `${tag}-end2`];
   const w = frameWin(frame);
