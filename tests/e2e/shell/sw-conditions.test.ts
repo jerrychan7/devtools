@@ -49,18 +49,18 @@ async function pageFrame(): Promise<Frame> {
   return frame;
 }
 
-const frontendFrame = () => {
-  const frame = page.frames().find(f => /fake-frontend/.test(f.url()));
+const frontendFrame = (on: Page = page) => {
+  const frame = on.frames().find(f => /fake-frontend/.test(f.url()));
   if (!frame) throw new Error('no frontend frame');
   return frame;
 };
 
 let nextId = 1000;
 /** Sends a command from the fake frontend to our agent and waits for its answer. */
-async function ours(method: Command[0], params: object = {}) {
+async function ours(method: Command[0], params: object = {}, on: Page = page) {
   const id = ++nextId;
-  await frontendFrame().evaluate(m => parent.postMessage(JSON.stringify(m), '*'), { id, method, params });
-  const answer = await waitFor(() => frontendFrame().evaluate(id => window.received?.find(m => m.id === id), id));
+  await frontendFrame(on).evaluate(m => parent.postMessage(JSON.stringify(m), '*'), { id, method, params });
+  const answer = await waitFor(() => frontendFrame(on).evaluate(id => window.received?.find(m => m.id === id), id));
   if (answer && 'error' in answer) throw new Error(JSON.stringify(answer.error));
   return answer;
 }
@@ -489,5 +489,50 @@ test("one shell's blocks leave another tab's shell alone", async () => {
     assert.deepEqual({ other: seen, first }, { other: 'load', first: 'error' });
   } finally {
     await other.close();
+  }
+});
+
+test('a tab the page opens, with its sessionStorage copied, keeps its own conditions', async () => {
+  if (!env) throw new Error('no browser');
+  // Another shell tab opens the copy, so that this case leaves the main page out of an opener relationship.
+  const opener = await env.browser.newPage();
+  const shellFrame = async (on: Page) => {
+    const frame = await (await on.$('#devtools-anywhere-page'))?.contentFrame();
+    if (!frame) throw new Error('no page frame');
+    return frame;
+  };
+  const image = async (on: Page, src: string) =>
+    (await shellFrame(on)).evaluate(
+      src =>
+        new Promise(resolve => {
+          const img = new Image();
+          img.onload = () => resolve('load');
+          img.onerror = () => resolve('error');
+          img.src = src;
+        }),
+      src
+    );
+  try {
+    await opener.goto(env.baseUrl + '/tests/e2e/pages/sw-conditions.html?opener');
+    await waitFor(async () => (await shellFrame(opener)).evaluate(() => !!navigator.serviceWorker.controller));
+    await waitFor(() => frontendFrame(opener).evaluate(() => window.received?.some(m => m.id === 3)));
+    // window.open() without noopener copies the tab's sessionStorage, the tab's id included (Chrome 159).
+    const target = env.browser.waitForTarget(t => t.url().includes('sw-conditions.html?opened'));
+    await opener.evaluate(() => {
+      window.open('/tests/e2e/pages/sw-conditions.html?opened', '_blank');
+    });
+    const opened = await (await target).page();
+    if (!opened) throw new Error('no opened page');
+    await waitFor(async () => (await shellFrame(opened)).evaluate(() => !!navigator.serviceWorker.controller));
+    const ids = await Promise.all(
+      [opener, opened].map(p => p.evaluate(() => sessionStorage.getItem('devtools-anywhere:tab')))
+    );
+    assert.notEqual(ids[0], ids[1]);
+    await ours('Network.setBlockedURLs', { urls: ['*opened-*'] }, opener);
+    assert.equal(await image(opened, '/playground/icon.svg?opened-1'), 'load');
+    assert.equal(await image(opener, '/playground/icon.svg?opened-2'), 'error');
+    await opened.close();
+  } finally {
+    await opener.close();
   }
 });
