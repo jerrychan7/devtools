@@ -266,7 +266,8 @@ mergedFrames.registerRoutes('Runtime', {
     'Runtime.removeBinding',
   ],
 });
-mergedFrames.registerRoutes('Log', { fanOut: ['Log.clear'] });
+// A merged frame's agent sends its own Log entries (interventions) once enabled there too.
+mergedFrames.registerRoutes('Log', { fanOut: ['Log.enable', 'Log.disable', 'Log.clear'] });
 
 export function registerRuntime({ session, objects, nodes, probe, frames, worlds }: Context) {
   const topFrame = frames.top;
