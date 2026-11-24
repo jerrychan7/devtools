@@ -63,8 +63,8 @@ const ON_LINE = 'onLine';
  * each whether its params turn the setting off, which is then not kept. Network conditions are
  * two settings in Chrome: which requests fail as offline (emulateNetworkConditions and its rules,
  * emulateNetworkConditionsByRule) and what navigator.onLine says (emulateNetworkConditions and
- * overrideNetworkState). Kept too, with nothing of the page's to re-send: touch emulation, focus
- * emulation and the auto dark mode (no-ops or rejected here).
+ * overrideNetworkState). Kept too, with nothing of the page's to re-send: focus emulation, the auto
+ * dark mode, script execution disabled and CPU throttling (rejected here). The idle override is not kept.
  */
 const KEPT = new Map<string, Record<string, (params: unknown) => boolean>>(
   Object.entries({
@@ -93,6 +93,14 @@ const KEPT = new Map<string, Record<string, (params: unknown) => boolean>>(
     'Emulation.setEmulatedVisionDeficiency': { vision: params => field(params, 'type') === 'none' },
     'Emulation.setSafeAreaInsetsOverride': { safeArea: params => isEmpty(field(params, 'insets')) },
     'Emulation.setEmitTouchEventsForMouse': { emitTouch: params => field(params, 'enabled') !== true },
+    'Emulation.setTouchEmulationEnabled': { touch: params => field(params, 'enabled') !== true },
+    // Cleared by a command of its own.
+    'Emulation.setGeolocationOverride': { geolocation: () => false },
+    'Emulation.clearGeolocationOverride': { geolocation: () => true },
+    'Emulation.setTimezoneOverride': { timeZone: params => isEmpty(field(params, 'timezoneId')) },
+    'Emulation.setLocaleOverride': { locale: params => isEmpty(field(params, 'locale')) },
+    'Emulation.setDocumentCookieDisabled': { cookies: params => field(params, 'disabled') !== true },
+    'Emulation.setDefaultBackgroundColorOverride': { background: params => isEmpty(field(params, 'color')) },
     'Network.enableReportingApi': { reporting: params => field(params, 'enable') !== true },
   })
 );

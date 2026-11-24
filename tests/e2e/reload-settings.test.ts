@@ -1,10 +1,12 @@
 // The settings Chrome keeps across a page reload besides the device metrics override (those
 // tests are remote-emulation and shell-emulation): blocked URLs, extra HTTP headers, the cache
 // disabled, offline, the user agent override (Network's and Emulation's are one) and the emulated
-// media, the vision deficiency and the safe area insets. Chrome, measured: each still applies to
+// media, the vision deficiency, the safe area insets, the time zone, the locale, cookies disabled,
+// touch emulation and the geolocation override. Chrome, measured: each still applies to
 // the reloaded document (to its own request too, which the page cannot do: not checked here), the
 // latest set holds, and once the session turns it off (an empty list or headers, false, an empty
-// user agent, no vision deficiency, no insets) the next document does not have it. Offline, Chrome's reload fails, and its error page is offline too. The first test checks
+// user agent, no vision deficiency, no insets, an empty time zone, no locale, cookies enabled, touch
+// off, the geolocation cleared) the next document does not have it. Offline, Chrome's reload fails, and its error page is offline too. The first test checks
 // this in Chrome; the next ones, the relay re-sending them to the new page instance through the
 // remote server and in shell mode, before the client's next command is answered.
 import { test } from 'node:test';
@@ -21,6 +23,7 @@ let remote: RemoteServer | undefined;
 setUpAndTearDown(
   async () => {
     env = await launch();
+    await env.browser.defaultBrowserContext().overridePermissions(new URL(env.baseUrl).origin, ['geolocation']);
     remote = await startRemoteServer({ port: 0, host: '127.0.0.1', token: false });
   },
   async () => {
@@ -30,6 +33,8 @@ setUpAndTearDown(
 );
 
 type Command = [string, object?];
+/** The time zone of the machine, which Chrome's is without an override. */
+const SYSTEM_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const conditions = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
 
 /** Rules failing /api/ requests as offline, or none. */
@@ -49,8 +54,18 @@ const STEPS: { commands: Command[]; expected: Partial<Seen> }[] = [
       ['Emulation.setEmulatedMedia', { media: 'print' }],
       ['Emulation.setEmulatedVisionDeficiency', { type: 'achromatopsia' }],
       ['Emulation.setSafeAreaInsetsOverride', { insets: { top: 33 } }],
+      ['Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' }],
+      ['Emulation.setLocaleOverride', { locale: 'de-DE' }],
+      ['Emulation.setDocumentCookieDisabled', { disabled: true }],
+      ['Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 3 }],
+      ['Emulation.setGeolocationOverride', { latitude: 12, longitude: 34, accuracy: 1 }],
     ],
     expected: {
+      timeZone: 'Asia/Tokyo',
+      locale: 'de-DE',
+      cookieEnabled: false,
+      touchPoints: 3,
+      latitude: 12,
       gray: true,
       safeTop: '33px',
       blocked: true,
@@ -64,8 +79,22 @@ const STEPS: { commands: Command[]; expected: Partial<Seen> }[] = [
   },
   {
     // One override with Network's: the latest holds.
-    commands: [['Emulation.setUserAgentOverride', { userAgent: 'EmulationUA/2' }]],
-    expected: { blocked: true, header: 'kept', ua: 'EmulationUA/2', sentUA: 'EmulationUA/2' },
+    commands: [
+      ['Emulation.setUserAgentOverride', { userAgent: 'EmulationUA/2' }],
+      ['Emulation.setTimezoneOverride', { timezoneId: 'Europe/Berlin' }],
+      ['Emulation.setGeolocationOverride', { latitude: 13, longitude: 34, accuracy: 1 }],
+    ],
+    expected: {
+      blocked: true,
+      header: 'kept',
+      ua: 'EmulationUA/2',
+      sentUA: 'EmulationUA/2',
+      timeZone: 'Europe/Berlin',
+      locale: 'de-DE',
+      cookieEnabled: false,
+      touchPoints: 3,
+      latitude: 13,
+    },
   },
   {
     commands: [
@@ -76,8 +105,25 @@ const STEPS: { commands: Command[]; expected: Partial<Seen> }[] = [
       ['Emulation.setEmulatedMedia', { media: '' }],
       ['Emulation.setEmulatedVisionDeficiency', { type: 'none' }],
       ['Emulation.setSafeAreaInsetsOverride', { insets: {} }],
+      ['Emulation.setTimezoneOverride', { timezoneId: '' }],
+      ['Emulation.setLocaleOverride', {}],
+      ['Emulation.setDocumentCookieDisabled', { disabled: false }],
+      ['Emulation.setTouchEmulationEnabled', { enabled: false }],
+      ['Emulation.clearGeolocationOverride'],
     ],
-    expected: { gray: false, safeTop: '0px', blocked: false, header: null, pragma: null, print: false, online: true },
+    expected: {
+      gray: false,
+      safeTop: '0px',
+      blocked: false,
+      header: null,
+      pragma: null,
+      print: false,
+      online: true,
+      timeZone: SYSTEM_ZONE,
+      cookieEnabled: true,
+      touchPoints: 0,
+      latitude: null,
+    },
   },
   {
     commands: [['Network.emulateNetworkConditions', { offline: true, ...conditions }]],
@@ -126,6 +172,13 @@ interface Seen {
   gray: boolean;
   /** env(safe-area-inset-top), as a padding of that square. */
   safeTop: string;
+  /** Intl's default time zone and locale. */
+  timeZone: string;
+  locale: string;
+  cookieEnabled: boolean;
+  touchPoints: number;
+  /** The latitude navigator.geolocation gives, or null for an error. */
+  latitude: number | null;
 }
 
 /** The color of the pixel at (x, y) of `frame`, from a screenshot of its page. */
@@ -192,6 +245,17 @@ const fetched = (frame: Page | Frame): Promise<Omit<Seen, 'gray' | 'safeTop'>> =
       ua: navigator.userAgent,
       online: navigator.onLine,
       print: matchMedia('print').matches,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      locale: Intl.DateTimeFormat().resolvedOptions().locale,
+      cookieEnabled: navigator.cookieEnabled,
+      touchPoints: navigator.maxTouchPoints,
+      latitude: await new Promise<number | null>(resolve =>
+        navigator.geolocation.getCurrentPosition(
+          p => resolve(p.coords.latitude),
+          () => resolve(null),
+          { timeout: 1000 }
+        )
+      ),
     };
   });
 
