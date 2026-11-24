@@ -239,7 +239,10 @@ export function registerAudits({ session, nodes, frames }: Context) {
     for (const frame of frames) {
       watch(frame);
       quirks(frame);
-      findFormIssues(frame.document, form);
+      // The document's observer does not see into shadow trees: each one checked is watched too.
+      for (const root of findFormIssues(frame.document, form, nodes.shadowRootOf)) {
+        mutations?.observe(root, { subtree: true, childList: true, attributes: true });
+      }
     }
   }
 
@@ -254,12 +257,12 @@ export function registerAudits({ session, nodes, frames }: Context) {
       if (enabled) return;
       for (const issue of found) session.emit('Audits.issueAdded', { issue });
       enabled = true;
-      check();
       // Re-checks after the DOM changes, in one go for a burst of changes.
       mutations = new MutationObserver(() => {
         scan ||= win.setTimeout(check, 50);
       });
       mutations.observe(win.document, { subtree: true, childList: true, attributes: true });
+      check();
     },
 
     disable() {
