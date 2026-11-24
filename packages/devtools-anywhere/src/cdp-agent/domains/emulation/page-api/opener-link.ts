@@ -5,8 +5,8 @@
 // two say them to each other with postMessage: the opened tab to its opener (window.opener), the opener to
 // the tabs that said hello to it, whose opener it is. Only a time zone and a locale are taken, only from
 // that window, and only when it is of the same site. The opened tab says hello only to its referrer's
-// origin, when of its site: every second until the opener answers, then every three, so that a reloaded
-// opener learns of it. The opened tab's first scripts run before the opener's answer comes.
+// origin, when of its site: every three seconds while the opener answers, so that a reloaded opener
+// learns of it; while it does not, at twice the last wait, up to a minute. The opened tab's first scripts run before the opener's answer comes.
 import { EARLY } from './windows';
 import { currentTimeLocale, setLocale, setTimeZone, timeLocaleListeners } from './time-locale';
 import type { TimeLocale } from './time-locale-realm';
@@ -15,6 +15,7 @@ import type { TimeLocale } from './time-locale-realm';
 const TAG = '__devtoolsAnywhereTimeLocale__';
 const HELLO_EVERY = 1000;
 const HELLO_ANSWERED = 3000;
+const HELLO_MOST = 60000;
 
 interface Message {
   [TAG]: 1;
@@ -36,22 +37,9 @@ function siteOf(host: string): string | undefined {
   /** The host's suffixes of two labels or more, shortest first. */
   const suffixes: string[] = [];
   for (let i = labels.length - 2; i >= 0; i--) suffixes.push(labels.slice(i).join('.'));
-  // Setting document.domain to a public suffix throws, to another suffix of the host it does not; in an
-  // agent cluster keyed by origin (Chrome's default in a secure context) it then changes nothing
-  // (measured on Chrome 159: document.domain stays the host), so the page is left nothing to see.
-  const domain = Object.getOwnPropertyDescriptor(page.Document.prototype, 'domain')?.set;
-  if (domain && Reflect.get(page, 'originAgentCluster') === true) {
-    for (const suffix of suffixes)
-      try {
-        domain.call(page.document, suffix);
-        return suffix;
-      } catch {
-        // A public suffix.
-      }
-    return undefined;
-  }
-  // Elsewhere setting it would take effect: a cookie of a name of its own, which a public suffix does
-  // not take, set and removed at once (docs/limitations.md).
+  // A cookie of a name of its own, which a public suffix does not take, set and removed at once
+  // (docs/limitations.md). Not document.domain, which a public suffix also refuses: where it changes
+  // nothing (an agent cluster keyed by origin), Chrome 159 logs a warning to the console on success.
   const cookie = Object.getOwnPropertyDescriptor(page.Document.prototype, 'cookie');
   if (!cookie?.get || !cookie.set) return undefined;
   const name = `__devtools_anywhere_site_${Math.random().toString(36).slice(2)}`;
@@ -100,6 +88,8 @@ const opened = new Map<Window, string>();
 let openerOrigin: string | undefined;
 /** What was said last, so that what was heard is not said back. */
 let said = '';
+/** Whether the opener spoke since the last hello. */
+let answered = false;
 
 function say(state: TimeLocale) {
   const text = JSON.stringify({ timeZone: state.timeZone, locale: state.locale });
@@ -148,7 +138,10 @@ export function linkOpener(): void {
     }
     if (!fromOpener && !fromOpened) return;
     event.stopImmediatePropagation();
-    if (fromOpener) openerOrigin = event.origin;
+    if (fromOpener) {
+      openerOrigin = event.origin;
+      answered = true;
+    }
     if (fromOpened) opened.set(source, event.origin);
     if (data.hello && fromOpened) source.postMessage(message({ state: currentTimeLocale() }), event.origin);
     if (data.state && typeof data.state === 'object') hear(data.state);
@@ -161,12 +154,16 @@ export function linkOpener(): void {
   // another origin there, or another site, gets none. None without a referrer (a policy of no-referrer).
   const target = referrerOrigin();
   if (!target || target === location.origin || !sameSite(target)) return;
-  // Every second until the opener answers, then less often: its new document, once it reloads, learns
-  // of this tab from the next hello.
+  // Every second at first, every three while the opener answers: its new document, once it reloads,
+  // learns of this tab from the next hello. Unanswered (an opener gone to another origin, or without the
+  // agent), at twice the last wait, up to a minute.
+  let wait = HELLO_EVERY / 2;
   const hello = () => {
     if (opener.closed) return;
+    wait = answered ? HELLO_ANSWERED : Math.min(wait * 2, HELLO_MOST);
+    answered = false;
     opener.postMessage(message({ hello: 1 }), openerOrigin ?? target);
-    setTimeout(hello, openerOrigin ? HELLO_ANSWERED : HELLO_EVERY);
+    setTimeout(hello, wait);
   };
   hello();
 }

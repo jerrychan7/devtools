@@ -370,7 +370,7 @@ test('the opened tab says hello only to an opener of its site, and less often on
   assert.ok(seen.length >= 1 && seen.length <= 4, `hellos at ${seen.join(', ')}`);
 });
 
-test('hosts of several labels: shared within a registrable domain, not across a public suffix, writing no cookie', async () => {
+test('hosts of several labels: shared within a registrable domain, not across a public suffix, logging nothing', async () => {
   assert.ok(remote);
   // Two servers (two origins per host), with names of several labels on this machine, secure contexts.
   const [a, b] = [await startServer(0), await startServer(0)];
@@ -385,7 +385,10 @@ test('hosts of several labels: shared within a registrable domain, not across a 
   ]);
   try {
     const at = new URL(remote.url).origin;
-    /** The opened tab's time zone, and the cookies the opener wrote through the page's cookie setter. */
+    /**
+     * The opened tab's time zone, the cookies the opener wrote through the page's cookie setter other
+     * than our probe's, and the warnings Chrome logged in the opener.
+     */
     const openedFrom = async (ours: boolean, opener: string, target: string, tag: string) => {
       const page = await dotted.browser.newPage();
       await page.evaluateOnNewDocument(() => {
@@ -404,6 +407,13 @@ test('hosts of several labels: shared within a registrable domain, not across a 
         ours
           ? `/tests/e2e/pages/remote-page.html?local&${t}&remote=${encodeURIComponent(at + '/')}`
           : `/tests/e2e/pages/first-script.html?${t}`;
+      const logged: string[] = [];
+      const watch = await page.createCDPSession();
+      watch.on(
+        'Log.entryAdded',
+        e => e.entry.level !== 'verbose' && !e.entry.url?.includes('favicon') && logged.push(e.entry.text)
+      );
+      await watch.send('Log.enable');
       await page.goto(opener + path(tag));
       let send: (method: string, params: object) => Promise<unknown>;
       if (ours) {
@@ -428,7 +438,10 @@ test('hosts of several labels: shared within a registrable domain, not across a 
       await tab.waitForFunction(() => document.readyState === 'complete');
       await waitFor(async () => (await zone(tab)) === 'Asia/Tokyo' || null, 4000).catch(() => {});
       // The opener's, which tells the site of each message heard (the tab's first document cannot be hooked from here).
-      const out = [await zone(tab), await page.evaluate(() => Reflect.get(window, '__cookieWrites') as string[])];
+      const writes = await page.evaluate(() => Reflect.get(window, '__cookieWrites') as string[]);
+      // Ours tells the site with a cookie of its own, set and removed through the page's setter (docs/limitations.md).
+      const out = [await zone(tab), writes.filter(w => !w.startsWith('__devtools_anywhere_site_')), logged];
+      await watch.detach();
       await tab.close();
       await page.close();
       return out;
