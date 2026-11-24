@@ -9,7 +9,7 @@ import type { Env, Side, TestPage } from '../../../../../../test-support/conform
 
 type DomNode = Protocol.DOM.Node;
 
-const STYLED = '/packages/devtools-anywhere/test-support/frame-styled.html';
+const STYLED = '/packages/devtools-anywhere/test-support/frames/frame-styled.html';
 
 let env: Env | undefined;
 let t: TestPage;

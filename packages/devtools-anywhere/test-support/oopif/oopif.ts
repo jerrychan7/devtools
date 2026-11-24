@@ -285,7 +285,7 @@ export async function chromeSequence(
   act: (page: OopifPage) => Promise<void>,
   match: RegExp = LIFECYCLE_EVENTS
 ): Promise<{ setup: Step[]; steps: Step[] }> {
-  const page = await OopifPage.open(env, fixtureUrl(env, 'oopif-parent.html'));
+  const page = await OopifPage.open(env, fixtureUrl(env, 'oopif/oopif-parent.html'));
   try {
     await page.child(THIRD_HOST);
     await page.cdp.settle();
@@ -312,12 +312,12 @@ export const SCENARIOS = {
   },
   /** The parent points the iframe at a third site. */
   otherSite: (env: Env) => async (page: OopifPage) => {
-    const url = fixtureUrl(env, 'oopif-child.html?leaf', THIRD_HOST);
+    const url = fixtureUrl(env, 'oopif/oopif-child.html?leaf', THIRD_HOST);
     await evaluate(page, page.sessionId, `document.getElementById('child').src = ${JSON.stringify(url)}`);
   },
   /** The parent points the iframe at a page of its own origin: the frame is no longer a target. */
   parentOrigin: (env: Env) => async (page: OopifPage) => {
-    const url = fixtureUrl(env, 'frame-child.html');
+    const url = fixtureUrl(env, 'frames/frame-child.html');
     await evaluate(page, page.sessionId, `document.getElementById('child').src = ${JSON.stringify(url)}`);
   },
   /** The parent removes the iframe. */

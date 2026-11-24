@@ -79,7 +79,7 @@ packages/
       core/           state shared across domains: remote objects, node ids, DOM observer, stylesheets
       domains/        one directory per domain: runtime/, network/, dom/, css/, overlay/, storage/, ...,
                       with its conformance tests
-    test-support/     conformance harness, fixture page and assets
+    test-support/     conformance harness, fixture pages (frames/, oopif/) and assets
   vite-plugin/    zero-config injection
   remote-server/  remote debugging: relay between a page and DevTools elsewhere, target list, CLI
   relay-core/     internal, never published: the relay logic shell mode and remote-server share (reloads,

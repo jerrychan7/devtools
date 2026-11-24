@@ -6,8 +6,8 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 
-const NETWORK = '/packages/devtools-anywhere/test-support/frame-network.html';
-const CHILD = '/packages/devtools-anywhere/test-support/frame-child.html';
+const NETWORK = '/packages/devtools-anywhere/test-support/frames/frame-network.html';
+const CHILD = '/packages/devtools-anywhere/test-support/frames/frame-child.html';
 const IMAGE = '/packages/devtools-anywhere/test-support/assets/pixel.png';
 
 let env: Env | undefined;

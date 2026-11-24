@@ -25,9 +25,9 @@ export interface MergedSide {
  * which trusts the parent.
  */
 export function mergedUrl(env: Env, { frameOrigins = 'sandboxed' } = {}): string {
-  const childUrl = new URL(fixtureUrl(env, 'sandboxed-child.html'));
+  const childUrl = new URL(fixtureUrl(env, 'frames/sandboxed-child.html'));
   childUrl.searchParams.set('parentOrigins', new URL(fixtureUrl(env, '')).origin);
-  const parentUrl = new URL(fixtureUrl(env, 'frame-link-parent.html'));
+  const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
   parentUrl.searchParams.set('frameOrigins', frameOrigins);
   parentUrl.searchParams.set('sandbox', 'allow-scripts');
   parentUrl.searchParams.set('child', childUrl.href);

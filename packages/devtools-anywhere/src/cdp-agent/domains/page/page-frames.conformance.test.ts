@@ -15,8 +15,8 @@ import type { Env, EventName, TestPage } from '../../../../test-support/conforma
 
 for (const key of ['id', 'parentId', 'parentFrameId']) VOLATILE.add(key);
 
-const CHILD = '/packages/devtools-anywhere/test-support/frame-child.html';
-const OTHER = '/packages/devtools-anywhere/test-support/frame-other.html';
+const CHILD = '/packages/devtools-anywhere/test-support/frames/frame-child.html';
+const OTHER = '/packages/devtools-anywhere/test-support/frames/frame-other.html';
 const EVENTS: EventName[] = [
   'Page.frameAttached',
   'Page.frameNavigated',

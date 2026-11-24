@@ -79,7 +79,7 @@ packages/
       core/           跨域共享的状态：远程对象、节点 id、DOM 变化监听、样式表
       domains/        每个域一个目录：runtime/、network/、dom/、css/、overlay/、storage/……
                       一致性测试放在所属域的目录里
-    test-support/     一致性测试的 harness、夹具页面和资源
+    test-support/     一致性测试的 harness、夹具页面（frames/、oopif/）和资源
   vite-plugin/    零配置注入
   remote-server/  远程调试：页面与另一处 DevTools 之间的中继、目标列表、命令行工具
   relay-core/     内部包、不发布：外壳模式与 remote-server 共用的中继逻辑（刷新、`enable` 重放、未答命令），

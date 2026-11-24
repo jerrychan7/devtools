@@ -8,7 +8,7 @@ import type { Env, Side, TestPage } from '../../../../test-support/conformance.t
 
 type DomNode = Protocol.DOM.Node;
 
-const FIXTURE = '/packages/devtools-anywhere/test-support/frame-geometry.html';
+const FIXTURE = '/packages/devtools-anywhere/test-support/frames/frame-geometry.html';
 
 let env: Env | undefined;
 let t: TestPage;

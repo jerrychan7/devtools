@@ -34,9 +34,9 @@ async function open(
   childHost = '127.0.0.1'
 ): Promise<{ page: Page; child: Frame }> {
   assert.ok(env);
-  const childUrl = new URL(fixtureUrl(env, 'frame-link-child.html', childHost));
+  const childUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html', childHost));
   if (parentOrigins !== null) childUrl.searchParams.set('parentOrigins', parentOrigins);
-  const parentUrl = new URL(fixtureUrl(env, 'frame-link-parent.html'));
+  const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
   if (frameOrigins !== null) parentUrl.searchParams.set('frameOrigins', frameOrigins);
   parentUrl.searchParams.set('child', childUrl.href);
   const page = await env.browser.newPage();
@@ -206,7 +206,7 @@ test('a hello from a window that is not an iframe of the page, or made up by a s
   try {
     const hello = { type: 'devtools-anywhere:frame-hello', id: 'forged' };
     // A popup of the trusted origin, which is no frame of the page.
-    const popupUrl = fixtureUrl(env, 'frame-other.html', '127.0.0.1');
+    const popupUrl = fixtureUrl(env, 'frames/frame-other.html', '127.0.0.1');
     const popupTarget = env.browser.waitForTarget(t => t.url() === popupUrl);
     await page.evaluate(url => void window.open(url), popupUrl);
     const popup = await (await popupTarget).page();
@@ -509,7 +509,7 @@ test('a sandboxed iframe (no allow-same-origin) loads the probe without errors, 
   await session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   try {
     assert.ok(env);
-    const childUrl = new URL(fixtureUrl(env, 'frame-link-child.html'));
+    const childUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html'));
     childUrl.searchParams.set('parentOrigins', `${origin} null`);
     childUrl.searchParams.set('n', 'sandboxed');
     await page.evaluate(
@@ -549,9 +549,9 @@ test('a sandboxed iframe (no allow-same-origin) loads the probe without errors, 
  */
 async function openSandboxed(frameOrigins: string, childHost = 'localhost'): Promise<{ page: Page; child: Frame }> {
   assert.ok(env);
-  const childUrl = new URL(fixtureUrl(env, 'sandboxed-child.html', childHost));
+  const childUrl = new URL(fixtureUrl(env, 'frames/sandboxed-child.html', childHost));
   childUrl.searchParams.set('parentOrigins', originOf('localhost'));
-  const parentUrl = new URL(fixtureUrl(env, 'frame-link-parent.html'));
+  const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
   parentUrl.searchParams.set('frameOrigins', frameOrigins);
   parentUrl.searchParams.set('sandbox', 'allow-scripts');
   parentUrl.searchParams.set('child', childUrl.href);

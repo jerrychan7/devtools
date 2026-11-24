@@ -51,7 +51,7 @@ async function shape(side: Side, marker: string) {
 test("an iframe's fetch given the parent's Request, URLSearchParams and Blob", async () => {
   await t.page.evaluate(`new Promise(r => {
     const f = document.createElement('iframe');
-    f.src = '/packages/devtools-anywhere/test-support/frame-child.html';
+    f.src = '/packages/devtools-anywhere/test-support/frames/frame-child.html';
     f.onload = () => {
       const w = f.contentWindow;
       void w.fetch(new Request('/api/echo?n=cross-req', { method: 'POST', headers: { 'x-cross': '1' }, body: 'req-body' }));

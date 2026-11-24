@@ -16,7 +16,7 @@ import type { Env, Side, TestPage } from '../../../../test-support/conformance.t
 
 for (const key of ['id', 'parentId', 'parentFrameId']) VOLATILE.add(key);
 
-const CHILD = '/packages/devtools-anywhere/test-support/frame-child.html';
+const CHILD = '/packages/devtools-anywhere/test-support/frames/frame-child.html';
 const IMAGE = '/packages/devtools-anywhere/test-support/assets/pixel.png';
 
 let env: Env | undefined;

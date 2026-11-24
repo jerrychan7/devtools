@@ -2,7 +2,7 @@
 <html>
   <head>
     <title>oopif child</title>
-    <link rel="stylesheet" href="assets/frame.css" />
+    <link rel="stylesheet" href="../assets/frame.css" />
     <style>
       #target {
         color: rgb(1, 2, 3);
@@ -22,7 +22,10 @@
       console.log('child loaded', location.origin);
       fetch('/api/echo?from=child');
       if (!new URLSearchParams(location.search).has('leaf')) {
-        const grandchild = new URL('/packages/devtools-anywhere/test-support/oopif-grandchild.html', location.href);
+        const grandchild = new URL(
+          '/packages/devtools-anywhere/test-support/oopif/oopif-grandchild.html',
+          location.href
+        );
         grandchild.hostname = 'oopif.test';
         document.getElementById('grandchild').src = grandchild.href;
       }

@@ -7,7 +7,7 @@ import { launch, openPage, setUpAndTearDown } from '../../../../test-support/con
 import type { Env, TestPage } from '../../../../test-support/conformance.ts';
 
 const PROBE = '/packages/devtools-anywhere/dist/probe.iife.js';
-const OTHER = '/packages/devtools-anywhere/test-support/frame-other.html';
+const OTHER = '/packages/devtools-anywhere/test-support/frames/frame-other.html';
 
 let env: Env | undefined;
 let t: TestPage;

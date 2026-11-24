@@ -73,7 +73,7 @@ const relative = (url: string) => url.replace(/^\w+:\/\/[^/]+/, '');
 describe('Network in same-origin iframes', () => {
   test("an iframe's document and its fetch, XHR and beacon carry its frame and loader", async () => {
     await t.page.evaluate("void fetch('/api/echo?n=top-ref')");
-    await addFrame('a', `f.src = '${BASE}frame-child.html?n=a-doc'`);
+    await addFrame('a', `f.src = '${BASE}frames/frame-child.html?n=a-doc'`);
     await inFrame(
       'a',
       `fetch('/api/echo?n=a-fetch');
@@ -117,7 +117,7 @@ describe('Network in same-origin iframes', () => {
 
   test('a navigated iframe: a new loader, the same frame', async () => {
     await t.page.evaluate(
-      `new Promise(r => { const f = document.getElementById('a'); f.onload = r; f.src = '${BASE}frame-other.html?n=a-nav'; })`
+      `new Promise(r => { const f = document.getElementById('a'); f.onload = r; f.src = '${BASE}frames/frame-other.html?n=a-nav'; })`
     );
     await inFrame('a', "fetch('/api/echo?n=a-after-nav')");
     await settle('n=a-nav', 'n=a-after-nav');
@@ -130,12 +130,12 @@ describe('Network in same-origin iframes', () => {
       assert.notEqual(doc.loaderId, first.loaderId);
       assert.equal(after.frameId, first.frameId);
       assert.equal(after.loaderId, doc.loaderId);
-      assert.equal(relative(after.documentURL), `${BASE}frame-other.html?n=a-nav`);
+      assert.equal(relative(after.documentURL), `${BASE}frames/frame-other.html?n=a-nav`);
     }
   });
 
   test("requests of an iframe document's first scripts", async () => {
-    await addFrame('early', `f.src = '${BASE}frame-network.html'`);
+    await addFrame('early', `f.src = '${BASE}frames/frame-network.html'`);
     await settle('frame-network.html', 'n=early-fetch', 'n=early-xhr', 'n=early-img');
     for (const side of [t.ours, t.chrome]) {
       const doc = await one(side, 'frame-network.html');
@@ -172,12 +172,12 @@ describe('Network in same-origin iframes', () => {
   });
 
   test('a sandboxed same-origin iframe (opaque document): its document request is shown once', async () => {
-    await addFrame('sb', `f.sandbox = 'allow-scripts'; f.src = '${BASE}frame-child.html?n=sb-doc'`);
+    await addFrame('sb', `f.sandbox = 'allow-scripts'; f.src = '${BASE}frames/frame-child.html?n=sb-doc'`);
     await settle('n=sb-doc');
     for (const side of [t.ours, t.chrome]) {
       const doc = await one(side, 'n=sb-doc');
       assert.equal(doc.type, 'Document');
-      assert.equal(relative(doc.request.url), `${BASE}frame-child.html?n=sb-doc`);
+      assert.equal(relative(doc.request.url), `${BASE}frames/frame-child.html?n=sb-doc`);
       // Of the iframe's own frame: the one DOM gives its owner.
       assert.notEqual(doc.frameId, (await one(side, 'n=top-ref')).frameId);
       const { result } = await side.send('Runtime.evaluate', { expression: "document.getElementById('sb')" });
@@ -192,9 +192,9 @@ describe('Network in same-origin iframes', () => {
   test('the documents of an <object> and an <embed>: one request each, of their frame', async () => {
     await t.page.evaluate(`new Promise(r => {
       const o = document.createElement('object');
-      o.data = '${BASE}frame-child.html?n=object-doc';
+      o.data = '${BASE}frames/frame-child.html?n=object-doc';
       const e = document.createElement('embed');
-      e.src = '${BASE}frame-child.html?n=embed-doc';
+      e.src = '${BASE}frames/frame-child.html?n=embed-doc';
       let loaded = 0;
       o.onload = e.onload = () => ++loaded === 2 && r();
       document.body.append(o, e);

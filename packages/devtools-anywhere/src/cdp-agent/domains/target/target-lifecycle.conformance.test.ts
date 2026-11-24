@@ -129,7 +129,7 @@ test('and one the parent points at another site, whose own iframe is then same-o
 
 test('an iframe back on its parent origin is detached and a frame of the parent again, with the same id', async () => {
   assert.ok(env);
-  const url = fixtureUrl(env, 'frame-child.html');
+  const url = fixtureUrl(env, 'frames/frame-child.html');
   const { chrome, ours } = await both(side =>
     side.run(`document.getElementById('child').src = ${JSON.stringify(url)}; 0`)
   );

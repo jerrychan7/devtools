@@ -38,17 +38,17 @@ export const get = (value: unknown, name: string): unknown =>
  * trusts both ways; the parent trusts that origin too, for the iframe to be pointed at it.
  */
 export function linkedUrl(env: Env, { nested = false } = {}): string {
-  const childUrl = new URL(fixtureUrl(env, 'frame-link-child.html', '127.0.0.1'));
+  const childUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html', '127.0.0.1'));
   const parentOrigin = new URL(fixtureUrl(env, '')).origin;
   const thirdOrigin = new URL(fixtureUrl(env, '', THIRD_HOST)).origin;
   childUrl.searchParams.set('parentOrigins', parentOrigin);
   if (nested) {
-    const grandchildUrl = new URL(fixtureUrl(env, 'frame-link-child.html', THIRD_HOST));
+    const grandchildUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html', THIRD_HOST));
     grandchildUrl.searchParams.set('parentOrigins', childUrl.origin);
     childUrl.searchParams.set('frameOrigins', thirdOrigin);
     childUrl.searchParams.set('grandchild', grandchildUrl.href);
   }
-  const parentUrl = new URL(fixtureUrl(env, 'frame-link-parent.html'));
+  const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
   parentUrl.searchParams.set('frameOrigins', nested ? `${childUrl.origin} ${thirdOrigin}` : childUrl.origin);
   parentUrl.searchParams.set('child', childUrl.href);
   return parentUrl.href;
