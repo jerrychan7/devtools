@@ -105,6 +105,27 @@ const KEPT = new Map<string, Record<string, (params: unknown) => boolean>>(
   })
 );
 
+/**
+ * Whether Chrome ignores a time zone, keeping the one before (measured on 159): not an IANA id it
+ * knows, such as an offset, or one written in other letter case. The page ignores it too.
+ */
+function unknownTimeZone(params: unknown): boolean {
+  const id = field(params, 'timezoneId');
+  if (typeof id !== 'string' || id === '') return false;
+  if (/^[+-]/.test(id)) return true;
+  try {
+    const resolved = new Intl.DateTimeFormat('en-US', { timeZone: id }).resolvedOptions().timeZone;
+    return resolved !== id && resolved.toLowerCase() === id.toLowerCase();
+  } catch {
+    return true;
+  }
+}
+
+/** Commands of KEPT that Chrome ignores with these params: their slot keeps what it had. */
+const IGNORED: Record<string, (params: unknown) => boolean> = {
+  'Emulation.setTimezoneOverride': unknownTimeZone,
+};
+
 /** The command turning off each slot that a command of two slots sets, which sets that slot alone. */
 const SLOT_OFF: Record<string, { method: string; params: unknown }> = {
   [REQUESTS]: { method: 'Network.emulateNetworkConditionsByRule', params: { matchedNetworkConditions: [] } },
@@ -259,7 +280,8 @@ export abstract class RelayCore {
     session.pending.set(id, child ? `${child} ${method}` : method);
     // Kept once the page takes it: one it rejects is not re-sent either.
     if (!child && method === SET_METRICS) session.setting.set(id, params ?? {});
-    if (!child && KEPT.has(method)) session.keeping.set(id, { method, params: params ?? {} });
+    if (!child && KEPT.has(method) && !IGNORED[method]?.(params))
+      session.keeping.set(id, { method, params: params ?? {} });
     this.send(session, data);
   }
 

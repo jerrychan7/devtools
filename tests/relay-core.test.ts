@@ -263,3 +263,23 @@ test('network conditions are two settings, as in Chrome: failing requests, and n
     assert.deepEqual(methods(relay.delivered), resent, JSON.stringify(taken));
   }
 });
+
+test('a time zone Chrome ignores (unknown, an offset, other letter case) leaves the one kept', () => {
+  const relay = new PageRelay();
+  relay.say('l1');
+  let id = 0;
+  const take = (timezoneId: string) => {
+    relay.fromClient({ id: ++id, method: 'Emulation.setTimezoneOverride', params: { timezoneId } });
+    relay.fromPage({ id, result: {} });
+  };
+  take('Asia/Tokyo');
+  for (const ignored of ['Not/AZone', '+05:30', 'asia/tokyo']) take(ignored);
+  relay.delivered.length = 0;
+  relay.say('l2');
+  assert.deepEqual(methods(relay.delivered), [['Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' }]]);
+  take('Europe/Berlin');
+  take('');
+  relay.delivered.length = 0;
+  relay.say('l3');
+  assert.deepEqual(methods(relay.delivered), []);
+});
