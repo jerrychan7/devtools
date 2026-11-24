@@ -265,6 +265,8 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **devtools-anywhere**：页面及其同源 iframe 的同源 Worker 会带着一个小 agent 启动，作为 `worker` 目标接入：Console、求值、请求、网络条件和 Sources，并带上页面的时区、语言区域、离线和 UA 设置；客户端等待调试器时与 Chrome 一样先挂起 Worker。页面做不到的：
 - **断点**：Worker 不会暂停。原因：和页面一样，agent 运行在 Worker 自己的线程里。
 - **CSP 响应头没有放行 agent 地址的页面**（外壳模式之外）：每启动一个 Worker，会多出一次 `securitypolicyviolation` 事件和一条控制台错误，指向 `devtools-anywhere-worker.js`（设了 `report-uri` 时还有一份报告），随后页面拿到的是浏览器原生的 Worker，不带 agent。原因：页面不发请求就读不到自己的响应头，Worker 被拦也只能在违规发生后才知道。外壳模式下 Service Worker 会把响应头交给探针，不会出现这种情况。
+- **Trusted Types 策略写在响应头里的页面**（外壳模式之外）：第一个用普通 URL 创建的 Worker 会触发浏览器本来就会有的那一次违规，但违规的 `sample` 指向 `devtools-anywhere-worker.js`，而不是页面的脚本；之后的 Worker 交给浏览器原生处理。原因：页面读不到响应头，只能先尝试接管。
+- **`new Worker(blob)` 之后立即撤销的 blob URL**：在 agent 读到脚本之前（约 20 毫秒）仍能 fetch，原生会立即失败。原因：浏览器原生的 Worker 在创建时就持有了这个 blob，agent 只能在启动后再读页面的脚本。
 - **探针转发的事件**：退回原生 Worker、脚本加载失败、module Worker 早到的消息，这些在页面的 `Worker` 上触发的错误和消息，`isTrusted` 为 false。原因：脚本只能派发不可信的事件。
 - **module Worker**：它的全局对象上会多出自有的 `addEventListener` 和 `onmessage`。原因：删掉它们会让模块里的 `onmessage = …` 在 V8 中失效。
 - **探针来自其他源时**（如 CDN）：Worker 不带 agent 启动。原因：Worker 脚本必须与页面同源。
