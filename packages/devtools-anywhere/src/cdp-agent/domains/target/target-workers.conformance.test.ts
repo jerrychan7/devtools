@@ -748,7 +748,8 @@ async function attachClient(page: Page, ours: boolean, waitForDebuggerOnStart: b
         const message = JSON.parse(m) as Json;
         if (message['method'] !== 'Target.attachedToTarget') return;
         const sessionId = String((message['params'] as Json)['sessionId']);
-        for (const method of ['Runtime.enable', 'Runtime.runIfWaitingForDebugger']) send(method, sessionId);
+        for (const method of ['Runtime.enable', 'Debugger.enable', 'Runtime.runIfWaitingForDebugger'])
+          send(method, sessionId);
       });
       void session.dispatch(
         JSON.stringify({
@@ -766,7 +767,11 @@ async function attachClient(page: Page, ours: boolean, waitForDebuggerOnStart: b
       child.on('Runtime.exceptionThrown', (p: unknown) =>
         received.push({ method: 'Runtime.exceptionThrown', params: p as Json, sessionId: params.sessionId })
       );
+      child.on('Debugger.scriptParsed', (p: unknown) =>
+        received.push({ method: 'Debugger.scriptParsed', params: p as Json, sessionId: params.sessionId })
+      );
       void child.send('Runtime.enable').catch(() => {});
+      void child.send('Debugger.enable').catch(() => {});
       void child.send('Runtime.runIfWaitingForDebugger').catch(() => {});
     });
     await root.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart, flatten: true });
@@ -818,4 +823,35 @@ test("a worker's uncaught errors on its session: a SyntaxError, a module that th
       }
       assert.deepEqual(results[1], results[0], `${url} ${options} ${late ? 'late' : 'first'}`);
     }
+});
+
+test("Debugger: a module worker's imports, static and dynamic", async () => {
+  assert.ok(env);
+  const results = [];
+  for (const ours of [false, true]) {
+    const page = await env.browser.newPage();
+    await page.goto(pageUrl(env, ours ? '' : '?chrome'));
+    const received = await attachClient(page, ours, true);
+    const answer = await page.evaluate(
+      () =>
+        new Promise(resolve => {
+          const worker = new Worker('assets/worker-module.js', { type: 'module' });
+          const channel = new MessageChannel();
+          channel.port1.onmessage = e => resolve(e.data);
+          worker.postMessage('import', [channel.port2]);
+        })
+    );
+    const scripts = await until(async () => {
+      const urls = received
+        .filter(m => m['method'] === 'Debugger.scriptParsed')
+        .map(m => (m['params'] as Json)['url'] as string)
+        .filter(url => url.includes('worker-module'))
+        .map(url => url.replace(/.*\//, ''))
+        .sort();
+      return urls.length >= 3 ? urls : undefined;
+    }, 'the modules').catch(() => 'timed out');
+    results.push({ answer, scripts });
+    await page.close();
+  }
+  assert.deepEqual(results[1], results[0]);
 });

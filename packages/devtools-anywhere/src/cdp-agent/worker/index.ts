@@ -96,6 +96,7 @@ function start(url: string, module: boolean) {
     },
   };
   scripts.add(url, module);
+  scripts.watchDynamicImports(w.PerformanceObserver);
   // The page's clock is told with the hello; until then the worker's own.
   const network = new WorkerNetwork(w, resolve, w.performance.timeOrigin);
   state.network = network;

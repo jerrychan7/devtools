@@ -1,5 +1,7 @@
 // The worker's scripts as its Debugger reports them (scriptParsed, getScriptSource): the page's
-// script, and those it loads with importScripts(). A module's own imports are not seen.
+// script, those it loads with importScripts(), and a module's imports: its static ones, read from
+// its text (module-imports.ts), and the dynamic ones, from the worker's Resource Timing.
+import { staticImports } from './module-imports';
 
 export interface WorkerScript {
   url: string;
@@ -21,6 +23,34 @@ export class WorkerScripts {
     if (url.startsWith('blob:')) script.source = this.#read(url);
     this.list.push(script);
     this.#listeners.forEach(listener => listener(script));
+    if (isModule) void this.#follow(script);
+  }
+
+  /** Adds the modules a module imports statically, as the browser loads them with it. */
+  async #follow(script: WorkerScript) {
+    const source = await this.source(script.url)?.catch(() => undefined);
+    if (source === undefined) return;
+    for (const specifier of staticImports(source)) {
+      // Bare specifiers do not load in a worker: no import map applies.
+      if (!/^(\.{0,2}\/|[a-z][a-z0-9+.-]*:)/i.test(specifier)) continue;
+      try {
+        this.add(new URL(specifier, script.url).href, true);
+      } catch {}
+    }
+  }
+
+  /**
+   * Follows the modules the worker imports dynamically: Resource Timing lists them as `script`;
+   * importScripts()'s are added before, when they run.
+   */
+  watchDynamicImports(observe: typeof PerformanceObserver | undefined) {
+    if (!observe) return;
+    try {
+      new observe(list => {
+        for (const entry of list.getEntries())
+          if ((entry as PerformanceResourceTiming).initiatorType === 'script') this.add(entry.name, true);
+      }).observe({ type: 'resource', buffered: true });
+    } catch {}
   }
 
   onScript(listener: (script: WorkerScript) => void): () => void {
