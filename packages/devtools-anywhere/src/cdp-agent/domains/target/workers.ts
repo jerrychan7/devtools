@@ -98,7 +98,8 @@ export function workerTargets(
       attached: (attachments.get(record) ?? 0) > 0,
       parentId: targetId,
       canAccessOpener: false,
-      parentFrameId: frameId,
+      // The frame that started it: a same-origin iframe's, as in Chrome.
+      parentFrameId: record.frameId?.() ?? frameId,
     };
   };
 

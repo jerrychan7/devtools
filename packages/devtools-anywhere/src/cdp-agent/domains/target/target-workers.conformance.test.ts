@@ -510,6 +510,44 @@ describe('dedicated workers', () => {
     assert.deepEqual(b, a);
   });
 
+  test("a same-origin iframe's worker: a target of the page's, of the iframe's frame", async () => {
+    const [a, b] = await both(async side => {
+      await side.page.evaluate(
+        () =>
+          new Promise<void>(resolve => {
+            const frame = document.createElement('iframe');
+            frame.src = 'worker-policy.html?chrome';
+            frame.onload = () => resolve();
+            document.body.append(frame);
+          })
+      );
+      const answer = await side.page.evaluate(() => {
+        const win = (document.querySelector('iframe') as HTMLIFrameElement).contentWindow as Window & typeof globalThis;
+        const worker = new win.Worker('assets/worker-pong.js', { name: 'in iframe' });
+        return new Promise(resolve => {
+          worker.onmessage = e => resolve(e.data);
+          worker.postMessage('ping');
+        });
+      });
+      const event = await until(async () => {
+        const all = await side.events('Target.attachedToTarget');
+        return all.find(e => (e['targetInfo'] as Json)['title'] === 'in iframe');
+      }, "the iframe's worker");
+      const info = event['targetInfo'] as Json;
+      const tree = (await side.send('Page.getFrameTree'))['frameTree'] as Json;
+      const child = ((tree['childFrames'] as Json[]).at(-1)?.['frame'] as Json | undefined)?.['id'];
+      const top = (tree['frame'] as Json)['id'];
+      await side.page.evaluate(() => document.querySelector('iframe')?.remove());
+      return {
+        answer,
+        type: info['type'],
+        ofFrame: info['parentFrameId'] === child,
+        ofPage: info['parentId'] === top,
+      };
+    });
+    assert.deepEqual(b, a);
+  });
+
   test("the worker's script sees itself as without the agent", async () => {
     const [a, b] = await both(async side => ({
       where: await side.ask('where'),

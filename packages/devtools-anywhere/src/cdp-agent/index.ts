@@ -130,6 +130,8 @@ function hookFrames(probe: Probe) {
     try {
       probe.hookWindow(realmOf(frame.document));
       hookFrameNetwork(probe, frames, frame);
+      // Its dedicated workers, targets of the page's, of this frame (domains/target/workers.ts).
+      probe.workers?.hookWindow(realmOf(frame.document), () => frame.id);
     } catch {}
   };
   frames.onChange(({ type, frame }) => {
