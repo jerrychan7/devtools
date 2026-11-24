@@ -1,7 +1,8 @@
 // What DevTools changes about the page's requests and what the page sees of the browser: blocked
 // URLs, extra headers, the cache disabled, offline, the user agent. Requests are changed where
-// the probe hooks them (fetch() and XHR, probe/network.ts); the document's own request and other
-// subresources go out as the browser makes them.
+// the probe hooks them (fetch() and XHR; sendBeacon(), EventSource and WebSocket are only failed,
+// probe/network.ts); the document's own request and other subresources go out as the browser
+// makes them.
 import type { Protocol } from 'devtools-protocol';
 import type { Intercept, Probe, RequestType } from '../../probe/types';
 import { CdpError, type CdpSession } from '../../core/session';
@@ -69,15 +70,20 @@ function offlineFor(s: Settings, url: string): boolean {
   return !!rule?.offline;
 }
 
-/** What every session asks of a fetch() or XHR request, merged; nothing when none changes it. */
+/**
+ * What every session asks of a request or WebSocket, merged; nothing when none changes it. Only
+ * fetch() and XHR take headers and the cache setting.
+ */
 function intercept(
   url: string,
   type: RequestType,
   setHeader: (name: string, value: string) => void
 ): Intercept | undefined {
   const all = [...sessions.values()];
-  // Chrome fails a blocked request before it would go out, offline or not.
-  if (all.some(s => blocks(s, url))) return { fail: { errorText: '', blockedReason: 'inspector' } };
+  // Chrome fails a blocked request before it would go out, offline or not; it does not block
+  // WebSockets.
+  if (type !== 'WebSocket' && all.some(s => blocks(s, url)))
+    return { fail: { errorText: '', blockedReason: 'inspector' } };
   if (all.some(s => offlineFor(s, url))) return { fail: { errorText: 'net::ERR_INTERNET_DISCONNECTED' } };
   const headers: Record<string, string> = {};
   let noCache = false;

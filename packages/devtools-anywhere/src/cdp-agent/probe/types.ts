@@ -84,6 +84,8 @@ export type RequestType =
   | 'Font'
   | 'Media'
   | 'Ping'
+  | 'EventSource'
+  | 'WebSocket'
   | 'Other';
 
 /**
@@ -150,6 +152,17 @@ export interface RequestRecord {
   blockedReason?: 'inspector';
   /** The same-origin iframe document that made the request; none for the top one's. */
   frame?: FrameTag;
+  /** An EventSource's messages, oldest first; the oldest are dropped past `Probe.limits.socketEvents`. */
+  messages?: EventSourceMessage[];
+}
+
+/** A message an EventSource received. */
+export interface EventSourceMessage {
+  /** `performance.now()` when it came. */
+  time: number;
+  name: string;
+  id: string;
+  data: string;
 }
 
 /**
@@ -186,6 +199,8 @@ export interface SocketRecord {
   closeTime?: number;
   /** Frames and errors, oldest first; the oldest are dropped past `Probe.limits.socketEvents`. */
   events: SocketEvent[];
+  /** The net error DevTools failed the connection with (offline), without making it. */
+  failed?: string | undefined;
 }
 
 export interface ListenerRecord {
@@ -199,8 +214,9 @@ export interface ListenerRecord {
 }
 
 /**
- * What DevTools does to a fetch() or XHR request about to be made (Network.setBlockedURLs,
- * setExtraHTTPHeaders, setCacheDisabled, offline, the user agent): set by the agent.
+ * What DevTools does to a request about to be made (Network.setBlockedURLs, setExtraHTTPHeaders,
+ * setCacheDisabled, offline, the user agent): set by the agent. Headers and the cache apply to
+ * fetch() and XHR only; sendBeacon(), EventSource and WebSocket are only failed.
  */
 export interface Intercept {
   /** Fails the request without making it, with these fields in its record. */
@@ -315,7 +331,7 @@ export interface Probe {
   ownUrls: Set<string>;
   /** The page's fetch before it was hooked: DevTools' own requests stay out of the Network panel. */
   fetch: typeof fetch;
-  /** Asked before each hooked fetch() or XHR request is made; set by the agent. */
+  /** Asked before each hooked request or WebSocket is made; set by the agent. */
   intercept?:
     | ((url: string, type: RequestType, setHeader: (name: string, value: string) => void) => Intercept | undefined)
     | undefined;

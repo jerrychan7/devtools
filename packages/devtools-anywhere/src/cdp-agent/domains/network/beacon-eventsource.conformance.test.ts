@@ -1,0 +1,206 @@
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
+import type { Env, EventName, Side, TestPage } from '../../../../test-support/conformance.ts';
+
+let env: Env | undefined;
+let t: TestPage;
+let server: http.Server | undefined;
+/** Another origin, answering beacons with 204 and `/sse…` with an event stream (ended for `/sse-end…`). */
+let other = '';
+/** The requests the other origin got. */
+const hits: string[] = [];
+
+const EVENTS: EventName[] = [
+  'Network.requestWillBeSent',
+  'Network.responseReceived',
+  'Network.loadingFinished',
+  'Network.loadingFailed',
+  'Network.eventSourceMessageReceived',
+  'Network.webSocketCreated',
+  'Network.webSocketWillSendHandshakeRequest',
+  'Network.webSocketHandshakeResponseReceived',
+  'Network.webSocketFrameError',
+  'Network.webSocketClosed',
+];
+
+setUpAndTearDown(
+  async () => {
+    server = http.createServer((req, res) => {
+      hits.push(`${req.method} ${req.url}`);
+      const cors = { 'access-control-allow-origin': '*' };
+      if (req.url?.startsWith('/sse')) {
+        res.writeHead(200, { ...cors, 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+        res.write('retry: 300\n\ndata: one\n\n');
+        setTimeout(() => res.write('event: two\nid: 7\ndata: second\n\n'), 100);
+        if (req.url.startsWith('/sse-end')) setTimeout(() => res.end(), 200);
+        return;
+      }
+      // Without it, Resource Timing gives the page no status for a response from another origin.
+      res.writeHead(204, { ...cors, 'timing-allow-origin': '*' }).end();
+    });
+    await new Promise<void>(r => server?.listen(0, '127.0.0.1', r));
+    other = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    env = await launch();
+    t = await openPage(env, EVENTS);
+    await t.chrome.send('Network.enable');
+    await t.ours.send('Network.enable');
+  },
+  async () => {
+    await env?.close();
+    server?.close();
+  }
+);
+
+const NET = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+
+/** How a side is set up, and undone, for each case. */
+const SETUPS = {
+  normal: [async () => {}, async () => {}],
+  blocked: [
+    (side: Side) => side.send('Network.setBlockedURLs', { urls: ['*mk-*', '*MK-*'] }),
+    (side: Side) => side.send('Network.setBlockedURLs', { urls: [] }),
+  ],
+  offline: [
+    (side: Side) => side.send('Network.emulateNetworkConditions', { ...NET, offline: true }),
+    (side: Side) => side.send('Network.emulateNetworkConditions', { ...NET, offline: false }),
+  ],
+} satisfies Record<string, [(side: Side) => Promise<unknown>, (side: Side) => Promise<unknown>]>;
+
+/** The side's events of the requests or sockets whose URL has `marker`, in order, without what varies. */
+async function eventsOf(side: Side, marker: string) {
+  const all: [string, Record<string, unknown>][] = [];
+  for (const name of EVENTS)
+    for (const params of await side.events(name)) all.push([name, params as unknown as Record<string, unknown>]);
+  const ids = new Set(all.filter(([, p]) => JSON.stringify(p).includes(marker)).map(([, p]) => p['requestId']));
+  return all
+    .filter(([, p]) => ids.has(p['requestId']))
+    .map(([name, p]) => {
+      const { type, errorText, canceled, blockedReason, eventName, eventId, data, errorMessage, initiator } = p as {
+        [key: string]: unknown;
+        initiator?: { type: string; stack?: unknown };
+      };
+      const response = p['response'] as { status?: number } | undefined;
+      return {
+        name: name.slice('Network.'.length),
+        type,
+        errorText,
+        canceled,
+        blockedReason,
+        eventName,
+        eventId,
+        data,
+        errorMessage,
+        ...(initiator && { initiator: initiator.type, stack: !!initiator.stack }),
+        ...(name === 'Network.responseReceived' && { status: response?.status }),
+      };
+    });
+}
+
+/** What the page and the side's client see of `code` run with `marker` under `setup`. */
+async function on(side: Side, setup: keyof typeof SETUPS, marker: string, code: string) {
+  const [setUp, tearDown] = SETUPS[setup];
+  await side.clear();
+  await setUp(side);
+  const seen: unknown = await t.page.evaluate(
+    code
+      .replaceAll('UPMARK', marker.toUpperCase())
+      .replaceAll('MARK', marker)
+      .replaceAll('OTHER', other)
+      .replaceAll('WSORIGIN', (env?.baseUrl ?? '').replace('http', 'ws'))
+  );
+  await tearDown(side);
+  await new Promise(r => setTimeout(r, 300));
+  return {
+    seen,
+    events: await eventsOf(side, marker),
+    hits: hits.filter(h => h.toLowerCase().includes(marker)).length,
+  };
+}
+
+async function compare(setup: keyof typeof SETUPS, name: string, code: string) {
+  const chrome = await on(t.chrome, setup, `mk-${name}-${setup}-c`, code);
+  const ours = await on(t.ours, setup, `mk-${name}-${setup}-o`, code);
+  assert.deepEqual(ours, chrome);
+  return chrome;
+}
+
+/**
+ * Two beacons: one to the page's origin, whose events are compared, and one to another, whose
+ * status Resource Timing does not give (a no-cors request), only counted on arrival.
+ */
+const BEACON = `[
+  navigator.sendBeacon('/api/echo?MARK', 'payload'),
+  navigator.sendBeacon('OTHER/beacon?UPMARK', 'payload'),
+]`;
+
+const EVENT_SOURCE = `new Promise(resolve => {
+  const log = [];
+  const es = new EventSource('OTHER/sse?MARK');
+  es.onopen = () => log.push('open ' + es.readyState);
+  es.onmessage = e => log.push('message ' + e.data);
+  es.addEventListener('two', e => log.push('two ' + e.data + ' ' + e.lastEventId));
+  es.onerror = () => log.push('error ' + es.readyState);
+  setTimeout(() => {
+    log.push('before close ' + es.readyState + ' ' + es.url.includes('MARK'));
+    es.close();
+    log.push('closed ' + es.readyState);
+    resolve(log);
+  }, 1000);
+})`;
+
+const WEB_SOCKET = `new Promise(resolve => {
+  const log = [];
+  const ws = new WebSocket('WSORIGIN/ws/echo?MARK');
+  log.push(ws.url.includes('MARK'));
+  ws.onopen = () => {
+    log.push('open');
+    ws.close();
+  };
+  ws.onerror = () => log.push('error ' + ws.readyState);
+  ws.onclose = e => {
+    log.push('close ' + e.code + ' ' + e.wasClean + ' [' + e.reason + '] ' + ws.readyState);
+    resolve(log);
+  };
+})`;
+
+describe('sendBeacon, EventSource and WebSocket', () => {
+  for (const setup of ['normal', 'blocked', 'offline'] as const) {
+    test(`sendBeacon: ${setup}`, async () => {
+      const chrome = await compare(setup, 'beacon', BEACON);
+      assert.equal(chrome.hits, setup === 'normal' ? 1 : 0);
+    });
+    test(`EventSource: ${setup}`, async () => {
+      const chrome = await compare(setup, 'es', EVENT_SOURCE);
+      assert.equal(chrome.hits, setup === 'normal' ? 1 : 0);
+    });
+    test(`WebSocket: ${setup}`, async () => {
+      await compare(setup, 'ws', WEB_SOCKET);
+    });
+  }
+
+  test('the hooked classes look like the browser’s', async () => {
+    const seen = await t.page.evaluate(() => {
+      const es = new EventSource('data:,');
+      es.close();
+      return {
+        instance: es instanceof EventSource && es.constructor === EventSource,
+        proto: Object.getPrototypeOf(es) === EventSource.prototype,
+        statics: [EventSource.CONNECTING, EventSource.OPEN, EventSource.CLOSED],
+        name: [EventSource.name, WebSocket.name],
+        lengths: [EventSource.length, navigator.sendBeacon.length, es.addEventListener.length, es.close.length],
+        url: es.url,
+      };
+    });
+    assert.deepEqual(seen, {
+      instance: true,
+      proto: true,
+      statics: [0, 1, 2],
+      name: ['EventSource', 'WebSocket'],
+      lengths: [1, 1, 2, 0],
+      url: 'data:,',
+    });
+  });
+});

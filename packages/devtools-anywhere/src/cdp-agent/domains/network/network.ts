@@ -4,7 +4,7 @@ import { base64, readBody } from '../../core/body';
 import { CdpError } from '../../core/session';
 import { toTag } from '../../core/objects';
 import { stackOf } from '../../core/scripts';
-import type { RequestRecord, SocketEvent, SocketRecord } from '../../probe/types';
+import type { EventSourceMessage, RequestRecord, SocketEvent, SocketRecord } from '../../probe/types';
 import { childTargets } from '../../core/frames/child-targets';
 import { mergedFrames } from '../../core/frames/merged-frames';
 import { childDocumentOf } from './frames';
@@ -152,6 +152,7 @@ export function registerNetwork(ctx: Context) {
   const sent = new Map<string, Set<'request' | 'response' | 'end'>>();
   const sentSockets = new Map<string, Set<'created' | 'open' | 'closed'>>();
   let sentFrames = new WeakSet<SocketEvent>();
+  let sentMessages = new WeakSet<EventSourceMessage>();
   // Socket events are emitted in order even though reading a Blob payload is asynchronous.
   let queue = Promise.resolve();
   // Bumped by disable(): socket events still queued or waiting for a payload are dropped.
@@ -255,6 +256,18 @@ export function registerNetwork(ctx: Context) {
       } satisfies Protocol.Network.ResponseReceivedEvent);
     }
 
+    for (const message of rec.messages ?? []) {
+      if (sentMessages.has(message)) continue;
+      sentMessages.add(message);
+      session.emit('Network.eventSourceMessageReceived', {
+        requestId: wireId(rec.requestId),
+        timestamp: message.time / 1000,
+        eventName: message.name,
+        eventId: message.id,
+        data: message.data,
+      } satisfies Protocol.Network.EventSourceMessageReceivedEvent);
+    }
+
     if (rec.state === 'done' && !done.has('end')) {
       done.add('end');
       session.emit('Network.loadingFinished', {
@@ -292,13 +305,15 @@ export function registerNetwork(ctx: Context) {
         url: rec.url,
         initiator: callFrames.length ? { type: 'script', stack: { callFrames } } : { type: 'other' },
       } satisfies Protocol.Network.WebSocketCreatedEvent);
-      session.emit('Network.webSocketWillSendHandshakeRequest', {
-        requestId,
-        timestamp: rec.startTime / 1000,
-        wallTime: rec.wallTime / 1000,
-        // The handshake headers are not visible to the page.
-        request: { headers: {} },
-      } satisfies Protocol.Network.WebSocketWillSendHandshakeRequestEvent);
+      // A connection DevTools failed (offline) has no handshake, as in Chrome.
+      if (!rec.failed)
+        session.emit('Network.webSocketWillSendHandshakeRequest', {
+          requestId,
+          timestamp: rec.startTime / 1000,
+          wallTime: rec.wallTime / 1000,
+          // The handshake headers are not visible to the page.
+          request: { headers: {} },
+        } satisfies Protocol.Network.WebSocketWillSendHandshakeRequestEvent);
     }
 
     if (rec.openTime !== undefined && !done.has('open')) {
@@ -318,7 +333,7 @@ export function registerNetwork(ctx: Context) {
         session.emit('Network.webSocketFrameError', {
           requestId,
           timestamp,
-          errorMessage: 'WebSocket error',
+          errorMessage: rec.failed ? `Error in connection establishment: ${rec.failed}` : 'WebSocket error',
         } satisfies Protocol.Network.WebSocketFrameErrorEvent);
       } else if (event.type === 'sent') {
         const response = await frameOf(event.data, true);
@@ -376,6 +391,7 @@ export function registerNetwork(ctx: Context) {
       sent.clear();
       sentSockets.clear();
       sentFrames = new WeakSet();
+      sentMessages = new WeakSet();
       generation++;
     },
 
