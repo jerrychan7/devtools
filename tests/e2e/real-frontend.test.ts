@@ -849,7 +849,11 @@ test("the Issues panel shows the page's issues", { skip }, async () => {
     const label = document.createElement('label');
     label.htmlFor = 'rf-no-such-input';
     label.textContent = 'label';
-    document.body.append(label);
+    // Chrome checks a label's for only against the forms autofill extracts, so only on a page with
+    // a control it can fill: without this input, Chrome reports no issue for the label.
+    const input = document.createElement('input');
+    input.id = input.name = 'rf-input';
+    document.body.append(label, input);
   });
   await showView('issues-pane');
   await waitFor(async () => (await shownText()).some(line => line.includes('Incorrect use of <label for=')));
