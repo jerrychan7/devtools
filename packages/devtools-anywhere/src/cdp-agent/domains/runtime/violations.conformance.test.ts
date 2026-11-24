@@ -167,7 +167,7 @@ describe('Log.startViolationsReport in a parsed inline script', () => {
     try {
       await page.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/violation-inline.html?cacheable#start');
       const cdp = await page.createCDPSession();
-      const chromeEntries: { url?: string; lineNumber?: number; text: string }[] = [];
+      const chromeEntries: { url?: string | undefined; lineNumber?: number | undefined; text: string }[] = [];
       cdp.on('Log.entryAdded', ({ entry }) => {
         if (entry.source === 'violation')
           chromeEntries.push({ url: entry.url, lineNumber: entry.lineNumber, text: entry.text });
@@ -210,7 +210,7 @@ describe('Log.startViolationsReport in a parsed inline script', () => {
         const marked = (entries: { text: string }[]) => entries.some(e => e.text.startsWith("'setTimeout'"));
         if (marked(chromeEntries) && marked(await ours())) break;
       }
-      const round = (e: { url?: string; lineNumber?: number; text: string }) => ({
+      const round = (e: { url?: string | undefined; lineNumber?: number | undefined; text: string }) => ({
         ...e,
         text: e.text.replace(/\d+ms$/, ''),
       });
