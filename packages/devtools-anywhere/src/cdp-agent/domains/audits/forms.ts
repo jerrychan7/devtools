@@ -1,4 +1,5 @@
 import type { Protocol } from 'devtools-protocol';
+import { namesFieldType, wrongButWellIntended } from './autocomplete';
 
 type FormError = Protocol.Audits.GenericIssueErrorType;
 
@@ -19,7 +20,20 @@ export function findFormIssues(doc: Document, form: AddFormIssue) {
   for (const el of controls) {
     if (el.id) ids.set(el.id, [...(ids.get(el.id) ?? []), el]);
     else if (!el.getAttribute('name')) form('FormEmptyIdAndNameAttributesForInputError', el, '');
-    if (el.getAttribute('autocomplete') === '') form('FormAutocompleteAttributeEmptyError', el, 'autocomplete');
+    const labelledBy = el.getAttribute('aria-labelledby')?.split(/[\t\n\f\r ]+/) ?? [];
+    if (labelledBy.some(id => id && !doc.getElementById(id))) {
+      form('FormAriaLabelledByToNonExistingIdError', el, 'aria-labelledby');
+    }
+    const autocomplete = el.getAttribute('autocomplete');
+    if (autocomplete === '') form('FormAutocompleteAttributeEmptyError', el, 'autocomplete');
+    if (autocomplete === null) {
+      if (namesFieldType(el.id)) form('FormInputAssignedAutocompleteValueToIdOrNameAttributeError', el, 'id');
+      else if (namesFieldType(el.getAttribute('name') ?? '')) {
+        form('FormInputAssignedAutocompleteValueToIdOrNameAttributeError', el, 'name');
+      }
+    } else if (wrongButWellIntended(autocomplete)) {
+      form('FormInputHasWrongButWellIntendedAutocompleteValueError', el, 'autocomplete');
+    }
   }
   for (const same of ids.values()) {
     if (same.length > 1) for (const el of same) form('FormDuplicateIdForInputError', el, 'id');
