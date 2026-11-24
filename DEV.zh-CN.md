@@ -12,7 +12,7 @@
 |---|---|---|
 | Node.js | 22.18 及以上 | 构建脚本是 TypeScript，由 Node 直接运行（类型擦除）。`.nvmrc` 固定了版本：`nvm use` |
 | pnpm | 与 `packageManager` 一致 | `corepack enable` 会安装对应版本 |
-| Google Chrome | 较新版本 | 测试（Puppeteer）要用。测试默认在 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` 找它；在其他位置（Linux、Windows 或别的路径）时，把 `CHROME_PATH` 设为它的可执行文件 |
+| Google Chrome | `packages/devtools-frontend/package.json` 里 `chrome` 的版本 | 测试（Puppeteer）要用。没设 `CHROME_PATH` 时，测试和 CI 一样从 `~/.cache/chrome-for-testing` 取该版本的 Chrome for Testing（安装：`pnpm dlx @puppeteer/browsers@2 install chrome@<版本> --path ~/.cache/chrome-for-testing`）；找不到时用已安装的 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`，结果可能与 CI 不同。要用别的可执行文件，把 `CHROME_PATH` 设为它 |
 | Git | 任意 | |
 
 开启了 `engine-strict`：Node 版本过低时 `pnpm install` 会直接拒绝。

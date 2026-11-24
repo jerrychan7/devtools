@@ -12,7 +12,7 @@ How to set up a development environment, work on the packages with live rebuilds
 |---|---|---|
 | Node.js | 22.18+ | The build scripts are TypeScript run directly by Node (type stripping). `.nvmrc` pins the version: `nvm use` |
 | pnpm | as in `packageManager` | `corepack enable` installs the right version |
-| Google Chrome | recent | Used by the tests (Puppeteer). The tests look for it at `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`; elsewhere (Linux, Windows, another location), set `CHROME_PATH` to its executable |
+| Google Chrome | the version in `packages/devtools-frontend/package.json` (`chrome`) | Used by the tests (Puppeteer). Without `CHROME_PATH`, the tests take Chrome for Testing of that version from `~/.cache/chrome-for-testing`, as CI does (install it with `pnpm dlx @puppeteer/browsers@2 install chrome@<version> --path ~/.cache/chrome-for-testing`), else the installed Google Chrome at `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`, whose results may differ from CI's. Set `CHROME_PATH` to use another executable |
 | Git | any | |
 
 `engine-strict` is on: `pnpm install` refuses to run on an older Node.

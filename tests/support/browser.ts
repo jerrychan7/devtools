@@ -2,8 +2,9 @@
 import { after, before } from 'node:test';
 import puppeteer, { type Browser, type Frame, type Page } from 'puppeteer-core';
 import { startServer } from '../../playground/server.ts';
+import { chromePath } from './chrome-path.ts';
 
-const CHROME = process.env['CHROME_PATH'] || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME = chromePath();
 
 /** How long closing Chrome may take: Browser.close itself is bounded by `protocolTimeout`. */
 const CLOSE_TIMEOUT = 45_000;
