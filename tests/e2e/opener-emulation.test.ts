@@ -369,3 +369,85 @@ test('the opened tab says hello only to an opener of its site, and less often on
   const seen = await hellosTo(sameSite, 'hello-same');
   assert.ok(seen.length >= 1 && seen.length <= 4, `hellos at ${seen.join(', ')}`);
 });
+
+test('hosts of several labels: shared within a registrable domain, not across a public suffix, writing no cookie', async () => {
+  assert.ok(remote);
+  // Two servers (two origins per host), with names of several labels on this machine, secure contexts.
+  const [a, b] = [await startServer(0), await startServer(0)];
+  const port = (s: { url: string }) => new URL(s.url).port;
+  const origins = ['a.example.com', 'b.example.com', 'a.github.io', 'b.github.io'].flatMap(h => [
+    `http://${h}:${port(a)}`,
+    `http://${h}:${port(b)}`,
+  ]);
+  const dotted = await launch([
+    '--host-resolver-rules=MAP *.example.com 127.0.0.1, MAP *.github.io 127.0.0.1',
+    `--unsafely-treat-insecure-origin-as-secure=${origins.join(',')}`,
+  ]);
+  try {
+    const at = new URL(remote.url).origin;
+    /** The opened tab's time zone, and the cookies the opener wrote through the page's cookie setter. */
+    const openedFrom = async (ours: boolean, opener: string, target: string, tag: string) => {
+      const page = await dotted.browser.newPage();
+      await page.evaluateOnNewDocument(() => {
+        const writes: string[] = [];
+        Reflect.set(window, '__cookieWrites', writes);
+        const own = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
+        Object.defineProperty(Document.prototype, 'cookie', {
+          ...own,
+          set(value: string) {
+            writes.push(value);
+            own?.set?.call(this, value);
+          },
+        });
+      });
+      const path = (t: string) =>
+        ours
+          ? `/tests/e2e/pages/remote-page.html?local&${t}&remote=${encodeURIComponent(at + '/')}`
+          : `/tests/e2e/pages/first-script.html?${t}`;
+      await page.goto(opener + path(tag));
+      let send: (method: string, params: object) => Promise<unknown>;
+      if (ours) {
+        const listed = await waitFor(async () => {
+          const list: { url: string; webSocketDebuggerUrl: string }[] = await (await fetch(`${at}/json/list`)).json();
+          return list.find(t => t.url.includes(tag));
+        });
+        const client = await Client.connect(listed.webSocketDebuggerUrl);
+        await waitFor(
+          async () => !JSON.stringify(await client.call('Runtime.evaluate', { expression: '1' })).includes('"error"')
+        );
+        send = (method, params) => client.call(method, params);
+      } else {
+        const session = await page.createCDPSession();
+        send = (method, params) => session.send(method as 'Network.enable', params);
+      }
+      await send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' });
+      const created = new Promise<Page | null>(resolve => dotted.browser.once('targetcreated', t => resolve(t.page())));
+      await page.evaluate(url => void window.open(url), target + path(tag + '-opened'));
+      const tab = await created;
+      assert.ok(tab);
+      await tab.waitForFunction(() => document.readyState === 'complete');
+      await waitFor(async () => (await zone(tab)) === 'Asia/Tokyo' || null, 4000).catch(() => {});
+      // The opener's, which tells the site of each message heard (the tab's first document cannot be hooked from here).
+      const out = [await zone(tab), await page.evaluate(() => Reflect.get(window, '__cookieWrites') as string[])];
+      await tab.close();
+      await page.close();
+      return out;
+    };
+    const cases: [string, string][] = [
+      [`http://a.example.com:${port(a)}`, `http://b.example.com:${port(b)}`],
+      [`http://a.github.io:${port(a)}`, `http://b.github.io:${port(b)}`],
+    ];
+    const chrome: unknown[] = [];
+    for (const [i, [opener, target]] of cases.entries()) {
+      chrome.push(await openedFrom(false, opener, target, `dotted-chrome-${i}`));
+      assert.deepEqual(await openedFrom(true, opener, target, `dotted-ours-${i}`), chrome[i], `${opener} → ${target}`);
+    }
+    // Chrome: example.com is a registrable domain, github.io a public suffix.
+    assert.equal((chrome[0] as string[])[0], 'Asia/Tokyo');
+    assert.notEqual((chrome[1] as string[])[0], 'Asia/Tokyo');
+  } finally {
+    await dotted.close();
+    a.close();
+    b.close();
+  }
+});

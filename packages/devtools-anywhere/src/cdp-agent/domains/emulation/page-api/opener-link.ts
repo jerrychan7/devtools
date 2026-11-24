@@ -27,22 +27,39 @@ const page = globalThis as Window & typeof globalThis;
 
 /**
  * The registrable domain of this page's host, as the browser decides it: the shortest of its suffixes
- * that takes a cookie of its own (a public suffix does not), with the browser's own document.cookie.
- * An IP address or a host of one label is its own site. Undefined when cookies cannot be set.
+ * that is not a public suffix. An IP address or a host of one label is its own site. Undefined when it
+ * cannot be told.
  */
 function siteOf(host: string): string | undefined {
   if (!host.includes('.') || /^[\d.]+$/.test(host) || host.startsWith('[')) return host;
+  const labels = host.split('.');
+  /** The host's suffixes of two labels or more, shortest first. */
+  const suffixes: string[] = [];
+  for (let i = labels.length - 2; i >= 0; i--) suffixes.push(labels.slice(i).join('.'));
+  // Setting document.domain to a public suffix throws, to another suffix of the host it does not; in an
+  // agent cluster keyed by origin (Chrome's default in a secure context) it then changes nothing
+  // (measured on Chrome 159: document.domain stays the host), so the page is left nothing to see.
+  const domain = Object.getOwnPropertyDescriptor(page.Document.prototype, 'domain')?.set;
+  if (domain && Reflect.get(page, 'originAgentCluster') === true) {
+    for (const suffix of suffixes)
+      try {
+        domain.call(page.document, suffix);
+        return suffix;
+      } catch {
+        // A public suffix.
+      }
+    return undefined;
+  }
+  // Elsewhere setting it would take effect: a cookie of a name of its own, which a public suffix does
+  // not take, set and removed at once (docs/limitations.md).
   const cookie = Object.getOwnPropertyDescriptor(page.Document.prototype, 'cookie');
   if (!cookie?.get || !cookie.set) return undefined;
-  const labels = host.split('.');
-  const name = '__devtools_anywhere_site';
-  for (let i = labels.length - 2; i >= 0; i--) {
-    const domain = labels.slice(i).join('.');
-    cookie.set.call(page.document, `${name}=1; domain=${domain}; path=/`);
-    const set = (cookie.get.call(page.document) as string).split('; ').includes(`${name}=1`);
-    if (set) {
-      cookie.set.call(page.document, `${name}=; domain=${domain}; path=/; max-age=0`);
-      return domain;
+  const name = `__devtools_anywhere_site_${Math.random().toString(36).slice(2)}`;
+  for (const suffix of suffixes) {
+    cookie.set.call(page.document, `${name}=1; domain=${suffix}; path=/`);
+    if ((cookie.get.call(page.document) as string).split('; ').includes(`${name}=1`)) {
+      cookie.set.call(page.document, `${name}=; domain=${suffix}; path=/; max-age=0`);
+      return suffix;
     }
   }
   return undefined;
