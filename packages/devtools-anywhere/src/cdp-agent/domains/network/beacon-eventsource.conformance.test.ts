@@ -29,7 +29,8 @@ const EVENTS: EventName[] = [
 setUpAndTearDown(
   async () => {
     server = http.createServer((req, res) => {
-      hits.push(`${req.method} ${req.url}`);
+      const lastId = req.headers['last-event-id'];
+      hits.push(`${req.method} ${req.url}${lastId === undefined ? '' : ` last-event-id=${lastId}`}`);
       const cors = { 'access-control-allow-origin': '*' };
       // Sources that fail before they open. Timing-Allow-Origin gives the page the status.
       const bad = /^\/bad-(\w+)/.exec(req.url ?? '')?.[1];
@@ -107,12 +108,12 @@ async function eventsOf(side: Side, marker: string) {
 }
 
 /** Resolves with what `check` gives once it gives something, trying again every 20 ms for 5 s. */
-async function until<T>(check: () => Promise<T | false | 0 | undefined>): Promise<T> {
+async function until<T>(check: () => Promise<T | false | 0 | undefined>, limit = 5000): Promise<T> {
   const start = Date.now();
   for (;;) {
     const value = await check();
     if (value) return value;
-    assert.ok(Date.now() - start < 5000, 'timed out');
+    assert.ok(Date.now() - start < limit, 'timed out');
     await new Promise(r => setTimeout(r, 20));
   }
 }
@@ -209,6 +210,55 @@ describe('sendBeacon, EventSource and WebSocket', () => {
     });
   }
 
+  /**
+   * What the page sees of a source made offline that goes online again after three failed
+   * attempts, and the side's events and requests.
+   */
+  async function offlineThenOnline(side: Side, marker: string) {
+    await side.clear();
+    await t.page.evaluate(`window.__es = []`);
+    const offline = (on: boolean) => side.send('Network.emulateNetworkConditions', { ...NET, offline: on });
+    await offline(true);
+    const log = () => t.page.evaluate(`window.__es`) as Promise<string[]>;
+    const run = t.page.evaluate(
+      `new Promise(resolve => {
+        const log = window.__es;
+        const es = new EventSource('${other}/sse?${marker}');
+        // Not isTrusted: the hook passes on the events of the source that took over (dispatchEvent).
+        es.onopen = () => log.push('open ' + es.readyState);
+        es.onerror = () => log.push('error ' + es.readyState);
+        es.onmessage = e => log.push('message ' + e.data + ' ' + e.lastEventId + ' ' + (e.origin === '${other}'));
+        es.addEventListener('two', e => {
+          log.push('two ' + e.data + ' ' + e.lastEventId + ' ' + (e instanceof MessageEvent));
+          if (log.includes('online')) {
+            es.close();
+            log.push('closed ' + es.readyState);
+            resolve(log);
+          }
+        });
+      })`
+    );
+    await t.page.evaluate(`window.__es.push('offline')`);
+    await until(async () => (await log()).filter(l => l.startsWith('error')).length >= 3, 15_000);
+    await offline(false);
+    await t.page.evaluate(`window.__es.push('online')`);
+    const seen = await run;
+    const events = await until(async () => {
+      const list = await eventsOf(side, marker);
+      return (
+        list.filter(e => e.name === 'requestWillBeSent').length ===
+          list.filter(e => /^loading(Finished|Failed)$/.test(e.name)).length && list
+      );
+    });
+    return { seen, events, hits: hits.filter(h => h.includes(marker)).map(h => h.replace(marker, '')) };
+  }
+
+  test('EventSource made offline connects once online again', async () => {
+    const chrome = await offlineThenOnline(t.chrome, 'mk-esback-c');
+    const ours = await offlineThenOnline(t.ours, 'mk-esback-o');
+    assert.deepEqual(ours, chrome);
+  });
+
   for (const bad of ['status', 'type', 'cors', 'closed'])
     test(`EventSource failing before it opens: ${bad}`, async () => {
       await compare(
@@ -295,8 +345,7 @@ describe('sendBeacon, EventSource and WebSocket', () => {
       await page.goto(env.baseUrl + '/api/echo');
       const chrome = await page.evaluate(look);
       // The hook of addEventListener, to listen to the named events the page listens to.
-      assert.deepEqual(ours.ownEventSourcePrototype, [...chrome.ownEventSourcePrototype, 'addEventListener'].sort());
-      assert.deepEqual({ ...ours, ownEventSourcePrototype: [] }, { ...chrome, ownEventSourcePrototype: [] });
+      assert.deepEqual(ours, chrome);
     } finally {
       await page.close();
     }

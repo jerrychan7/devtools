@@ -10,7 +10,7 @@
 // the browser dispatches its own before that frame's callbacks; and a list the page made before the
 // hooks were in place (before the probe ran or, in a same-origin iframe, before its load event) is
 // not known to them, so it keeps the browser's own result and events.
-import { hide, onAbort } from './natives';
+import { hide, onAbort, onListen } from './natives';
 import type { Realm } from './network';
 import type { TopNatives } from './types';
 
@@ -121,6 +121,7 @@ const listenerTrap =
       return Reflect.apply(f, self, args);
     }
     const { capture, given, once, signal } = optionsOf(args[2], adding);
+    if (adding) onListen.get(self as object)?.(type);
     if (type !== 'change') return Reflect.apply(f, self, [type, args[1], given]);
     const call = () => Reflect.apply(f, self, [type, args[1], given]);
     const mql = self as MediaQueryList;

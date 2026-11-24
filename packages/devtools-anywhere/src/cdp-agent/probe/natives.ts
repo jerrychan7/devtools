@@ -170,3 +170,6 @@ export function hide<F extends Function>(w: Window & typeof globalThis, target: 
   printed.set(proxy, Reflect.apply(toText, target, []));
   return proxy;
 }
+
+/** What a hook wants told of the event types listened to on its objects (the listener hook, media.ts). */
+export const onListen = new WeakMap<object, (type: string) => void>();

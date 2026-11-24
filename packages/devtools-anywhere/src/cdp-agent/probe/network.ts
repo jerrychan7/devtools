@@ -2,7 +2,7 @@
 // Resource Timing, for one window. Every global is taken from that window, so that the same hooks
 // work in a same-origin iframe, whose `fetch`, `XMLHttpRequest`, … are its own.
 import { RESPONSE_DETAILS } from './messages';
-import { hide } from './natives';
+import { hide, onListen } from './natives';
 import type { FrameTag, Probe, ProbeRequest, RequestType, SocketRecord } from './types';
 
 /** `performance.now()`, written once: it is called in many places, and the probe is kept small. */
@@ -363,13 +363,13 @@ function hookClass<T extends object, C extends { new (...args: never[]): T; prot
   return hooked;
 }
 
-/** Has the `url` getter of `proto` give the URL in `urls` for instances connected elsewhere instead. */
-function showUrl(w: Realm, proto: object, urls: WeakMap<object, string>) {
-  const url = Object.getOwnPropertyDescriptor(proto, 'url');
-  if (url?.get)
-    Object.defineProperty(proto, 'url', {
-      ...url,
-      get: hide(w, url.get, { apply: (f, self: object, args) => urls.get(self) ?? Reflect.apply(f, self, args) }),
+/** Has the getter `key` of `proto` give what `value` gives for an instance, when it gives something. */
+function redirect(w: Realm, proto: object, key: string, value: (self: object) => unknown) {
+  const d = Object.getOwnPropertyDescriptor(proto, key);
+  if (d?.get)
+    Object.defineProperty(proto, key, {
+      ...d,
+      get: hide(w, d.get, { apply: (f, self: object, args) => value(self) ?? Reflect.apply(f, self, args) }),
     });
 }
 
@@ -430,7 +430,7 @@ function hookWebSocket(probe: Probe, w: Realm, listen: Listen, notify: (rec: Soc
       if (rec && self.readyState === 1) push(rec, 'sent', args[0]);
     },
   });
-  showUrl(w, proto, urls);
+  redirect(w, proto, 'url', self => urls.get(self));
 }
 
 // ---- sendBeacon ----
@@ -480,16 +480,17 @@ function hookEventSource(track: Track, update: Update, listen: Listen, probe: Pr
   const ES = w.EventSource;
   if (!ES) return;
   const urls = new WeakMap<object, string>();
-  // The record of each source's connection in progress, and its message listener.
+  // The record of each source's connection in progress.
   const current = new WeakMap<object, ProbeRequest>();
-  const onMessage = new WeakMap<object, EventListener>();
+  // The source of the real URL that took over one DevTools had offline (see below).
+  const real = new WeakMap<object, EventSource>();
   const end = (es: object, patch: Partial<ProbeRequest>) => {
     const rec = current.get(es);
     current.delete(es);
     if (rec) update(rec, { ...patch, endTime: now() });
   };
   w.EventSource = hookClass<EventSource, typeof ES>(w, ES, ([url, ...rest], construct) => {
-    let href: string | undefined;
+    let href = '';
     let fail: Partial<ProbeRequest> | undefined;
     try {
       href = new URL(url as string, w.document.baseURI).href;
@@ -499,27 +500,18 @@ function hookEventSource(track: Track, update: Update, listen: Listen, probe: Pr
     // reconnecting, as on a network error.
     const es = construct([fail ? (fail.blockedReason ? 'data:,' : 'http:' + NOWHERE) : url, ...rest]);
     const start = () => {
-      const rec = track({ type: 'EventSource', method: 'GET', url: href ?? es.url, requestHeaders: {}, messages: [] });
+      const rec = track({ type: 'EventSource', method: 'GET', url: href || es.url, requestHeaders: {}, messages: [] });
       current.set(es, rec);
       return rec;
     };
-    const failed = (patch: Partial<ProbeRequest> | undefined) => {
-      start();
-      end(es, { state: 'failed', ...patch });
-    };
-    if (fail) {
-      urls.set(es, href ?? '');
-      failed(fail);
-      // Offline, it retries: each attempt is a request, failed while DevTools still has it offline.
-      let retry = false;
-      listen.call(es, 'error', () => {
-        const again = retry && failOf(probe, href ?? '', 'EventSource');
-        if (again) failed(again);
-        retry = true;
-      });
-      return es;
-    }
-    start();
+    // The types the page listens to: named events are only dispatched to listeners.
+    const types = new Set<string>();
+    let heard: ((type: string) => void) | undefined;
+    onListen.set(es, type => {
+      if (type === 'open' || type === 'error' || types.has(type)) return;
+      types.add(type);
+      heard?.(type);
+    });
     const message = (e: Event) => {
       const rec = current.get(es);
       if (!rec?.messages) return;
@@ -528,54 +520,84 @@ function hookEventSource(track: Track, update: Update, listen: Listen, probe: Pr
       keep(rec.messages, probe.limits.socketEvents);
       update(rec, {});
     };
-    onMessage.set(es, message);
-    listen.call(es, 'message', message);
-    listen.call(es, 'open', () =>
-      update(current.get(es) ?? start(), {
-        state: 'headers',
-        responseTime: now(),
-        status: 200,
-        mimeType: 'text/event-stream',
-      })
-    );
-    // A stream that ended is reconnected (readyState 0): its request finished. An attempt that
-    // failed before opening is a request of its own, as each retry; one that closed the source is
-    // settled by its Resource Timing entry (settleRefused).
-    listen.call(es, 'error', () => {
-      const rec = current.get(es) ?? start();
-      if (rec.state === 'pending' && es.readyState === 2) {
-        // Its Resource Timing entry tells what failed: now, or once it comes.
-        current.delete(es);
-        refused.add(rec);
-        const entry = w.performance.getEntriesByName(rec.url).pop() as PerformanceResourceTiming | undefined;
-        if (entry && entry.startTime + w.performance.timeOrigin >= rec.startTime + performance.timeOrigin)
-          settleRefused(rec, entry, update);
-      } else end(es, rec.state === 'headers' ? { state: 'done' } : { state: 'failed', errorText: 'net::ERR_FAILED' });
+    /** Records the connections of the source from its events, and its messages unless `passed` on. */
+    const watch = (passed?: boolean) => {
+      if (!passed) {
+        listen.call(es, 'message', message);
+        for (const type of types) listen.call(es, type, message);
+        heard = type => listen.call(es, type, message);
+      }
+      listen.call(es, 'open', () =>
+        update(current.get(es) ?? start(), {
+          state: 'headers',
+          responseTime: now(),
+          status: 200,
+          mimeType: 'text/event-stream',
+        })
+      );
+      // A stream that ended is reconnected (readyState 0): its request finished. An attempt that
+      // failed before opening is a request of its own, as each retry; one that closed the source is
+      // settled by its Resource Timing entry (settleRefused).
+      listen.call(es, 'error', () => {
+        const rec = current.get(es) ?? start();
+        if (rec.state === 'pending' && es.readyState === 2) {
+          // Its Resource Timing entry tells what failed: now, or once it comes.
+          current.delete(es);
+          refused.add(rec);
+          const entry = w.performance.getEntriesByName(rec.url).pop() as PerformanceResourceTiming | undefined;
+          if (entry && entry.startTime + w.performance.timeOrigin >= rec.startTime + performance.timeOrigin)
+            settleRefused(rec, entry, update);
+        } else end(es, rec.state === 'headers' ? { state: 'done' } : { state: 'failed', errorText: 'net::ERR_FAILED' });
+      });
+    };
+    if (!fail) {
+      start();
+      watch();
+      return es;
+    }
+    urls.set(es, href);
+    start();
+    end(es, { state: 'failed', ...fail });
+    // Offline, it retries every 3 s, as Chrome's: each attempt is a request, failed while DevTools
+    // still has it offline. Once online, Chrome's next attempt connects; this source cannot be
+    // pointed elsewhere, so one of the real URL takes over, its events passed on to the page's.
+    let retry = false;
+    listen.call(es, 'error', e => {
+      if (!retry || real.has(es)) return void (retry = true);
+      const again = failOf(probe, href, 'EventSource');
+      if (again) {
+        start();
+        end(es, { state: 'failed', ...again });
+        return;
+      }
+      e.stopImmediatePropagation();
+      Reflect.apply(close, es, []);
+      const source = Reflect.construct(ES, [href, ...rest]) as EventSource;
+      real.set(es, source);
+      // Messages are recorded before the page's listeners run, which may close the source.
+      const pass = (event: Event) => {
+        const plain = event.type === 'open' || event.type === 'error';
+        if (!plain) message(event);
+        es.dispatchEvent(plain ? new w.Event(event.type) : new w.MessageEvent(event.type, event as MessageEventInit));
+      };
+      for (const type of ['open', 'error', 'message', ...types]) listen.call(source, type, pass);
+      heard = type => listen.call(source, type, pass);
+      start();
+      watch(true);
     });
     return es;
   });
   const proto = ES.prototype;
-  // Named events are only dispatched to listeners: the hook listens to each type the page does.
-  // The one own property of EventSource.prototype that the browser's does not have.
-  Object.defineProperty(proto, 'addEventListener', {
-    value: hide(w, w.EventTarget.prototype.addEventListener, {
-      apply(f, self: object, args) {
-        const message = onMessage.get(self);
-        // The same listener is only added once per type.
-        if (message && args[0] !== 'open' && args[0] !== 'error') listen.call(self, args[0], message);
-        return Reflect.apply(f, self, args);
-      },
-    }),
-    writable: true,
-    configurable: true,
-  });
-  proto.close = hide(w, proto.close, {
+  const close = proto.close;
+  proto.close = hide(w, close, {
     apply(f, self: EventSource, args) {
       if (self.readyState !== 2) end(self, { state: 'failed', errorText: 'net::ERR_ABORTED', canceled: true });
+      real.get(self)?.close();
       return Reflect.apply(f, self, args);
     },
   });
-  showUrl(w, proto, urls);
+  redirect(w, proto, 'url', self => urls.get(self));
+  redirect(w, proto, 'readyState', self => real.get(self)?.readyState);
 }
 
 // ---- fetch ----
