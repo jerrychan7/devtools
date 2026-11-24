@@ -431,6 +431,56 @@ test("a nested iframe's blocked subresource is reported failed", async () => {
   assert.deepEqual(ended, { img: { errorText: '', blockedReason: 'inspector' } });
 });
 
+/** An iframe that, loaded, navigates itself (from its own script) to `marker`-self: whether it got a document. */
+const SELF_NAVIGATION = `(async marker => {
+  const frame = document.createElement('iframe');
+  frame.src = '/tests/e2e/pages/no-probe.html?' + marker + '-first';
+  await new Promise(resolve => {
+    frame.onload = resolve;
+    document.body.append(frame);
+  });
+  await window.__goOffline();
+  await new Promise(resolve => {
+    frame.onload = resolve;
+    frame.contentWindow.eval('location.href = "/tests/e2e/pages/no-probe.html?' + marker + '-self"');
+  });
+  const seen = frame.contentDocument ? 'document' : 'error page';
+  // Left in, with its error page, the shell then came back from the back/forward cache in only some runs.
+  frame.remove();
+  return seen;
+})`;
+
+test('offline fails an iframe navigating itself, and Network says so', async () => {
+  // The page calls back to go offline once the iframe has loaded.
+  const run = async (target: Page | Frame, set: () => Promise<unknown>, marker: string) => {
+    await target.evaluate(() => {
+      Reflect.set(window, '__goOffline', () => new Promise(resolve => Reflect.set(window, '__offlineDone', resolve)));
+    });
+    const seen = target.evaluate(`${SELF_NAVIGATION}(${JSON.stringify(marker)})`);
+    await waitFor(() => target.evaluate(() => !!Reflect.get(window, '__offlineDone')));
+    await set();
+    await target.evaluate(() => (Reflect.get(window, '__offlineDone') as () => void)());
+    return seen;
+  };
+  chromeEvents.length = 0;
+  const chromeSeen = await run(chromePage, () => chrome.send('Network.emulateNetworkConditions', OFFLINE), 'selfnav-c');
+  await chrome.send('Network.emulateNetworkConditions', ONLINE);
+  const chromeEnded = await waitFor(() => {
+    const out = outcomes(chromeEvents, 'selfnav-c');
+    return '-self' in out ? out : undefined;
+  });
+  await frontendFrame().evaluate(() => (window.received = []));
+  const shellSeen = await run(await pageFrame(), () => ours('Network.emulateNetworkConditions', OFFLINE), 'selfnav-o');
+  await ours('Network.emulateNetworkConditions', ONLINE);
+  assert.equal(shellSeen, chromeSeen);
+  assert.deepEqual(chromeEnded['-self'], { errorText: 'net::ERR_INTERNET_DISCONNECTED' });
+  const shellEnded = await waitFor(async () => {
+    const out = outcomes(await oursEvents(), 'selfnav-o');
+    return '-self' in out ? out : undefined;
+  });
+  assert.deepEqual(shellEnded['-self'], chromeEnded['-self']);
+});
+
 test('blocked URLs hold when the shell comes back from the back/forward cache', async () => {
   await ours('Network.setBlockedURLs', { urls: ['*bfcache-*'] });
   // A mark on the shell's window survives only if the window itself comes back.
