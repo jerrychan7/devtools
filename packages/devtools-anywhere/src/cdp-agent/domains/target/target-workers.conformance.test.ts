@@ -27,6 +27,7 @@ interface WSide {
 
 /** The events of a worker's session both sides record. */
 const WORKER_EVENTS = [
+  'Debugger.scriptParsed',
   'Runtime.executionContextCreated',
   'Runtime.consoleAPICalled',
   'Runtime.exceptionThrown',
@@ -443,6 +444,30 @@ describe('dedicated workers', () => {
     const clean = (calls: typeof a) =>
       calls.map(call => ({ ...call, args: call.args.map(arg => String(arg).replace(/[\d.]+ ms$/, 'N ms')) }));
     assert.deepEqual(clean(b), clean(a));
+  });
+
+  test("Debugger: the worker's scripts, and their sources", async () => {
+    const [a, b] = await both(async side => {
+      await side.ask('importLib');
+      await side.send('Debugger.enable', {}, true);
+      const scripts = await until(async () => {
+        const all = (await side.events('Debugger.scriptParsed', true)).filter(e => e['url']);
+        return all.length >= 2 ? all : undefined;
+      }, 'the scripts');
+      const sources = await Promise.all(
+        scripts.map(async script => {
+          const { scriptSource } = await side.send('Debugger.getScriptSource', { scriptId: script['scriptId'] }, true);
+          return {
+            url: String(script['url']).replace(/.*\//, ''),
+            isModule: script['isModule'],
+            executionContextId: script['executionContextId'],
+            source: String(scriptSource).length,
+          };
+        })
+      );
+      return sources.sort((x, y) => x.url.localeCompare(y.url));
+    });
+    assert.deepEqual(b, a);
   });
 
   test("the worker's script sees itself as without the agent", async () => {

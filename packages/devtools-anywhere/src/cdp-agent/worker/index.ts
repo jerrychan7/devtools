@@ -6,6 +6,7 @@
 import { CLASSIC, HELLO, MODULE, type PortMessage, UP, WAIT, WORKER_SCRIPT } from './protocol';
 import { parseStack } from '../core/stack';
 import { hookConsole } from './console';
+import { WorkerScripts } from './scripts';
 import { noSettings, type Wg, WorkerNetwork } from './network';
 import { openSession, type ConsoleCall, type WorkerState } from './session';
 import { CdpSession } from '../core/session';
@@ -37,7 +38,9 @@ function start(url: string, module: boolean) {
   /** A URL the worker's code gave, against its script's URL, as without the agent. */
   const resolve = (input: string) => new URL(input, base).href;
   patchLocation(base);
-  rebaseUrls(resolve);
+  // Before the network is hooked: reading a script's text is no request of the page's.
+  const scripts = new WorkerScripts(w.fetch.bind(w));
+  rebaseUrls(resolve, loaded => scripts.add(loaded, false));
 
   const consoleCalls: ConsoleCall[] = [];
   const consoleListeners = new Set<(call: ConsoleCall) => void>();
@@ -59,7 +62,9 @@ function start(url: string, module: boolean) {
       return () => consoleListeners.delete(listener);
     },
     applyUserAgent: () => applyUserAgent(state),
+    scripts,
   };
+  scripts.add(url, module);
   // The page's clock is told with the hello; until then the worker's own.
   const network = new WorkerNetwork(w, resolve, w.performance.timeOrigin);
   state.network = network;
@@ -252,7 +257,7 @@ function patchLocation(url: URL) {
 }
 
 /** The APIs that take a URL resolve it against the page's script's URL, as they would. */
-function rebaseUrls(resolve: (url: string) => string) {
+function rebaseUrls(resolve: (url: string) => string, imported: (url: string) => void) {
   const rebase = (value: unknown) => {
     if (typeof value !== 'string' && !(value instanceof URL)) return value;
     try {
@@ -265,7 +270,13 @@ function rebaseUrls(resolve: (url: string) => string) {
   if (native) nativeImportScripts = native;
   if (native)
     w.importScripts = new Proxy(native, {
-      apply: (target, self, args: unknown[]) => Reflect.apply(target, self, args.map(rebase)),
+      apply(target, self, args: unknown[]) {
+        const urls = args.map(rebase);
+        const result = Reflect.apply(target, self, urls);
+        // Each loaded and run: the Debugger's scripts.
+        for (const url of urls) if (typeof url === 'string') imported(url);
+        return result;
+      },
     });
   for (const name of ['Request', 'WebSocket', 'EventSource', 'Worker', 'SharedWorker'] as const) {
     const ctor: unknown = Reflect.get(w, name);

@@ -65,6 +65,11 @@ const tasks = {
     console.log('end of consoles');
     return 'logged';
   },
+  // A script of its own, loaded with importScripts(): one more for the Debugger.
+  importLib() {
+    importScripts('worker-lib.js');
+    return self.lib;
+  },
   log(text) {
     console.log(text, [1, 2]);
     return 'logged';

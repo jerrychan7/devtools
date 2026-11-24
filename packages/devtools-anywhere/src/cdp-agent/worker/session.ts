@@ -6,6 +6,7 @@ import { CdpError, type CdpSession } from '../core/session';
 import { parseStack } from '../core/stack';
 import { networkSettingsHandlers, requestEvents, type Settings, type WorkerNetwork } from './network';
 import { WORKER_SCRIPT } from './protocol';
+import type { WorkerScript, WorkerScripts } from './scripts';
 
 export interface ConsoleCall {
   type: Protocol.Runtime.ConsoleAPICalledEvent['type'];
@@ -33,6 +34,8 @@ export interface WorkerState {
   /** Called with the worker's uncaught errors; set by the sessions. */
   exception?: ((uncaught: Uncaught) => void) | undefined;
   applyUserAgent(): void;
+  /** The worker's scripts, for the Debugger. */
+  readonly scripts: WorkerScripts;
   /** Runs the page's script of a worker held till a client tells it to; undefined once it ran, or if not held. */
   resume?: (() => void) | undefined;
 }
@@ -292,9 +295,42 @@ export function openSession(session: CdpSession, state: WorkerState, settings: S
     },
     stopViolationsReport: () => ({}),
   });
+  let debuggerOn = false;
+  const parsed = (script: WorkerScript) => {
+    if (!debuggerOn) return;
+    session.emit('Debugger.scriptParsed', {
+      scriptId: scriptIdOf(script.url),
+      url: script.url,
+      startLine: 0,
+      startColumn: 0,
+      // Unknown until the source is loaded; the frontend reads the real extent from the source.
+      endLine: 0,
+      endColumn: 0,
+      executionContextId: CONTEXT_ID,
+      hash: '',
+      buildId: '',
+      isModule: script.isModule,
+      scriptLanguage: 'JavaScript',
+    } satisfies Protocol.Debugger.ScriptParsedEvent);
+  };
   session.register('Debugger', {
-    enable: () => ({ debuggerId: `${uniqueId}.debugger` }),
-    disable: () => ({}),
+    enable() {
+      if (!debuggerOn) {
+        debuggerOn = true;
+        state.scripts.list.forEach(parsed);
+        offs.push(state.scripts.onScript(parsed));
+      }
+      return { debuggerId: `${uniqueId}.debugger` };
+    },
+    disable() {
+      debuggerOn = false;
+    },
+    async getScriptSource(params: Protocol.Debugger.GetScriptSourceRequest) {
+      const url = [...scriptIds].find(([, id]) => id === params.scriptId)?.[0];
+      const source = url === undefined ? undefined : state.scripts.source(url);
+      if (!source) throw new CdpError(`No script for id: ${params.scriptId}`);
+      return { scriptSource: await source };
+    },
     setPauseOnExceptions: () => ({}),
     setAsyncCallStackDepth: () => ({}),
     setBlackboxPatterns: () => ({}),
