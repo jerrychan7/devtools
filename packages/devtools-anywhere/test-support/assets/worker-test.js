@@ -70,6 +70,19 @@ const tasks = {
     importScripts('worker-lib.js');
     return self.lib;
   },
+  // The default time zone and locale, as Intl and Date use them.
+  timeLocale() {
+    const options = Intl.DateTimeFormat().resolvedOptions();
+    const date = new Date(0);
+    return [
+      options.timeZone,
+      options.locale,
+      date.getTimezoneOffset(),
+      date.toString(),
+      (1234.5).toLocaleString(),
+      navigator.language,
+    ];
+  },
   log(text) {
     console.log(text, [1, 2]);
     return 'logged';

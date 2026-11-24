@@ -5,6 +5,7 @@ import {
   type PageUserAgent,
   type PortMessage,
   OFFLINE_PARAM,
+  TIME_LOCALE_PARAM,
   UA_PARAM,
   UP,
   WAIT,
@@ -43,6 +44,8 @@ export interface WorkerRegistry {
   pageUserAgent?: PageUserAgent | undefined;
   /** What the page's sessions have offline, which Chrome applies to its workers' requests; set by the agent. */
   pageOffline: NonNullable<PortMessage['pageOffline']>;
+  /** The page's time zone and locale overrides, which Chrome gives its workers, running and new; set by the agent. */
+  pageTimeLocale?: PortMessage['timeLocale'];
   /** Listens to new workers; returns its removal. */
   onWorker(listener: (record: WorkerRecord) => void): () => void;
   /** Listens to workers ending; returns its removal. */
@@ -128,7 +131,7 @@ export function hookWorkers(
         };
         const child = theirs as WorkerRegistry;
         // What the page's agent sets on this registry holds for the iframe's workers too.
-        for (const key of ['waitForDebugger', 'pageUserAgent', 'pageOffline'] as const)
+        for (const key of ['waitForDebugger', 'pageUserAgent', 'pageOffline', 'pageTimeLocale'] as const)
           Object.defineProperty(child, key, { get: () => registry[key], configurable: true });
         child.list.forEach(adopt);
         child.onWorker(adopt);
@@ -170,7 +173,8 @@ export function hookWorkers(
       Reflect.apply(Reflect.get(trusted, 'isScriptURL'), trusted, [value]) === true;
     const pageUserAgent = () =>
       (registry.pageUserAgent ? UA_PARAM + encodeURIComponent(JSON.stringify(registry.pageUserAgent)) : '') +
-      (registry.pageOffline.length ? OFFLINE_PARAM + encodeURIComponent(JSON.stringify(registry.pageOffline)) : '');
+      (registry.pageOffline.length ? OFFLINE_PARAM + encodeURIComponent(JSON.stringify(registry.pageOffline)) : '') +
+      (registry.pageTimeLocale ? TIME_LOCALE_PARAM + encodeURIComponent(JSON.stringify(registry.pageTimeLocale)) : '');
     /** Whether the page's policies, as far as known, let the agent's script be a worker. */
     const allowed = () => {
       if (policy?.coep && !/^\s*unsafe-none\b/.test(policy.coep)) return false;

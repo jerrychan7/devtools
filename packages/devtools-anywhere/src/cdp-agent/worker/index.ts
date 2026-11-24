@@ -10,6 +10,7 @@ import {
   type PageUserAgent,
   type PortMessage,
   OFFLINE_PARAM,
+  TIME_LOCALE_PARAM,
   UA_PARAM,
   UP,
   WAIT,
@@ -17,6 +18,7 @@ import {
 } from './protocol';
 import { parseStack } from '../core/stack';
 import { hookConsole } from './console';
+import { type TimeLocale, wrapTimeLocale } from '../domains/emulation/page-api/time-locale-realm';
 import { WorkerScripts } from './scripts';
 import { noSettings, type Wg, WorkerNetwork } from './network';
 import { openSession, type ConsoleCall, type Uncaught, type WorkerState } from './session';
@@ -39,7 +41,19 @@ const hash = w.location.hash.slice(1);
 const kind = hash[0];
 /** Whether the page's client asked to hold the worker till it is told to run (Target.setAutoAttach). */
 const waiting = hash[1] === WAIT;
-const [rest = '', pageOffline] = hash.slice(waiting ? 2 : 1).split(OFFLINE_PARAM);
+const [all = '', pageTimeLocale] = hash.slice(waiting ? 2 : 1).split(TIME_LOCALE_PARAM);
+const [rest = '', pageOffline] = all.split(OFFLINE_PARAM);
+/**
+ * The page's time zone and locale overrides, which the worker's Intl and Date read from its start
+ * (wrapTimeLocale), changed as the page's change.
+ */
+const timeLocale: TimeLocale = (() => {
+  try {
+    return pageTimeLocale ? (JSON.parse(decodeURIComponent(pageTimeLocale)) as TimeLocale) : {};
+  } catch {
+    return {};
+  }
+})();
 const [encoded = '', pageUa] = rest.split(UA_PARAM);
 /** What the page's sessions had offline when the worker started (domains/network/worker-conditions.ts). */
 const startOffline = ((): PortMessage['pageOffline'] => {
@@ -68,6 +82,7 @@ function start(url: string, module: boolean) {
   const resolve = (input: string) => new URL(input, base).href;
   patchLocation(base);
   applyStartUserAgent();
+  wrapTimeLocale(w, timeLocale);
   // Before the network is hooked: reading a script's text is no request of the page's.
   const scripts = new WorkerScripts(w.fetch.bind(w));
   rebaseUrls(resolve, loaded => scripts.add(loaded, false));
@@ -134,6 +149,8 @@ function start(url: string, module: boolean) {
       // What the page's sessions have offline, from the probe (domains/network/worker-conditions.ts).
       own.onmessage = (message: MessageEvent<PortMessage>) => {
         if (message.data.pageOffline) network.pageOffline = message.data.pageOffline;
+        const changed = message.data.timeLocale;
+        if (changed) Object.assign(timeLocale, { timeZone: changed.timeZone, locale: changed.locale });
       };
       if (loaded) control.postMessage({ loaded: 1 } satisfies PortMessage);
       if (failure) report(...failure);

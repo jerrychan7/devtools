@@ -548,6 +548,30 @@ describe('dedicated workers', () => {
     assert.deepEqual(b, a);
   });
 
+  test("the page's time zone and locale: its workers', running and new", async () => {
+    const [a, b] = await both(async side => {
+      const fresh = () =>
+        side.page.evaluate(
+          () =>
+            new Promise(resolve => {
+              const worker = new Worker('assets/worker-test.js');
+              const channel = new MessageChannel();
+              channel.port1.onmessage = e => resolve(e.data);
+              worker.postMessage(['timeLocale'], [channel.port2]);
+            })
+        );
+      await side.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' });
+      await side.send('Emulation.setLocaleOverride', { locale: 'de-DE' });
+      const running = await side.ask('timeLocale');
+      const started = await fresh();
+      await side.send('Emulation.setTimezoneOverride', { timezoneId: '' });
+      await side.send('Emulation.setLocaleOverride', {});
+      const cleared = await side.ask('timeLocale');
+      return { running, started, cleared };
+    });
+    assert.deepEqual(b, a);
+  });
+
   test("the worker's script sees itself as without the agent", async () => {
     const [a, b] = await both(async side => ({
       where: await side.ask('where'),

@@ -5,6 +5,7 @@
 // worker's own session sets the rest (src/cdp-agent/worker/).
 import type { Probe } from '../../probe/types';
 import { settingsListeners } from './conditions';
+import { currentTimeLocale, timeLocaleListeners } from '../emulation/page-api/time-locale';
 
 let registered = false;
 
@@ -13,6 +14,13 @@ export function registerWorkerConditions(probe: Pick<Probe, 'workers'>) {
   const { workers } = probe;
   if (registered || !workers) return;
   registered = true;
+  // The page's time zone and locale: Chrome gives them to its workers, running and new (measured).
+  const timeLocale = (state: { timeZone?: string | undefined; locale?: string | undefined }) => {
+    workers.pageTimeLocale = state.timeZone || state.locale ? { ...state } : undefined;
+    for (const record of workers.list) record.control?.postMessage({ timeLocale: { ...state } });
+  };
+  timeLocale(currentTimeLocale());
+  timeLocaleListeners.add(timeLocale);
   settingsListeners.add(all => {
     workers.pageOffline = all.map(s => s.offline).filter(offline => offline !== false);
     for (const record of workers.list) record.control?.postMessage({ pageOffline: workers.pageOffline });

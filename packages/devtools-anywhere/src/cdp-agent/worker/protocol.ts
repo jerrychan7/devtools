@@ -39,6 +39,12 @@ export const UA_PARAM = '&ua=';
  */
 export const OFFLINE_PARAM = '&offline=';
 
+/**
+ * After the page's script's URL in the hash: `&timelocale=` and the page's time zone and locale
+ * overrides as JSON (PortMessage.timeLocale), which Chrome gives its workers too.
+ */
+export const TIME_LOCALE_PARAM = '&timelocale=';
+
 /** The page's user agent override, as a worker started under it sees it. */
 export interface PageUserAgent {
   userAgent: string;
@@ -70,6 +76,8 @@ export interface PortMessage {
    * Network.emulateNetworkConditions(ByRule) set it (probe/sw-conditions.ts, offlineFor).
    */
   pageOffline?: (boolean | { urlPattern?: string | undefined; offline?: boolean | undefined }[])[];
+  /** Probe → worker, on its own port: the page's time zone and locale overrides, as they change. */
+  timeLocale?: { timeZone?: string | undefined; locale?: string | undefined };
   /**
    * Worker → page: the page's script failed, as the browser tells the page with an error event on
    * the Worker: a plain Event (the script failed to load, or a module to parse), or an ErrorEvent
