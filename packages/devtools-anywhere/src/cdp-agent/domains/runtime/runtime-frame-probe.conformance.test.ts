@@ -88,23 +88,29 @@ describe('an iframe with its own probe', () => {
   });
 
   test('console messages of that iframe are reported once', async () => {
-    await t.page.evaluate(`${frameWin('own')}.console.log('late-own')`);
+    // A later message from the same frame: once both sides have it, any duplicate of the first,
+    // reported in order before it, has arrived too.
+    await t.page.evaluate(`${frameWin('own')}.console.log('late-own'); ${frameWin('own')}.console.log('late-own-end')`);
     await until(async () => {
-      const n = await logged('late-own');
+      const n = await logged('late-own-end');
       return n.ours > 0 && n.chrome > 0;
     });
-    await new Promise(r => setTimeout(r, 300));
     assert.deepEqual(await logged('late-own'), { ours: 1, chrome: 1 });
+    assert.deepEqual(await logged('late-own-end'), { ours: 1, chrome: 1 });
   });
 
   test('requests of that iframe are reported once', async () => {
-    await t.page.evaluate(`${frameWin('own')}.fetch(${JSON.stringify(OTHER + '?late-own')})`);
+    // A later request from the same frame, made once the first has finished, as the end marker.
+    await t.page.evaluate(
+      `${frameWin('own')}.fetch(${JSON.stringify(OTHER + '?late-own')}).then(r => r.text())` +
+        `.then(() => ${frameWin('own')}.fetch(${JSON.stringify(OTHER + '?late-own-end')}))`
+    );
     await until(async () => {
-      const n = await requested('?late-own');
+      const n = await requested('?late-own-end');
       return n.ours > 0 && n.chrome > 0;
     });
-    await new Promise(r => setTimeout(r, 300));
     assert.deepEqual(await requested('?late-own'), { ours: 1, chrome: 1 });
+    assert.deepEqual(await requested('?late-own-end'), { ours: 1, chrome: 1 });
     // Attributed to the iframe, not the top page, and finished once.
     const sent = (await t.ours.events('Network.requestWillBeSent')).find(e => e.request.url.endsWith('?late-own'));
     const { frameTree } = await t.ours.send('Page.getFrameTree');
