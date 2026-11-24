@@ -51,6 +51,12 @@ export function installProbe(): Probe {
   const shadowRootListeners = new Set<(root: ShadowRoot) => void>();
   const animationListeners = new Set<(animation: Animation) => void>();
   const hooked = new WeakSet<Console>();
+  /** Records, and other windows' probes, taken into this one. */
+  const adopted = new WeakSet<object>();
+  const ownProbe = (win: Window): Probe | undefined => {
+    const found: Probe | undefined = Reflect.get(win, PROBE_KEY);
+    return found === probe ? undefined : found;
+  };
   const animProto = w.Animation?.prototype;
   const own = (name: string) => Object.getOwnPropertyDescriptor(animProto, name);
   // Before hookListeners() and hookShadowRoots() below.
@@ -60,7 +66,30 @@ export function installProbe(): Probe {
   const probe: Probe = {
     version: 1,
     hookNetwork(win, frame) {
-      hookNetwork(probe, sink, win, listen, frame);
+      // A window with its own probe keeps that probe's hooks: its records, from the start, are
+      // tagged and taken into this one's buffers.
+      const other = ownProbe(win);
+      if (!other) return hookNetwork(probe, sink, win, listen, frame);
+      if (adopted.has(other)) return;
+      adopted.add(other);
+      const take = (rec: ProbeRequest) => {
+        rec.frame ??= frame?.();
+        if (adopted.has(rec)) return sink.update(rec, {});
+        adopted.add(rec);
+        sink.add(rec);
+      };
+      // Renumbered once, in this probe's sequence.
+      const socket = (rec: SocketRecord) => {
+        if (!adopted.has(rec)) {
+          adopted.add(rec);
+          rec.requestId = '';
+        }
+        sink.socket(rec);
+      };
+      other.requests.forEach(take);
+      other.onRequest(take);
+      other.sockets.forEach(socket);
+      other.onSocket(socket);
     },
     logs,
     requests,
@@ -88,6 +117,19 @@ export function installProbe(): Probe {
       // The document at the time, for the same reason. Not a copy: a console call's stack is a
       // getter, formatted only when read.
       const add = (entry: ProbeLog) => addLog(Object.assign(entry, { inDocument: win.document }));
+      // A document that loaded a probe itself is hooked by that one, from before this one knew
+      // of it: its records are taken from it instead, those from before first.
+      const other = ownProbe(win);
+      if (other) {
+        other.logs.forEach(add);
+        other.onLog(add);
+        other.onShadowRoot(root => {
+          probe.shadowRoots.set(root.host, root);
+          shadowRootListeners.forEach(fn => fn(root));
+        });
+        other.onAnimation(animation => animationListeners.forEach(fn => fn(animation)));
+        return;
+      }
       hookConsole(add, win);
       hookDebugger(add, win);
       hookErrors(add, win);

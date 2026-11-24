@@ -123,8 +123,11 @@ function hookFrames(probe: Probe) {
   probe.onShadowRoot(root => frames.watchShadowRoot(root));
   const hook = (frame: Frame) => {
     if (frame === frames.top) return;
-    probe.hookWindow(realmOf(frame.document));
-    hookFrameNetwork(probe, frames, frame);
+    // One frame that cannot be hooked does not keep the others from it.
+    try {
+      probe.hookWindow(realmOf(frame.document));
+      hookFrameNetwork(probe, frames, frame);
+    } catch {}
   };
   frames.onChange(({ type, frame }) => {
     if (type !== 'detached') hook(frame);
