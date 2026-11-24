@@ -681,10 +681,28 @@ test('offline fails the page reloading itself, and Network says so', async () =>
 });
 
 test("the worker tells the probe it adds the policies of the page's response", async () => {
-  const frame = await pageFrame();
-  const policy = await frame.evaluate(() =>
-    document.querySelector('script[data-worker-policy]')?.getAttribute('data-worker-policy')
-  );
-  // The playground's pages have neither a CSP nor an embedder policy.
-  assert.deepEqual(JSON.parse(policy ?? 'null'), { csp: [], coep: null });
+  assert.ok(env);
+  // A tab of its own: the page loaded under the worker, whatever the tests before did to theirs.
+  const tab = await env.browser.newPage();
+  try {
+    await tab.goto(env.baseUrl + '/tests/e2e/pages/sw-conditions.html');
+    await waitFor(() => tab.evaluate(() => !!navigator.serviceWorker.controller));
+    const frame = async () => {
+      const handle = await tab.$('#devtools-anywhere-page');
+      const found = await handle?.contentFrame();
+      if (!found) throw new Error('no page frame');
+      return found;
+    };
+    // The page iframe may have loaded before the worker took over: once more, under it.
+    await (await frame()).evaluate(() => location.reload());
+    const policy = await waitFor(async () =>
+      (await frame()).evaluate(() =>
+        document.querySelector('script[data-worker-policy]')?.getAttribute('data-worker-policy')
+      )
+    );
+    // The playground's pages have neither a CSP nor an embedder policy.
+    assert.deepEqual(JSON.parse(policy), { csp: [], coep: null });
+  } finally {
+    await tab.close();
+  }
 });
