@@ -451,7 +451,7 @@ Elements 面板的 Accessibility 窗格，以及 `Accessibility.getPartialAXTree
 ### 问题面板
 
 - **devtools-anywhere**：CSP 违规、弃用（包括同步 XHR）、怪异模式和表单问题，覆盖顶层文档和同源 iframe。与 Chrome 一样，最多保留最近 1000 条，供之后启用该域的客户端获取。
-- **表单问题**：按 Chrome 自动填充的方式判断：按最外层表单分组，表单外的控件另成一组；只看自动填充会处理的控件（文本类 input、单选 select、textarea）。包括重复 id、`for` 找不到 id 或写的是控件 name 的 label、id 和 name 都没有的控件、空的或写错的 `autocomplete`、把自动填充类型写在 id 或 name 上，以及 `aria-labelledby` 指向不存在的 id。与 Chrome 不同：shadow tree 里的 id 不按宿主区分，也没有每次扫描最多 100 条的上限。Chrome 159 不报没有 label 的输入框和 WebMCP 表单问题，这里也不报。
+- **表单问题**：按 Chrome 自动填充的方式判断：按最外层表单分组，表单外的控件另成一组；只看自动填充会处理的控件（文本类 input、单选 select、textarea）。包括重复 id、`for` 找不到 id 或写的是控件 name 的 label、id 和 name 都没有的控件、空的或写错的 `autocomplete`、把自动填充类型写在 id 或 name 上，以及 `aria-labelledby` 指向不存在的 id。shadow tree 里的控件也检查，closed 的只要探针看到了它的创建也包括在内（closed 的声明式 shadow root 不包括），重复 id 按各自的树判断（扫描之后才挂上的 shadow root，要等它之外的下一次变动才检查）；与 Chrome 一样，shadow tree 里的 label 不检查。与 Chrome 一样，每次扫描一个文档最多报前 100 条，顺序与 Chrome 相同，前面的问题消失后后面的才会出现。Chrome 159 不报没有 label 的输入框和 WebMCP 表单问题，这里也不报。
 - **导航过的 iframe 的 CSP 违规**：agent 在新文档解析完之后才接上时，从浏览器的报告里补回，没有违规节点；补回后 100 毫秒内相同的违规可能只算一次。
 - **弃用 API 的调用位置**：用报告给的行列，内联脚本与 Chrome 一样不带脚本 URL；报告没有位置时给页面 URL，而 Chrome 指向调用它的脚本。原因：页面的 `ReportingObserver` 收到的报告常常没有源文件、行、列（Chrome 159 中为 null），且报告在调用之后才到，观察者回调的调用栈也看不到调用方。问题不带 `scriptId`。
 - **低对比度**：没有；Chrome 也已没有这项检查。
