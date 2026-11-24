@@ -482,6 +482,55 @@ test('offline fails an iframe navigating itself, and Network says so', async () 
   assert.deepEqual(shellEnded['-self'], chromeEnded['-self']);
 });
 
+test('two blocked loads of one URL both end failed', async () => {
+  await ours('Network.enable');
+  await frontendFrame().evaluate(() => (window.received = []));
+  await ours('Network.setBlockedURLs', { urls: ['*twice-*'] });
+  const seen = await (
+    await pageFrame()
+  ).evaluate(() =>
+    Promise.all(
+      [0, 1].map(
+        () =>
+          new Promise(resolve => {
+            const img = new Image();
+            img.onload = () => resolve('load');
+            img.onerror = () => resolve('error');
+            img.src = '/playground/icon.svg?twice-1';
+          })
+      )
+    )
+  );
+  await ours('Network.setBlockedURLs', { urls: [] });
+  assert.deepEqual(seen, ['error', 'error']);
+  const failed = await waitFor(async () => {
+    const events = await oursEvents();
+    const ids = events
+      .filter(
+        e => e.method === 'Network.requestWillBeSent' && (e.params as NetworkParams).request?.url.includes('twice-1')
+      )
+      .map(e => (e.params as NetworkParams).requestId);
+    const ends = events.filter(
+      e =>
+        (e.method === 'Network.loadingFailed' || e.method === 'Network.loadingFinished') &&
+        ids.includes((e.params as NetworkParams).requestId)
+    );
+    return ids.length && ends.length === ids.length ? ends.map(e => e.method) : undefined;
+  });
+  assert.ok(
+    failed.every(m => m === 'Network.loadingFailed'),
+    failed.join(', ')
+  );
+});
+
+test('the page sees no sessionStorage key of ours for the tab', async () => {
+  const keys = await (
+    await pageFrame()
+  ).evaluate(() => Array.from({ length: sessionStorage.length }, (_, i) => sessionStorage.key(i)));
+  // The shell's own keys stay (shell mode keeps its config there); the tab's id is inside the config.
+  assert.ok(!keys.includes('devtools-anywhere:tab'), keys.join(', '));
+});
+
 test('blocked URLs hold when the shell comes back from the back/forward cache', async t => {
   await ours('Network.setBlockedURLs', { urls: ['*bfcache-*'] });
   // A mark on the shell's window survives only if the window itself comes back.
@@ -554,7 +603,9 @@ test('a tab the page opens, with its sessionStorage copied, keeps its own condit
     if (!opened) throw new Error('no opened page');
     await waitFor(async () => (await shellFrame(opened)).evaluate(() => !!navigator.serviceWorker.controller));
     const ids = await Promise.all(
-      [opener, opened].map(p => p.evaluate(() => sessionStorage.getItem('devtools-anywhere:tab')))
+      [opener, opened].map(p =>
+        p.evaluate(() => JSON.parse(sessionStorage.getItem('devtools-anywhere:shell') ?? '{}').tab)
+      )
     );
     assert.notEqual(ids[0], ids[1]);
     await ours('Network.setBlockedURLs', { urls: ['*opened-*'] }, opener);
