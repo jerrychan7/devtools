@@ -134,6 +134,30 @@ describe('Audits', () => {
     assert.deepEqual(diffSubset(VOLATILE_DETAILS([ours]), VOLATILE_DETAILS([chrome])), []);
   });
 
+  test('a same-origin iframe has its own violations and deprecations, as in Chrome', async () => {
+    await t.page.evaluate(`new Promise(resolve => {
+      const frame = document.createElement('iframe');
+      frame.srcdoc = '<meta http-equiv="Content-Security-Policy" content="img-src \\'none\\'"><img src="https://example.com/y.png"><script>webkitCancelAnimationFrame(0)<\\/script>';
+      frame.onload = resolve;
+      document.body.append(frame);
+    })`);
+    const chrome = await issuesOf(t.chrome, 'ContentSecurityPolicyIssue', 2);
+    const ours = await issuesOf(t.ours, 'ContentSecurityPolicyIssue', 2);
+    assert.deepEqual(diffSubset(VOLATILE_DETAILS(ours), VOLATILE_DETAILS(chrome)), []);
+    // The deprecation names the iframe, not the page.
+    const frameIdOf = async (side: Side) => {
+      const { frameTree } = await side.send('Page.getFrameTree');
+      return frameTree.childFrames?.at(-1)?.frame.id;
+    };
+    const deprecated = async (side: Side) =>
+      (await issuesOf(side, 'DeprecationIssue', 2)).map(i => i.details.deprecationIssueDetails?.affectedFrame?.frameId);
+    for (const side of [t.chrome, t.ours]) {
+      const id = await frameIdOf(side);
+      assert.ok(id);
+      assert.ok((await deprecated(side)).includes(id), side === t.chrome ? 'chrome' : 'ours');
+    }
+  });
+
   test('issues found before enabling are sent on enable', async () => {
     await t.ours.clear();
     await t.ours.send('Audits.disable');
