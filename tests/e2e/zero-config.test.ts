@@ -13,7 +13,7 @@ setUpAndTearDown(
   async () => {
     env = await launch();
     page = await env.browser.newPage();
-    await page.goto(env.baseUrl + '/tests/e2e/pages/zero-config.html');
+    await page.goto(env.baseUrl + '/tests/e2e/pages/probe/zero-config.html');
   },
   () => env?.close()
 );
@@ -117,7 +117,7 @@ test('in shell mode the Service Worker injects the probe into pages without it',
   await page.evaluate(() => {
     const pageWindow = document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow;
     if (!pageWindow) throw new Error('no page frame');
-    pageWindow.location.href = '/tests/e2e/pages/no-probe.html';
+    pageWindow.location.href = '/tests/e2e/pages/probe/no-probe.html';
   });
   // A navigation through the Service Worker, then the probe and the bundle it loads: slower than
   // the other waits on a busy runner.
@@ -168,7 +168,7 @@ const pageScripts = () =>
   });
 
 test('the Service Worker injects the probe exactly once into a short page without <head>', async () => {
-  await navigatePageFrame('/tests/e2e/pages/no-head.html');
+  await navigatePageFrame('/tests/e2e/pages/probe/no-head.html');
   await waitFor(async () => logged(await received(), 'no-head early'));
   // The probe, inserted once when the response ended (it then loads devtools-anywhere.iife.js).
   const scripts = await pageScripts();
@@ -181,7 +181,7 @@ test('the Service Worker injects the probe exactly once into a short page withou
 });
 
 test('the Service Worker injects after <head> when the page ends right after it', async () => {
-  await navigatePageFrame('/tests/e2e/pages/head-only.html');
+  await navigatePageFrame('/tests/e2e/pages/probe/head-only.html');
   const { mode, inHead } = await page.evaluate(() => {
     const pageDocument = document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentDocument;
     if (!pageDocument) throw new Error('no page frame');
@@ -194,7 +194,7 @@ test('the Service Worker injects after <head> when the page ends right after it'
 });
 
 test('the Service Worker passes non-HTML responses through unchanged', async () => {
-  await navigatePageFrame('/tests/e2e/pages/not-html.json');
+  await navigatePageFrame('/tests/e2e/pages/probe/not-html.json');
   const { contentType, text } = await page.evaluate(() => {
     const pageDocument = document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentDocument;
     if (!pageDocument) throw new Error('no page frame');
@@ -207,7 +207,7 @@ test('the Service Worker passes non-HTML responses through unchanged', async () 
 });
 
 test('the Service Worker makes debugger statements log a warning', async () => {
-  await navigatePageFrame('/tests/e2e/pages/debugger-page.html');
+  await navigatePageFrame('/tests/e2e/pages/inspect/debugger-page.html');
   const text = 'debugger statement hit (pausing is not supported)';
   const hits = async () =>
     (await received()).filter(
@@ -272,8 +272,8 @@ test('the Service Worker makes debugger statements log a warning', async () => {
 
   // Loaded again, the scripts are rewritten from the plans the worker kept for them.
   const before = (await hits()).length;
-  await navigatePageFrame('/tests/e2e/pages/no-probe.html');
-  await navigatePageFrame('/tests/e2e/pages/debugger-page.html');
+  await navigatePageFrame('/tests/e2e/pages/probe/no-probe.html');
+  await navigatePageFrame('/tests/e2e/pages/inspect/debugger-page.html');
   await waitFor(async () => (await hits()).length >= before + 5);
   const again = (await hits()).slice(before);
   assert.deepEqual(
@@ -359,7 +359,7 @@ test('the Service Worker injects right after the shell reloads', async () => {
   // The worker is active already: the reloaded shell must be known to it before the page frame
   // navigates, even though it registers the worker again only after its bundle has loaded.
   // The address bar follows the page frame: reload a page with the probe, so the shell comes back.
-  await navigatePageFrame('/tests/e2e/pages/zero-config.html');
+  await navigatePageFrame('/tests/e2e/pages/probe/zero-config.html');
   await page.evaluate(() => {
     // Marks the old document, to wait for the new one.
     Reflect.set(window, 'stale', true);
@@ -371,7 +371,7 @@ test('the Service Worker injects right after the shell reloads', async () => {
         const pageWindow = document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow;
         if (Reflect.get(window, 'stale') || !pageWindow || !document.querySelector('devtools-anywhere[data-shell]'))
           return false;
-        pageWindow.location.href = '/tests/e2e/pages/no-probe.html';
+        pageWindow.location.href = '/tests/e2e/pages/probe/no-probe.html';
         return true;
       }),
     8000
@@ -380,7 +380,7 @@ test('the Service Worker injects right after the shell reloads', async () => {
     page.evaluate(() => {
       const pageWindow = document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow;
       return (
-        pageWindow?.location.pathname === '/tests/e2e/pages/no-probe.html' &&
+        pageWindow?.location.pathname === '/tests/e2e/pages/probe/no-probe.html' &&
         pageWindow.document.readyState === 'complete'
       );
     })
@@ -399,7 +399,7 @@ test('leaving shell mode unregisters the Service Worker', async () => {
 });
 
 test('the Service Worker passes requests through once the shell is gone without leaving it', async () => {
-  await page.goto(env?.baseUrl + '/tests/e2e/pages/zero-config.html');
+  await page.goto(env?.baseUrl + '/tests/e2e/pages/probe/zero-config.html');
   await waitFor(() => page.evaluate(() => !!document.querySelector('devtools-anywhere')?.isConnected));
   await waitFor(() => devtoolsShown(page));
   await keepOpen(true);
@@ -407,7 +407,7 @@ test('the Service Worker passes requests through once the shell is gone without 
   await waitFor(() => page.evaluate(() => !!navigator.serviceWorker.controller));
   // Another tab outside shell mode keeps the worker while this shell uses it.
   const other = await page.browser().newPage();
-  await other.goto(env?.baseUrl + '/tests/e2e/pages/zero-config.html');
+  await other.goto(env?.baseUrl + '/tests/e2e/pages/probe/zero-config.html');
   await waitFor(() => other.evaluate(() => !!document.querySelector('devtools-anywhere')));
   // Longer than the probe's wait for the worker's answer.
   await new Promise(r => setTimeout(r, 1200));
@@ -415,11 +415,11 @@ test('the Service Worker passes requests through once the shell is gone without 
   await other.close();
   // Shell mode ends behind the shell's back: the worker stays registered.
   await page.evaluate(() => sessionStorage.clear());
-  await page.goto(env?.baseUrl + '/tests/e2e/pages/service-worker-iframe.html');
+  await page.goto(env?.baseUrl + '/tests/e2e/pages/shell/service-worker-iframe.html');
   await waitFor(() =>
     page.evaluate(() => {
       const framed = document.querySelector<HTMLIFrameElement>('#framed')?.contentDocument;
-      return framed?.readyState === 'complete' && framed.location.pathname === '/tests/e2e/pages/no-probe.html';
+      return framed?.readyState === 'complete' && framed.location.pathname === '/tests/e2e/pages/probe/no-probe.html';
     })
   );
   const { scripts, controlled, registrations } = await page.evaluate(async () => {
@@ -438,7 +438,7 @@ test('the Service Worker passes requests through once the shell is gone without 
 
 // Relies on the worker the previous test left registered.
 test('a page outside shell mode unregisters the left-over Service Worker', async () => {
-  await page.goto(env?.baseUrl + '/tests/e2e/pages/zero-config.html');
+  await page.goto(env?.baseUrl + '/tests/e2e/pages/probe/zero-config.html');
   await waitFor(
     async () => (await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)) === 0
   );

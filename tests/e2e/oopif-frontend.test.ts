@@ -24,9 +24,9 @@ setUpAndTearDown(
     env = await launch(['--site-per-process']);
     page = await env.browser.newPage();
     await page.setViewport({ width: 1000, height: 1200 });
-    const child = new URL('/packages/devtools-anywhere/test-support/frame-link-child.html', env.baseUrl);
+    const child = new URL('/packages/devtools-anywhere/test-support/frames/frame-link-child.html', env.baseUrl);
     child.hostname = '127.0.0.1';
-    const parent = new URL('/tests/e2e/pages/oopif-frontend.html', env.baseUrl);
+    const parent = new URL('/tests/e2e/pages/inspect/oopif-frontend.html', env.baseUrl);
     parent.hostname = 'localhost';
     child.searchParams.set('parentOrigins', parent.origin);
     parent.searchParams.set('frameOrigins', child.origin);

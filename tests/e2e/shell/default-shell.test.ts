@@ -13,7 +13,7 @@ let url = '';
 setUpAndTearDown(
   async () => {
     env = await launch();
-    url = env.baseUrl + '/tests/e2e/pages/default-shell.html';
+    url = env.baseUrl + '/tests/e2e/pages/shell/default-shell.html';
   },
   () => env?.close()
 );
@@ -134,7 +134,7 @@ test("the tab's title follows the page shown, through loads and same-document na
   await page.evaluate(() => {
     const frame = document.getElementById('devtools-anywhere-page');
     if (!(frame instanceof HTMLIFrameElement) || !frame.contentWindow) throw new Error('no page frame');
-    frame.contentWindow.location.href = '/tests/e2e/pages/shell-page.html';
+    frame.contentWindow.location.href = '/tests/e2e/pages/shell/shell-page.html';
   });
   await page.waitForFunction(() => document.title === 'shell page' && location.pathname.endsWith('/shell-page.html'));
 });
@@ -170,7 +170,7 @@ test('a page that navigates the shell away is shown on its own after a few tries
 });
 
 test("the user's choice wins over data-default-shell-mode", async () => {
-  await page.goto(env?.baseUrl + '/tests/e2e/pages/zero-config.html');
+  await page.goto(env?.baseUrl + '/tests/e2e/pages/probe/zero-config.html');
   // data-default-shell-mode="off" there: the page on its own.
   await page.waitForFunction(() => document.querySelector('devtools-anywhere'));
   assert.equal((await shellState()).inShell, false);
@@ -186,7 +186,7 @@ test("the user's choice wins over data-default-shell-mode", async () => {
 
 test('turned off by the user, shell mode is not entered by default', async () => {
   // Set before the page loads: the probe reads it on the first load.
-  await page.goto(env?.baseUrl + '/tests/e2e/pages/zero-config.html');
+  await page.goto(env?.baseUrl + '/tests/e2e/pages/probe/zero-config.html');
   await page.evaluate(() => localStorage.setItem('devtools-anywhere:shell-mode', 'off'));
   try {
     await page.goto(url);
@@ -204,7 +204,7 @@ test('a frontend on another origin keeps the page out of shell mode; DevTools st
   // The same server under another host name: another origin.
   const other = url
     .replace('//localhost:', '//127.0.0.1:')
-    .replace('pages/default-shell.html', 'frontends/fake-frontend.html');
+    .replace('pages/shell/default-shell.html', 'frontends/fake-frontend.html');
   await page.setRequestInterception(true);
   page.on('request', async r => {
     if (r.url() !== url) return void r.continue();

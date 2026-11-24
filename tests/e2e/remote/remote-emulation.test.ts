@@ -200,7 +200,7 @@ test("in shell mode, a remote client's override survives the page's reloads, as 
   shell = await env.browser.newPage();
   const at = new URL(remote.url).origin;
   await shell.goto(
-    `${env.baseUrl}/tests/e2e/pages/remote-page.html?local&testBuild&panel&remote-emulation&remote=${encodeURIComponent(at + '/')}`
+    `${env.baseUrl}/tests/e2e/pages/inspect/remote-page.html?local&testBuild&panel&remote-emulation&remote=${encodeURIComponent(at + '/')}`
   );
   await shell.waitForFunction(
     () => !!document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow?.DevtoolsAnywhere
@@ -355,7 +355,7 @@ test("the shell forgets a client's attach time when its session ends, whichever 
   shell = await env.browser.newPage();
   const at = new URL(remote.url).origin;
   await shell.goto(
-    `${env.baseUrl}/tests/e2e/pages/remote-page.html?local&testBuild&panel&remote-forget&remote=${encodeURIComponent(at + '/')}`
+    `${env.baseUrl}/tests/e2e/pages/inspect/remote-page.html?local&testBuild&panel&remote-forget&remote=${encodeURIComponent(at + '/')}`
   );
   await shell.waitForFunction(
     () => !!document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow?.DevtoolsAnywhere

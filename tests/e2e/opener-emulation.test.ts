@@ -86,8 +86,8 @@ async function drive(ours: boolean, base: string, tag: string): Promise<Driven> 
   const page = await env.browser.newPage();
   await page.goto(
     ours
-      ? `${base}/tests/e2e/pages/remote-page.html?local&reload-settings&${tag}&remote=${encodeURIComponent(at + '/')}`
-      : `${base}/tests/e2e/pages/first-script.html?reload-settings&${tag}`
+      ? `${base}/tests/e2e/pages/inspect/remote-page.html?local&reload-settings&${tag}&remote=${encodeURIComponent(at + '/')}`
+      : `${base}/tests/e2e/pages/probe/first-script.html?reload-settings&${tag}`
   );
   if (!ours) {
     const session = await page.createCDPSession();
@@ -175,7 +175,7 @@ test('restored from the back/forward cache, the page does not see the copy eithe
   assert.ok(env);
   const page = await env.browser.newPage();
   try {
-    const url = env.baseUrl + '/tests/e2e/pages/early-probe.html?reload-settings';
+    const url = env.baseUrl + '/tests/e2e/pages/probe/early-probe.html?reload-settings';
     await page.goto(url);
     // The copy as the agent leaves it, then a load that takes it.
     await page.evaluate(k => sessionStorage.setItem(k, JSON.stringify({ timeZone: 'Asia/Tokyo' })), KEY);
@@ -221,8 +221,8 @@ async function openedOn(ours: boolean, target: string, tag: string) {
   await d.send('Emulation.setLocaleOverride', { locale: 'de-DE' });
   const created = new Promise<Page | null>(resolve => env?.browser.once('targetcreated', t => resolve(t.page())));
   const path = ours
-    ? `/tests/e2e/pages/remote-page.html?local&reload-settings&${tag}-opened&remote=${encodeURIComponent(new URL(remote?.url ?? '').origin + '/')}`
-    : `/tests/e2e/pages/first-script.html?reload-settings&${tag}-opened`;
+    ? `/tests/e2e/pages/inspect/remote-page.html?local&reload-settings&${tag}-opened&remote=${encodeURIComponent(new URL(remote?.url ?? '').origin + '/')}`
+    : `/tests/e2e/pages/probe/first-script.html?reload-settings&${tag}-opened`;
   await d.page.evaluate(url => void window.open(url), target + path);
   const tab = await created;
   assert.ok(tab);
@@ -275,8 +275,8 @@ async function openedInShell(ours: boolean, tag: string) {
   const base = env.baseUrl;
   const url = (t: string) =>
     ours
-      ? `${base}/tests/e2e/pages/remote-page.html?local&panel&reload-settings&${t}&remote=${encodeURIComponent(at + '/')}`
-      : `${base}/tests/e2e/pages/first-script.html?reload-settings&${t}`;
+      ? `${base}/tests/e2e/pages/inspect/remote-page.html?local&panel&reload-settings&${t}&remote=${encodeURIComponent(at + '/')}`
+      : `${base}/tests/e2e/pages/probe/first-script.html?reload-settings&${t}`;
   const page = await env.browser.newPage();
   await page.goto(url(tag));
   let send: (method: string, params: object) => Promise<unknown>;
@@ -348,7 +348,7 @@ async function hellosTo(openerUrl: string, tag: string) {
   const created = new Promise<Page | null>(resolve => env?.browser.once('targetcreated', t => resolve(t.page())));
   const opened = await page.evaluate(
     url => [performance.now(), void window.open(url)][0] as number,
-    `${env.baseUrl}/tests/e2e/pages/remote-page.html?local&${tag}&remote=${encodeURIComponent(new URL(remote.url).origin + '/')}`
+    `${env.baseUrl}/tests/e2e/pages/inspect/remote-page.html?local&${tag}&remote=${encodeURIComponent(new URL(remote.url).origin + '/')}`
   );
   const tab = await created;
   await new Promise(r => setTimeout(r, 6000));
@@ -365,7 +365,7 @@ test('the opened tab says hello only to an opener of its site, and less often on
   const crossSite = `${env.baseUrl.replace(host, host === 'localhost' ? '127.0.0.1' : 'localhost')}/packages/devtools-anywhere/test-support/fixture.html`;
   assert.deepEqual(await hellosTo(crossSite, 'hello-cross'), []);
   // The same site with the agent, which answers: a hello every three seconds after that.
-  const sameSite = `${other.url.replace('127.0.0.1', host)}/tests/e2e/pages/remote-page.html?local&hello-opener&remote=${encodeURIComponent(new URL(remote.url).origin + '/')}`;
+  const sameSite = `${other.url.replace('127.0.0.1', host)}/tests/e2e/pages/inspect/remote-page.html?local&hello-opener&remote=${encodeURIComponent(new URL(remote.url).origin + '/')}`;
   const seen = await hellosTo(sameSite, 'hello-same');
   assert.ok(seen.length >= 1 && seen.length <= 4, `hellos at ${seen.join(', ')}`);
 });
@@ -405,8 +405,8 @@ test('hosts of several labels: shared within a registrable domain, not across a 
       });
       const path = (t: string) =>
         ours
-          ? `/tests/e2e/pages/remote-page.html?local&${t}&remote=${encodeURIComponent(at + '/')}`
-          : `/tests/e2e/pages/first-script.html?${t}`;
+          ? `/tests/e2e/pages/inspect/remote-page.html?local&${t}&remote=${encodeURIComponent(at + '/')}`
+          : `/tests/e2e/pages/probe/first-script.html?${t}`;
       const logged: string[] = [];
       const watch = await page.createCDPSession();
       watch.on(

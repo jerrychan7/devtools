@@ -99,10 +99,10 @@ const keepOpen = async (keep: boolean) => {
 };
 
 test("locked off, the user's stored choice and DevTools' requests are ignored", async () => {
-  await open('locked-off.html');
+  await open('probe/locked-off.html');
   await page.evaluate(() => localStorage.setItem('devtools-anywhere:shell-mode', 'on'));
   try {
-    await open('locked-off.html');
+    await open('probe/locked-off.html');
     const state = await globalState();
     assert.equal(state.shell, false);
     assert.equal(state.locked, true);
@@ -118,22 +118,22 @@ test("locked off, the user's stored choice and DevTools' requests are ignored", 
 });
 
 test('locked off, a shell entered before is left', async () => {
-  await open('locked-on.html');
+  await open('probe/locked-on.html');
   assert.equal((await globalState()).shell, true);
-  await open('locked-off.html');
+  await open('probe/locked-off.html');
   assert.equal((await globalState()).shell, false);
   assert.equal(await page.evaluate(() => sessionStorage.getItem('devtools-anywhere:shell')), null);
 });
 
 test('locked on, the shell is entered whatever the user chose, and stays locked, with data-no-toggler', async () => {
-  await open('locked-on.html');
+  await open('probe/locked-on.html');
   await page.evaluate(() => localStorage.setItem('devtools-anywhere:shell-mode', 'off'));
   try {
     // A new tab enters the shell again.
     await page.close();
     assert.ok(env);
     page = await env.browser.newPage();
-    await open('locked-on.html');
+    await open('probe/locked-on.html');
     assert.equal((await globalState()).togglerShown, false, 'data-no-toggler');
     await openDevtools();
     const state = await globalState();
@@ -168,11 +168,11 @@ async function pageTogglerShown() {
 }
 
 test('a shell entered before the page was locked takes the lock', async () => {
-  await open('default-shell.html');
+  await open('shell/default-shell.html');
   assert.equal(await pageTogglerShown(), true);
   await openDevtools();
   assert.equal((await globalState()).locked, false);
-  await open('locked-on.html');
+  await open('probe/locked-on.html');
   assert.equal(await pageTogglerShown(), false);
   assert.equal((await globalState()).togglerShown, false);
   await openDevtools();
@@ -192,14 +192,14 @@ test('locked on, a page that refuses to be framed is shown on its own', async ()
       body: await response.text(),
     });
   });
-  await page.goto(`${env?.baseUrl}/tests/e2e/pages/locked-on.html`);
+  await page.goto(`${env?.baseUrl}/tests/e2e/pages/probe/locked-on.html`);
   await page.waitForFunction(() => document.querySelector('html > devtools-anywhere'), { timeout: 8000 });
   assert.equal((await globalState()).shell, false);
   assert.equal(await page.evaluate(() => sessionStorage.getItem('devtools-anywhere:shell-refused')), '1');
 });
 
 test("the probe mounts its element under <html>, beside the page's own", async () => {
-  await open('locked-off.html');
+  await open('probe/locked-off.html');
   const elements = await page.evaluate(() =>
     [...document.querySelectorAll('devtools-anywhere')].map(el => `${el.parentElement?.localName}#${el.id}`)
   );
@@ -208,7 +208,7 @@ test("the probe mounts its element under <html>, beside the page's own", async (
 });
 
 test('a second global element only warns and does nothing, even once the first is gone', async () => {
-  await open('zero-config.html');
+  await open('probe/zero-config.html');
   /** Mounts another global element, open, and says whether it shows and loads anything. */
   const mountAnother = () =>
     page.evaluate(() => {
@@ -253,7 +253,7 @@ test('a second global element only warns and does nothing, even once the first i
 
 test('a page that registers <devtools-anywhere> itself gets no global element, and a warning', async () => {
   await page.evaluateOnNewDocument(() => customElements.define('devtools-anywhere', class extends HTMLElement {}));
-  await page.goto(`${env?.baseUrl}/tests/e2e/pages/zero-config.html`);
+  await page.goto(`${env?.baseUrl}/tests/e2e/pages/probe/zero-config.html`);
   for (let start = Date.now(); !warnings.some(w => w.includes('registered by the page'));) {
     assert.ok(Date.now() - start < 5000, 'a warning');
     await new Promise(r => setTimeout(r, 50));

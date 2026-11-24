@@ -311,7 +311,7 @@ async function runSteps(
 test('Chrome: the settings survive a reload, the latest of each; turned off, they do not', async () => {
   assert.ok(env);
   const chrome = await env.browser.newPage();
-  await chrome.goto(env.baseUrl + '/tests/e2e/pages/first-script.html?reload-settings');
+  await chrome.goto(env.baseUrl + '/tests/e2e/pages/probe/first-script.html?reload-settings');
   const session = await chrome.createCDPSession();
   await session.send('Network.enable');
   await runSteps(
@@ -383,7 +383,7 @@ test("through the remote server, a new page instance gets the client's settings 
   const at = new URL(remote.url).origin;
   const page = await env.browser.newPage();
   await page.goto(
-    `${env.baseUrl}/tests/e2e/pages/remote-page.html?local&reload-settings&remote=${encodeURIComponent(at + '/')}`
+    `${env.baseUrl}/tests/e2e/pages/inspect/remote-page.html?local&reload-settings&remote=${encodeURIComponent(at + '/')}`
   );
   const listed = await waitFor(async () => {
     const list: { url: string; webSocketDebuggerUrl: string }[] = await (await fetch(`${at}/json/list`)).json();
@@ -420,8 +420,8 @@ async function openedTab(ours: boolean) {
   const tag = ours ? 'opened-ours' : 'opened-chrome';
   await page.goto(
     ours
-      ? `${env.baseUrl}/tests/e2e/pages/remote-page.html?local&reload-settings&${tag}&remote=${encodeURIComponent(at + '/')}`
-      : `${env.baseUrl}/tests/e2e/pages/first-script.html?reload-settings&${tag}`
+      ? `${env.baseUrl}/tests/e2e/pages/inspect/remote-page.html?local&reload-settings&${tag}&remote=${encodeURIComponent(at + '/')}`
+      : `${env.baseUrl}/tests/e2e/pages/probe/first-script.html?reload-settings&${tag}`
   );
   let send: (method: string, params: object) => Promise<unknown>;
   let close = async () => {};
@@ -528,7 +528,7 @@ test("a tab the page opens gets the time zone and locale only, and follows the o
 test("in shell mode, a new page instance gets the frontend's settings before its next command", async () => {
   assert.ok(env);
   const shell = await env.browser.newPage();
-  await shell.goto(env.baseUrl + '/tests/e2e/pages/shell-page.html?reload-settings');
+  await shell.goto(env.baseUrl + '/tests/e2e/pages/shell/shell-page.html?reload-settings');
   await frontendRequest(shell, { type: 'keep-open', keep: true });
   const pageFrame = () =>
     waitFor(() =>

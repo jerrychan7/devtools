@@ -24,7 +24,7 @@ setUpAndTearDown(
     page = await env.browser.newPage();
     page.on('pageerror', error => errors.push(error instanceof Error ? error.message : String(error)));
     await page.setViewport({ width: 1000, height: 800 });
-    await page.goto(env.baseUrl + '/tests/e2e/pages/device-mode.html');
+    await page.goto(env.baseUrl + '/tests/e2e/pages/inspect/device-mode.html');
   },
   () => env?.close()
 );
@@ -370,7 +370,7 @@ test("device mode's page is only one next to the frontend's", { skip }, async ()
   await (
     await frontend()
   ).evaluate(() =>
-    parent.postMessage({ devtoolsAnywhere: { type: 'toolbox', url: '/tests/e2e/pages/device-mode.html' } }, '*')
+    parent.postMessage({ devtoolsAnywhere: { type: 'toolbox', url: '/tests/e2e/pages/inspect/device-mode.html' } }, '*')
   );
   await new Promise(r => setTimeout(r, 300));
   assert.equal(await page.evaluate(() => document.querySelectorAll('body > iframe[title="Device mode"]').length), 0);

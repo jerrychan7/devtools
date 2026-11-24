@@ -26,7 +26,7 @@ const settle = () => page.evaluate(() => new Promise(r => setTimeout(r, 50)));
 
 /** Opens the zero-config page and waits for its frontend to have enabled Page. */
 async function openWithProbe(): Promise<void> {
-  await page.goto(`${env?.baseUrl}/tests/e2e/pages/zero-config.html`);
+  await page.goto(`${env?.baseUrl}/tests/e2e/pages/probe/zero-config.html`);
   await page.waitForFunction(() => {
     const frame = document.querySelector('devtools-anywhere')?.shadowRoot?.querySelector('iframe');
     const received = (frame?.contentWindow as (Window & { received?: Received }) | null | undefined)?.received;
@@ -70,7 +70,7 @@ async function hostSurvives(): Promise<boolean> {
 }
 
 test('without the probe, a removed shadow host is collected (the measure works)', async () => {
-  await page.goto(`${env?.baseUrl}/tests/e2e/pages/no-probe.html`);
+  await page.goto(`${env?.baseUrl}/tests/e2e/pages/probe/no-probe.html`);
   assert.equal(await hostSurvives(), false);
 });
 

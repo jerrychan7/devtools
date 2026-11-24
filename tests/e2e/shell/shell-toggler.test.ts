@@ -72,7 +72,7 @@ const shellOpen = () =>
   });
 
 test('the page iframe shows the F12 button, styled by the page, and it toggles the shell', async () => {
-  await open('default-shell.html');
+  await open('shell/default-shell.html');
   const frame = await pageFrame('default-shell.html');
   await frame.waitForFunction(() => {
     const toggler = document.querySelector('devtools-anywhere')?.shadowRoot?.querySelector('.toggler');
@@ -132,7 +132,7 @@ test('the page iframe shows the F12 button, styled by the page, and it toggles t
 });
 
 test('the shell shows its own F12 button while the page iframe has a page without the probe', async () => {
-  await open('default-shell.html');
+  await open('shell/default-shell.html');
   await pageFrame('default-shell.html');
   await page.waitForFunction(() => {
     const toggler = document.querySelector('devtools-anywhere[data-shell]')?.shadowRoot?.querySelector('.toggler');
@@ -164,7 +164,7 @@ test('the shell shows its own F12 button while the page iframe has a page withou
 });
 
 test('with data-no-toggler, neither the shell nor the page iframe has an F12 button', async () => {
-  await open('locked-on.html');
+  await open('probe/locked-on.html');
   const frame = await pageFrame('locked-on.html');
   // Its togglers work: the bundle has run in the page, which mounts the button then, or once the
   // page is parsed (DOMContentLoaded) if it is still loading.
@@ -187,7 +187,7 @@ const shellTogglerShown = (shown: boolean) =>
   );
 
 test("the shell shows its own F12 button while the page's is removed, and hides it once it is back", async () => {
-  await open('default-shell.html');
+  await open('shell/default-shell.html');
   const frame = await pageFrame('default-shell.html');
   await frame.waitForFunction(() => document.querySelector('devtools-anywhere'));
   await shellTogglerShown(false);
@@ -210,7 +210,7 @@ test("the shell shows its own F12 button while the page's is removed, and hides 
 });
 
 test('the shell shows its own F12 button once the page iframe is removed', async () => {
-  await open('default-shell.html');
+  await open('shell/default-shell.html');
   const frame = await pageFrame('default-shell.html');
   await frame.waitForFunction(() => document.querySelector('devtools-anywhere'));
   await shellTogglerShown(false);

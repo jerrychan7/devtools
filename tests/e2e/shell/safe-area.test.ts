@@ -35,7 +35,7 @@ async function openWithSafeAreas(path: string): Promise<Page> {
 setUpAndTearDown(
   async () => {
     env = await launch();
-    page = await openWithSafeAreas('/tests/e2e/pages/zero-config.html');
+    page = await openWithSafeAreas('/tests/e2e/pages/probe/zero-config.html');
   },
   () => env?.close()
 );
@@ -92,7 +92,7 @@ test('undocked, the window has no padding', async () => {
 });
 
 test("in the shell, the panel keeps clear of the screen's edges as on its own", async () => {
-  const shell = await openWithSafeAreas('/tests/e2e/pages/remote-page.html?local&noRemote&panel');
+  const shell = await openWithSafeAreas('/tests/e2e/pages/inspect/remote-page.html?local&noRemote&panel');
   try {
     await shell.waitForFunction(() => document.querySelector('devtools-anywhere[data-shell]'));
     assert.deepEqual(await padding('bottom', shell), ['0px', '40px', '20px', '10px']);
@@ -102,7 +102,7 @@ test("in the shell, the panel keeps clear of the screen's edges as on its own", 
 });
 
 test('an element the page placed, a box in its flow, has no padding', async () => {
-  const placed = await openWithSafeAreas('/tests/e2e/pages/custom-element.html');
+  const placed = await openWithSafeAreas('/tests/e2e/pages/inspect/custom-element.html');
   try {
     const value = await placed
       .waitForFunction(() => {

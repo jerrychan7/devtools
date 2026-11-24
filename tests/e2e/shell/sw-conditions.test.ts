@@ -125,7 +125,7 @@ const REQUESTS = `(async marker => {
   link.rel = 'stylesheet';
   link.href = '/tests/e2e/pages/assets/real-frontend.css?' + marker + '-css';
   const frame = document.createElement('iframe');
-  frame.src = '/tests/e2e/pages/no-probe.html?' + marker + '-frame';
+  frame.src = '/tests/e2e/pages/probe/no-probe.html?' + marker + '-frame';
   const worker = new Worker('/tests/e2e/pages/assets/sw-conditions-worker.js?m=' + marker + '&' + marker + '-worker');
   const fromWorker = new Promise(resolve => {
     worker.onmessage = e => resolve(e.data);
@@ -185,13 +185,13 @@ setUpAndTearDown(
     env = await launch();
     chromePage = await env.browser.newPage();
     // Another origin than the shell's (localhost), out of its Service Worker's reach.
-    await chromePage.goto(env.baseUrl.replace('localhost', '127.0.0.1') + '/tests/e2e/pages/no-probe.html');
+    await chromePage.goto(env.baseUrl.replace('localhost', '127.0.0.1') + '/tests/e2e/pages/probe/no-probe.html');
     chrome = await chromePage.createCDPSession();
     for (const method of ['Network.requestWillBeSent', 'Network.loadingFailed', 'Network.loadingFinished'])
       chrome.on(method, (params: unknown) => chromeEvents.push({ method, params }));
     await chrome.send('Network.enable');
     page = await env.browser.newPage();
-    await page.goto(env.baseUrl + '/tests/e2e/pages/sw-conditions.html');
+    await page.goto(env.baseUrl + '/tests/e2e/pages/shell/sw-conditions.html');
     await waitFor(() => page.evaluate(() => !!document.querySelector('devtools-anywhere[data-shell]')));
     await waitFor(() => page.evaluate(() => !!navigator.serviceWorker.controller));
     // The page iframe loaded before the worker took over: once more, under it.
@@ -281,7 +281,7 @@ test('extra headers go on navigations and the requests whose mode lets them', as
 test('the cache disabled bypasses the HTTP cache', async () => {
   const worker = await workerRequests();
   try {
-    const url = '/tests/e2e/pages/no-probe.html?cacheable&no-cache-o';
+    const url = '/tests/e2e/pages/probe/no-probe.html?cacheable&no-cache-o';
     const load = async () =>
       (await pageFrame()).evaluate(
         src =>
@@ -407,7 +407,7 @@ test("a nested iframe's blocked subresource is reported failed", async () => {
         const iframe = document.createElement('iframe');
         iframe.id = 'nested';
         iframe.onload = resolve;
-        iframe.src = '/tests/e2e/pages/no-probe.html?nested';
+        iframe.src = '/tests/e2e/pages/probe/no-probe.html?nested';
         document.body.append(iframe);
       })
   );
@@ -435,7 +435,7 @@ test("a nested iframe's blocked subresource is reported failed", async () => {
 /** An iframe that, loaded, navigates itself (from its own script) to `marker`-self: whether it got a document. */
 const SELF_NAVIGATION = `(async marker => {
   const frame = document.createElement('iframe');
-  frame.src = '/tests/e2e/pages/no-probe.html?' + marker + '-first';
+  frame.src = '/tests/e2e/pages/probe/no-probe.html?' + marker + '-first';
   await new Promise(resolve => {
     frame.onload = resolve;
     document.body.append(frame);
@@ -443,7 +443,7 @@ const SELF_NAVIGATION = `(async marker => {
   await window.__goOffline();
   await new Promise(resolve => {
     frame.onload = resolve;
-    frame.contentWindow.eval('location.href = "/tests/e2e/pages/no-probe.html?' + marker + '-self"');
+    frame.contentWindow.eval('location.href = "/tests/e2e/pages/probe/no-probe.html?' + marker + '-self"');
   });
   const seen = frame.contentDocument ? 'document' : 'error page';
   // Removed, so that the cases after find the page as before.
@@ -540,7 +540,7 @@ test('blocked URLs hold when the shell comes back from the back/forward cache', 
   await session.send('Page.enable');
   const notUsed: unknown[] = [];
   session.on('Page.backForwardCacheNotUsed', event => notUsed.push(event));
-  await page.goto(env?.baseUrl + '/tests/e2e/pages/no-probe.html');
+  await page.goto(env?.baseUrl + '/tests/e2e/pages/probe/no-probe.html');
   await page.goBack();
   await session.detach();
   // Chrome may drop a page from the cache for reasons of its own, such as memory pressure on a busy machine
@@ -591,13 +591,13 @@ test('a tab the page opens, with its sessionStorage copied, keeps its own condit
       src
     );
   try {
-    await opener.goto(env.baseUrl + '/tests/e2e/pages/sw-conditions.html?opener');
+    await opener.goto(env.baseUrl + '/tests/e2e/pages/shell/sw-conditions.html?opener');
     await waitFor(async () => (await shellFrame(opener)).evaluate(() => !!navigator.serviceWorker.controller));
     await waitFor(() => frontendFrame(opener).evaluate(() => window.received?.some(m => m.id === 3)));
     // window.open() without noopener copies the tab's sessionStorage, the tab's id included (Chrome 159).
     const target = env.browser.waitForTarget(t => t.url().includes('sw-conditions.html?opened'));
     await opener.evaluate(() => {
-      window.open('/tests/e2e/pages/sw-conditions.html?opened', '_blank');
+      window.open('/tests/e2e/pages/shell/sw-conditions.html?opened', '_blank');
     });
     const opened = await (await target).page();
     if (!opened) throw new Error('no opened page');
@@ -653,7 +653,7 @@ test('with two shells open, a new iframe and a restarted worker keep to their ta
   try {
     // At different URLs: the parent of a new iframe is found by its URL, the iframe's referrer.
     for (const [i, tab] of tabs.entries()) {
-      await tab.goto(env.baseUrl + '/tests/e2e/pages/sw-conditions.html?two-' + i);
+      await tab.goto(env.baseUrl + '/tests/e2e/pages/shell/sw-conditions.html?two-' + i);
 
       await waitFor(async () => (await shellFrame(tab)).evaluate(() => !!navigator.serviceWorker.controller));
       await waitFor(() => frontendFrame(tab).evaluate(() => window.received?.some(m => m.id === 3)));
@@ -662,14 +662,18 @@ test('with two shells open, a new iframe and a restarted worker keep to their ta
     await ours('Network.setBlockedURLs', { urls: ['*two-img*'] }, first);
     await ours(
       'Network.emulateNetworkConditionsByRule',
-      { matchedNetworkConditions: [{ urlPattern: '*://*:*/tests/e2e/pages/no-probe.html?*two-frame*', ...OFFLINE }] },
+      {
+        matchedNetworkConditions: [
+          { urlPattern: '*://*:*/tests/e2e/pages/probe/no-probe.html?*two-frame*', ...OFFLINE },
+        ],
+      },
       first
     );
     // A new iframe's first navigation has no client: its tab is its parent's, the document at its referrer.
     assert.deepEqual(
       [
-        await iframe(first, '/tests/e2e/pages/no-probe.html?two-frame-1'),
-        await iframe(second, '/tests/e2e/pages/no-probe.html?two-frame-2'),
+        await iframe(first, '/tests/e2e/pages/probe/no-probe.html?two-frame-1'),
+        await iframe(second, '/tests/e2e/pages/probe/no-probe.html?two-frame-2'),
       ],
       ['error page', 'document']
     );
@@ -710,7 +714,7 @@ test('offline fails the page reloading itself, and Network says so', async () =>
   // A shell of its own: its page is left on its error page, with no agent to bring it back.
   const tab = await env.browser.newPage();
   try {
-    await tab.goto(env.baseUrl + '/tests/e2e/pages/sw-conditions.html?reload');
+    await tab.goto(env.baseUrl + '/tests/e2e/pages/shell/sw-conditions.html?reload');
     const shellFrame = async () => {
       const frame = await (await tab.$('#devtools-anywhere-page'))?.contentFrame();
       if (!frame) throw new Error('no page frame');
@@ -736,7 +740,7 @@ test("the worker tells the probe it adds the policies of the page's response", a
   // A tab of its own: the page loaded under the worker, whatever the tests before did to theirs.
   const tab = await env.browser.newPage();
   try {
-    await tab.goto(env.baseUrl + '/tests/e2e/pages/sw-conditions.html');
+    await tab.goto(env.baseUrl + '/tests/e2e/pages/shell/sw-conditions.html');
     await waitFor(() => tab.evaluate(() => !!navigator.serviceWorker.controller));
     const frame = async () => {
       const handle = await tab.$('#devtools-anywhere-page');
