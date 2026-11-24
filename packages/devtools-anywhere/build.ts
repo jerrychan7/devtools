@@ -4,6 +4,7 @@ import { context, type BuildOptions } from 'esbuild';
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { ACCESSIBILITY_SCRIPT, BUNDLE_SCRIPT, PROBE_SCRIPT, SNAPDOM_SCRIPT } from './src/embedder.ts';
+import { WORKER_SCRIPT } from './src/cdp-agent/worker/protocol.ts';
 
 const watch = process.argv.includes('--watch');
 // In watch mode the other packages' watchers read this dist/: keep it in place.
@@ -34,6 +35,7 @@ const builds: BuildOptions[] = [
       [entry(BUNDLE_SCRIPT)]: 'src/iife.ts',
       [entry(PROBE_SCRIPT)]: 'src/probe.ts',
       'devtools-anywhere-service-worker': 'src/service-worker.ts',
+      [entry(WORKER_SCRIPT)]: 'src/cdp-agent/worker/index.ts',
     },
     format: 'iife',
     minify: true,
@@ -61,7 +63,11 @@ const builds: BuildOptions[] = [
   // internals the tests read in the page, as `window.__devtoolsAnywhereTest`.
   {
     ...common,
-    entryPoints: { [entry(BUNDLE_SCRIPT)]: 'src/iife.ts', [entry(PROBE_SCRIPT)]: 'src/probe.ts' },
+    entryPoints: {
+      [entry(BUNDLE_SCRIPT)]: 'src/iife.ts',
+      [entry(PROBE_SCRIPT)]: 'src/probe.ts',
+      [entry(WORKER_SCRIPT)]: 'src/cdp-agent/worker/index.ts',
+    },
     define: { DEVTOOLS_ANYWHERE_TEST: 'true' },
     format: 'iife',
     minify: true,

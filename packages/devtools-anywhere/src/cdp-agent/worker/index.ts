@@ -1,0 +1,281 @@
+// The agent of a dedicated worker (docs/design.md, "Dedicated workers"): the worker's script as the
+// probe starts it (probe/workers.ts), in front of the page's. It puts the worker as it would be
+// without it (its location, the base of its relative URLs), captures its console, errors and
+// requests from the start, runs the page's script, and answers CDP over the port the page hands it,
+// one session per client that attaches the worker's target.
+import { CLASSIC, HELLO, MODULE, type PortMessage } from './protocol';
+import { noSettings, type Wg, WorkerNetwork } from './network';
+import { openSession, type ConsoleCall, type WorkerState } from './session';
+import { CdpSession } from '../core/session';
+
+const w = self as Wg;
+
+/** Calls `f` and reports what it throws to the browser's console only, as the agent's own error. */
+const guard = (f: () => void) => {
+  try {
+    f();
+  } catch (error) {
+    // Not the page's console: hooked below.
+    nativeError('devtools-anywhere: internal error in the worker agent', error);
+  }
+};
+const nativeError = console.error.bind(console);
+
+const hash = w.location.hash.slice(1);
+const kind = hash[0];
+const script = decodeURIComponent(hash.slice(1));
+
+function start(url: string, module: boolean) {
+  const base = new URL(url);
+  /** A URL the worker's code gave, against its script's URL, as without the agent. */
+  const resolve = (input: string) => new URL(input, base).href;
+  patchLocation(base);
+  rebaseUrls(resolve);
+
+  const consoleCalls: ConsoleCall[] = [];
+  const consoleListeners = new Set<(call: ConsoleCall) => void>();
+  hookConsole(call => {
+    consoleCalls.push(call);
+    if (consoleCalls.length > 1000) consoleCalls.shift();
+    consoleListeners.forEach(listener => listener(call));
+  });
+  const state: WorkerState = {
+    url,
+    network: undefined,
+    consoleCalls,
+    onConsole(listener) {
+      consoleListeners.add(listener);
+      return () => consoleListeners.delete(listener);
+    },
+    applyUserAgent: () => applyUserAgent(state),
+  };
+  // The page's clock is told with the hello; until then the worker's own.
+  const network = new WorkerNetwork(w, resolve, w.performance.timeOrigin);
+  state.network = network;
+
+  // The page's messages: the hello is the agent's; a module worker's wait till its script ran, as
+  // they would before its first listener.
+  let ready = !module;
+  const held: MessageEvent[] = [];
+  let control: MessagePort | undefined;
+  let loaded = false;
+  w.addEventListener('message', event => {
+    const data: unknown = event.data;
+    if (
+      typeof data === 'object' &&
+      data !== null &&
+      Reflect.get(data, HELLO) === 1 &&
+      event.ports.length === 2 &&
+      !control
+    ) {
+      event.stopImmediatePropagation();
+      const [port, own] = event.ports as [MessagePort, MessagePort];
+      control = own;
+      if (loaded) control.postMessage({ loaded: 1 } satisfies PortMessage);
+      const pageTimeOrigin = Reflect.get(data, 't');
+      if (typeof pageTimeOrigin === 'number') {
+        const perf = w.performance;
+        network.now = () => perf.timeOrigin + perf.now() - pageTimeOrigin;
+      }
+      guard(() => connect(port, state));
+      return;
+    }
+    if (!ready) {
+      event.stopImmediatePropagation();
+      held.push(event);
+    }
+  });
+  const close = w.close;
+  w.close = new Proxy(close, {
+    apply(target, self, args) {
+      control?.postMessage({ closed: 1 } satisfies PortMessage);
+      return Reflect.apply(target, self, args);
+    },
+  });
+  hookErrors(state);
+  const done = () => {
+    loaded = true;
+    control?.postMessage({ loaded: 1 } satisfies PortMessage);
+  };
+  if (!module) {
+    try {
+      nativeImportScripts.call(w, url);
+    } finally {
+      done();
+    }
+    return;
+  }
+  // Dynamic import: the module's own imports resolve against its URL, as they would.
+  import(/* @vite-ignore */ url).then(
+    () => {
+      done();
+      ready = true;
+      for (const event of held.splice(0))
+        w.dispatchEvent(
+          new MessageEvent(event.type, {
+            data: event.data,
+            ports: [...event.ports],
+            origin: event.origin,
+            lastEventId: event.lastEventId,
+          })
+        );
+    },
+    (error: unknown) => {
+      done();
+      // Thrown again outside the promise: the worker's error event, as for a module that fails.
+      setTimeout(() => {
+        throw error;
+      });
+    }
+  );
+}
+
+let nativeImportScripts: (...urls: string[]) => void = () => {};
+
+/** `self.location` as it would be: the page's script's URL, not the agent's. */
+function patchLocation(url: URL) {
+  const proto = w.WorkerLocation?.prototype;
+  const location: object = Object.create(proto ?? Object.prototype);
+  for (const key of ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'] as const)
+    Object.defineProperty(location, key, { get: () => url[key], enumerable: true });
+  Object.defineProperty(location, 'toString', { value: () => url.href });
+  Object.defineProperty(w, 'location', { get: () => location, configurable: true, enumerable: true });
+}
+
+/** The APIs that take a URL resolve it against the page's script's URL, as they would. */
+function rebaseUrls(resolve: (url: string) => string) {
+  const rebase = (value: unknown) => {
+    if (typeof value !== 'string' && !(value instanceof URL)) return value;
+    try {
+      return resolve(String(value));
+    } catch {
+      return value;
+    }
+  };
+  const native = w.importScripts;
+  if (native) nativeImportScripts = native;
+  if (native)
+    w.importScripts = new Proxy(native, {
+      apply: (target, self, args: unknown[]) => Reflect.apply(target, self, args.map(rebase)),
+    });
+  for (const name of ['Request', 'WebSocket', 'EventSource', 'Worker', 'SharedWorker'] as const) {
+    const ctor: unknown = Reflect.get(w, name);
+    if (typeof ctor !== 'function') continue;
+    const proxy = new Proxy(ctor, {
+      construct: (target, args: unknown[], newTarget) =>
+        Reflect.construct(target, args.length ? [rebase(args[0]), ...args.slice(1)] : args, newTarget),
+    });
+    Object.defineProperty(ctor.prototype, 'constructor', { value: proxy, writable: true, configurable: true });
+    Reflect.set(w, name, proxy);
+  }
+}
+
+const CONSOLE_TYPES: Record<string, ConsoleCall['type']> = {
+  log: 'log',
+  info: 'info',
+  warn: 'warning',
+  error: 'error',
+  debug: 'debug',
+  dir: 'dir',
+  dirxml: 'dirxml',
+  table: 'table',
+  trace: 'trace',
+  group: 'startGroup',
+  groupCollapsed: 'startGroupCollapsed',
+  groupEnd: 'endGroup',
+  clear: 'clear',
+};
+
+function hookConsole(add: (call: ConsoleCall) => void) {
+  for (const [name, type] of Object.entries(CONSOLE_TYPES)) {
+    const native: unknown = Reflect.get(console, name);
+    if (typeof native !== 'function') continue;
+    Reflect.set(
+      console,
+      name,
+      new Proxy(native, {
+        apply(target, self, args: unknown[]) {
+          guard(() => add({ type, args, timestamp: Date.now(), stack: new Error().stack }));
+          return Reflect.apply(target, self, args);
+        },
+      })
+    );
+  }
+}
+
+function hookErrors(state: WorkerState) {
+  w.addEventListener('error', event => {
+    guard(() =>
+      state.exception?.({
+        error: event.error,
+        message: event.message,
+        url: event.filename,
+        line: event.lineno,
+        column: event.colno,
+        inPromise: false,
+      })
+    );
+  });
+  w.addEventListener('unhandledrejection', event => {
+    guard(() => state.exception?.({ error: event.reason, message: '', url: '', line: 0, column: 0, inPromise: true }));
+  });
+}
+
+/**
+ * Puts the user agent the sessions override on the worker's navigator as Chrome does when it is set on
+ * the worker's own session: its client hints (userAgentData) and languages, not navigator.userAgent,
+ * appVersion or platform. Cleared, the languages stay those of the last override, as in Chrome.
+ */
+function applyUserAgent(state: WorkerState) {
+  const settings = [...(state.network?.settings.values() ?? [])].reverse();
+  const ua = settings.find(s => s.userAgent)?.userAgent;
+  const nav = w.navigator;
+  // Chrome keeps the languages of the last override once it is cleared, not the language.
+  for (const key of ['userAgentData', 'language']) Reflect.deleteProperty(nav, key);
+  if (!ua) return;
+  const meta = ua.userAgentMetadata;
+  const low = {
+    brands: (meta?.brands ?? []).map(({ brand, version }) => ({ brand, version })),
+    mobile: meta?.mobile ?? false,
+    platform: meta?.platform ?? '',
+  };
+  Object.defineProperty(nav, 'userAgentData', {
+    value: Object.defineProperties(
+      { ...low },
+      {
+        getHighEntropyValues: { value: () => Promise.resolve({ ...low }) },
+        toJSON: { value: () => low },
+      }
+    ),
+    configurable: true,
+  });
+  if (ua.acceptLanguage) {
+    const languages = ua.acceptLanguage.split(',').map(l => l.trim());
+    Object.defineProperty(nav, 'language', { value: (languages[0] ?? '').split(';')[0], configurable: true });
+    Object.defineProperty(nav, 'languages', { value: Object.freeze(languages), configurable: true });
+  }
+}
+
+/** Serves the page's sessions over the port. */
+function connect(port: MessagePort, state: WorkerState) {
+  const sessions = new Map<string, { session: CdpSession; close: () => void }>();
+  port.onmessage = (event: MessageEvent<PortMessage>) => {
+    const { s, m, open, close } = event.data;
+    if (typeof s !== 'string') return;
+    if (open && !sessions.has(s)) {
+      const session = new CdpSession();
+      const settings = noSettings();
+      const closeSession = openSession(session, state, settings);
+      session.onMessage(message => port.postMessage({ s, m: message } satisfies PortMessage));
+      sessions.set(s, { session, close: closeSession });
+    } else if (close) {
+      sessions.get(s)?.close();
+      sessions.delete(s);
+    } else if (typeof m === 'string') {
+      void sessions.get(s)?.session.dispatch(m);
+    }
+  };
+}
+
+// Last: what start() uses is defined above.
+if ((kind === CLASSIC || kind === MODULE) && script) start(script, kind === MODULE);
