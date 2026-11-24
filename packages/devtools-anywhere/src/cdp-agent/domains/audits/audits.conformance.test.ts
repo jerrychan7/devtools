@@ -201,6 +201,39 @@ describe('Audits', () => {
     assert.equal(await again(t.ours), await again(t.chrome));
   });
 
+  test("an inline violation in a new iframe's document is reported once, with its node", async () => {
+    // Its report is kept at once, its event fired later in the task. The agent finds the document
+    // as the page reads it, before both: this does not reach the case of a document found in
+    // between, which takes the report and must not add the event too.
+    // From a script of the page's, without a URL: Chrome gives no location then.
+    const GAP = `
+      const frame = document.createElement('iframe');
+      document.body.append(frame);
+      const doc = frame.contentDocument;
+      doc.head.insertAdjacentHTML('beforeend', '<meta http-equiv="Content-Security-Policy" content="script-src \\'none\\'">');
+      const script = doc.createElement('script');
+      script.dataset.k = 'gap';
+      script.textContent = 'void 0';
+      doc.body.append(script);
+    `;
+    await t.page.evaluate(`(() => {
+      const script = document.createElement('script');
+      script.textContent = ${JSON.stringify(GAP)};
+      document.body.append(script);
+    })()`);
+    await marker();
+    const gap = async (side: Side) => {
+      const issues = (await side.events('Audits.issueAdded'))
+        .map(e => e.issue.details.contentSecurityPolicyIssueDetails)
+        .filter(d => d?.violatedDirective === 'script-src-elem' || d?.violatedDirective === 'script-src');
+      // Whether it names the script: our DOM's node of an iframe's is not resolved the same.
+      return issues.map(d => ({ ...d, violatingNodeId: typeof d?.violatingNodeId === 'number' }));
+    };
+    const chrome = await gap(t.chrome);
+    assert.equal(chrome.length, 1);
+    assert.deepEqual(diffSubset(await gap(t.ours), chrome), []);
+  });
+
   test('synchronous XHR is a deprecation at its script, once per page, as in Chrome', async () => {
     const SYNC_XHR = "const x = new XMLHttpRequest(); x.open('GET', location.href, false); x.send();";
     await t.page.evaluate(`new Promise(resolve => {

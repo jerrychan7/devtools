@@ -20,6 +20,12 @@ type Violation = Pick<
 const fullUrl = (url: string, documentUrl: string) =>
   url && !url.includes(':') && documentUrl.startsWith(`${url}:`) ? documentUrl : url;
 
+/** How long a violation's report taken before its event waits for it (ms). */
+const HOLD = 100;
+
+const keyOf = (v: Violation) =>
+  JSON.stringify([v.blockedURI, v.effectiveDirective, v.disposition, v.sourceFile, v.lineNumber, v.columnNumber]);
+
 /** How many issues Chrome keeps for a client enabling the domain later. */
 const LIMIT = 1000;
 
@@ -66,42 +72,57 @@ export function registerAudits({ session, nodes, frames }: Context) {
     if (enabled) session.emit('Audits.issueAdded', { issue } satisfies Protocol.Audits.IssueAddedEvent);
   }
 
-  /** The documents already watched: each document a frame loads has its own events. */
-  const watched = new WeakSet<Document>();
   /**
-   * The windows already observed, with how many of their violations are accounted for: a window
-   * keeps a report of each, in order. A frame's initial `about:blank` hands its window to the
-   * same-origin document that replaces it, reports and all.
+   * The windows already observed. A violation's event reaches its document's window, which a
+   * frame's initial `about:blank` hands to the same-origin document replacing it: listening there
+   * from the first document on, the next one's are not missed while it parses.
    */
-  const observed = new WeakMap<Window, { taken: number }>();
+  const observed = new WeakSet<Window>();
 
-  // Like Chrome, issues are found from the start, not only while a client listens, in every
-  // frame the agent reaches (same-origin iframes included).
-  function watch(frame: Frame) {
-    const doc = frame.document;
-    // The document's own window: the frame's may already show the next document.
-    const view = doc.defaultView;
-    if (!view || watched.has(doc)) return;
-    watched.add(doc);
-    const state = observed.get(view) ?? { taken: 0 };
-    doc.addEventListener('securitypolicyviolation', event => {
-      state.taken++;
-      violation(event, isNode(event.target) && isElement(event.target) ? event.target : null);
-    });
+  /** The reports of violations a window keeps, read at once. */
+  function reportsOf(view: Window): Report[] {
     const Observer = Reflect.get(view, 'ReportingObserver') as typeof ReportingObserver | undefined;
-    if (typeof Observer !== 'function') return;
-    if (!observed.has(view)) {
-      observed.set(view, state);
-      new Observer(reports => deprecations(frame, view, reports), { types: ['deprecation'], buffered: true }).observe();
-    }
-    // A frame's document is found when it loads, after the violations of its parsing, whose events
-    // are gone. Their reports are kept: those not accounted for yet are taken now, at once (a
-    // buffered observer has them before its callback), so that no later event is mistaken for one.
+    if (typeof Observer !== 'function') return [];
     const buffered = new Observer(() => {}, { types: ['csp-violation'], buffered: true });
     buffered.observe();
     const reports = buffered.takeRecords();
     buffered.disconnect();
-    for (const { body } of reports.slice(state.taken)) {
+    return reports;
+  }
+
+  // Like Chrome, issues are found from the start, not only while a client listens, in every
+  // frame the agent reaches (same-origin iframes included).
+  function watch(frame: Frame) {
+    // The document's own window: the frame's may already show the next document.
+    const view = frame.document.defaultView;
+    if (!view || observed.has(view)) return;
+    observed.add(view);
+    /** Violations taken from the reports, whose event may still come and replace them. */
+    const held: Violation[] = [];
+    view.addEventListener('securitypolicyviolation', event => {
+      // A violation while the document parses gives a URL that is not http(s) as its scheme alone too.
+      const fields: Violation = {
+        blockedURI: event.blockedURI,
+        effectiveDirective: event.effectiveDirective,
+        disposition: event.disposition,
+        sourceFile: fullUrl(event.sourceFile, view.document.URL),
+        lineNumber: event.lineNumber,
+        columnNumber: event.columnNumber,
+      };
+      const key = keyOf(fields);
+      const index = held.findIndex(v => keyOf(v) === key);
+      if (index >= 0) held.splice(index, 1);
+      violation(fields, isNode(event.target) && isElement(event.target) ? event.target : null);
+    });
+    const Observer = Reflect.get(view, 'ReportingObserver') as typeof ReportingObserver | undefined;
+    if (typeof Observer !== 'function') return;
+    new Observer(reports => deprecations(frame, view, reports), { types: ['deprecation'], buffered: true }).observe();
+    // A window first met with a document already parsed (a frame's that navigated) had violations
+    // whose events are gone: their reports are kept, and taken now, at once (a buffered observer
+    // has them before its callback). A report is kept from the violation's microtask on, its event
+    // fired a task or more later: one taken in between is held a while, for its event to replace it
+    // (with its element) rather than come as well.
+    for (const { body } of reportsOf(view)) {
       if (!body) continue;
       const text = (name: string) => {
         const value: unknown = Reflect.get(body, name);
@@ -111,19 +132,16 @@ export function registerAudits({ session, nodes, frames }: Context) {
         const value: unknown = Reflect.get(body, name);
         return typeof value === 'number' ? value : 0;
       };
-      violation(
-        {
-          blockedURI: text('blockedURL'),
-          effectiveDirective: text('effectiveDirective'),
-          disposition: text('disposition') === 'report' ? 'report' : 'enforce',
-          sourceFile: fullUrl(text('sourceFile'), view.document.URL),
-          lineNumber: number('lineNumber'),
-          columnNumber: number('columnNumber'),
-        },
-        null
-      );
+      held.push({
+        blockedURI: text('blockedURL'),
+        effectiveDirective: text('effectiveDirective'),
+        disposition: text('disposition') === 'report' ? 'report' : 'enforce',
+        sourceFile: fullUrl(text('sourceFile'), view.document.URL),
+        lineNumber: number('lineNumber'),
+        columnNumber: number('columnNumber'),
+      });
     }
-    state.taken = Math.max(state.taken, reports.length);
+    if (held.length) setTimeout(() => held.splice(0).forEach(v => violation(v, null)), HOLD);
   }
 
   function violation(event: Violation, element: Element | null) {
