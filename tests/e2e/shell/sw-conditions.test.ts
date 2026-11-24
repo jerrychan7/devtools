@@ -228,9 +228,8 @@ test('offline fails every request the worker sees', async () => {
   const chrome = await inChrome(set, unset, 'offline-c');
   const shell = await inShell(set, unset, 'offline-o');
   assert.deepEqual(shell.seen, chrome.seen);
-  // Chrome reports the iframe's failed navigation; the page's record of it, from Resource Timing, has finished.
   assert.deepEqual(chrome.ended['-frame'], { errorText: 'net::ERR_INTERNET_DISCONNECTED' });
-  assert.deepEqual(without(shell.ended, '&', '-frame'), without(chrome.ended, '&', '-frame'));
+  assert.deepEqual(without(shell.ended, '&'), without(chrome.ended, '&'));
 });
 
 test('offline by rule fails the requests its pattern matches', async () => {
@@ -397,6 +396,46 @@ test('the blocks of several DevTools sessions add up', async () => {
   assert.equal(await loadImage('/playground/icon.svg?sessions-2'), 'load');
 });
 
+test(
+  "a nested iframe's blocked subresource is reported failed",
+  { todo: 'the record ends as finished with status 0: the nested document is seen as not controlled' },
+  async () => {
+    // The page was reloaded by the cases before: its new agent has Network enabled again.
+    await ours('Network.enable');
+    const frame = await pageFrame();
+    await frame.evaluate(
+      () =>
+        new Promise(resolve => {
+          const iframe = document.createElement('iframe');
+          iframe.id = 'nested';
+          iframe.onload = resolve;
+          iframe.src = '/tests/e2e/pages/no-probe.html?nested';
+          document.body.append(iframe);
+        })
+    );
+    await frontendFrame().evaluate(() => (window.received = []));
+    await ours('Network.setBlockedURLs', { urls: ['*nested-img*'] });
+    const seen = await frame.evaluate(
+      () =>
+        new Promise(resolve => {
+          const w = document.querySelector<HTMLIFrameElement>('#nested')?.contentWindow as typeof window;
+          const img = w.document.createElement('img');
+          img.onload = () => resolve('load');
+          img.onerror = () => resolve('error');
+          img.src = '/playground/icon.svg?nested-img';
+        })
+    );
+    await ours('Network.setBlockedURLs', { urls: [] });
+    assert.equal(seen, 'error');
+    await new Promise(r => setTimeout(r, 500));
+    const ended = await waitFor(async () => {
+      const out = outcomes(await oursEvents(), 'nested-img');
+      return Object.keys(out).length ? out : undefined;
+    });
+    assert.deepEqual(ended, { '': { errorText: '', blockedReason: 'inspector' } });
+  }
+);
+
 test('blocked URLs hold when the shell comes back from the back/forward cache', async () => {
   await ours('Network.setBlockedURLs', { urls: ['*bfcache-*'] });
   // A mark on the shell's window survives only if the window itself comes back.
@@ -419,45 +458,41 @@ test('blocked URLs hold when the shell comes back from the back/forward cache', 
   assert.equal(seen, 'error');
 });
 
-test(
-  "one shell's blocks leave another tab's shell alone",
-  { todo: "the worker keeps one set of conditions for every shell of the origin: the other tab's image is blocked" },
-  async () => {
-    if (!env) throw new Error('no browser');
-    const other = await env.browser.newPage();
-    try {
-      await other.goto(env?.baseUrl + '/tests/e2e/pages/sw-conditions.html');
-      const otherFrame = async () => {
-        const frame = await (await other.$('#devtools-anywhere-page'))?.contentFrame();
-        if (!frame) throw new Error('no page frame');
-        return frame;
-      };
-      await waitFor(async () => (await otherFrame()).evaluate(() => !!navigator.serviceWorker.controller));
-      const seen = await (
-        await otherFrame()
-      ).evaluate(
-        () =>
-          new Promise(resolve => {
-            const img = new Image();
-            img.onload = () => resolve('load');
-            img.onerror = () => resolve('error');
-            img.src = '/playground/icon.svg?bfcache-other';
-          })
-      );
-      // The first tab's block (left on by the case before) is that tab's only, in Chrome, and stays.
-      const first = await page.evaluate(src => {
-        const pageWindow = document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow;
-        if (!pageWindow) throw new Error('no page frame');
-        return new Promise(resolve => {
-          const img = new (pageWindow as typeof window).Image();
+test("one shell's blocks leave another tab's shell alone", async () => {
+  if (!env) throw new Error('no browser');
+  const other = await env.browser.newPage();
+  try {
+    await other.goto(env?.baseUrl + '/tests/e2e/pages/sw-conditions.html');
+    const otherFrame = async () => {
+      const frame = await (await other.$('#devtools-anywhere-page'))?.contentFrame();
+      if (!frame) throw new Error('no page frame');
+      return frame;
+    };
+    await waitFor(async () => (await otherFrame()).evaluate(() => !!navigator.serviceWorker.controller));
+    const seen = await (
+      await otherFrame()
+    ).evaluate(
+      () =>
+        new Promise(resolve => {
+          const img = new Image();
           img.onload = () => resolve('load');
           img.onerror = () => resolve('error');
-          img.src = src;
-        });
-      }, '/playground/icon.svg?bfcache-first');
-      assert.deepEqual({ other: seen, first }, { other: 'load', first: 'error' });
-    } finally {
-      await other.close();
-    }
+          img.src = '/playground/icon.svg?bfcache-other';
+        })
+    );
+    // The first tab's block (left on by the case before) is that tab's only, in Chrome, and stays.
+    const first = await page.evaluate(src => {
+      const pageWindow = document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow;
+      if (!pageWindow) throw new Error('no page frame');
+      return new Promise(resolve => {
+        const img = new (pageWindow as typeof window).Image();
+        img.onload = () => resolve('load');
+        img.onerror = () => resolve('error');
+        img.src = src;
+      });
+    }, '/playground/icon.svg?bfcache-first');
+    assert.deepEqual({ other: seen, first }, { other: 'load', first: 'error' });
+  } finally {
+    await other.close();
   }
-);
+});
