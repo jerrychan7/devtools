@@ -728,3 +728,94 @@ test('a worker started while a client waits for it is held till told to run', as
   }
   assert.deepEqual(results[1], results[0]);
 });
+
+/**
+ * A client on `page` that auto-attaches its workers and enables Runtime on each as the frontend does;
+ * returns what came on the workers' sessions.
+ */
+async function attachClient(page: Page, ours: boolean, waitForDebuggerOnStart: boolean): Promise<Json[]> {
+  const received: Json[] = [];
+  if (ours) {
+    await page.addScriptTag({ path: CDP_BUNDLE });
+    await page.exposeFunction('__received', (m: string) => received.push(JSON.parse(m) as Json));
+    await page.evaluate(wait => {
+      const session = window.DevtoolsAnywhere.createCdpSession();
+      let id = 0;
+      const send = (method: string, sessionId: string) =>
+        void session.dispatch(JSON.stringify({ id: `c${++id}`, method, sessionId }));
+      session.onMessage(m => {
+        (window as unknown as { __received(m: string): void }).__received(m);
+        const message = JSON.parse(m) as Json;
+        if (message['method'] !== 'Target.attachedToTarget') return;
+        const sessionId = String((message['params'] as Json)['sessionId']);
+        for (const method of ['Runtime.enable', 'Runtime.runIfWaitingForDebugger']) send(method, sessionId);
+      });
+      void session.dispatch(
+        JSON.stringify({
+          id: 'auto',
+          method: 'Target.setAutoAttach',
+          params: { autoAttach: true, waitForDebuggerOnStart: wait, flatten: true },
+        })
+      );
+    }, waitForDebuggerOnStart);
+  } else {
+    const root = await page.createCDPSession();
+    root.on('Target.attachedToTarget', params => {
+      const child = root.connection()?.session(params.sessionId);
+      if (!child) return;
+      child.on('Runtime.exceptionThrown', (p: unknown) =>
+        received.push({ method: 'Runtime.exceptionThrown', params: p as Json, sessionId: params.sessionId })
+      );
+      void child.send('Runtime.enable').catch(() => {});
+      void child.send('Runtime.runIfWaitingForDebugger').catch(() => {});
+    });
+    await root.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart, flatten: true });
+  }
+  return received;
+}
+
+test("a worker's uncaught errors on its session: a SyntaxError, a module that throws, before the client came or after", async () => {
+  assert.ok(env);
+  const cases: [string, string][] = [
+    [`URL.createObjectURL(new Blob(["onmessage = () => 0;\\nlet x = ;"], { type: 'text/javascript' }))`, '{}'],
+    ["'assets/worker-throws.js'", '{}'],
+    ["'assets/worker-throws.js'", "{ type: 'module' }"],
+    [`URL.createObjectURL(new Blob(['let x = ;'], { type: 'text/javascript' }))`, "{ type: 'module' }"],
+  ];
+  const start = (url: string, options: string) => `window.failing = new Worker(${url}, ${options});`;
+  for (const [url, options] of cases)
+    for (const late of [false, true]) {
+      const results = [];
+      for (const ours of [false, true]) {
+        const page = await env.browser.newPage();
+        await page.goto(pageUrl(env, ours ? '' : '?chrome'));
+        let received: Json[];
+        if (late) {
+          // The worker failed before the client came: Chrome reports its error all the same.
+          await page.evaluate(start(url, options));
+          await new Promise(r => setTimeout(r, 300));
+          received = await attachClient(page, ours, false);
+        } else {
+          received = await attachClient(page, ours, true);
+          await page.evaluate(start(url, options));
+        }
+        await new Promise(r => setTimeout(r, 800));
+        results.push(
+          received
+            .filter(m => m['method'] === 'Runtime.exceptionThrown')
+            .map(m => {
+              const details = (m['params'] as Json)['exceptionDetails'] as Json;
+              return {
+                text: details['text'],
+                line: details['lineNumber'],
+                column: details['columnNumber'],
+                url: String(details['url']).replace(/^blob:.*/, 'blob'),
+                description: (details['exception'] as Json)['description'],
+              };
+            })
+        );
+        await page.close();
+      }
+      assert.deepEqual(results[1], results[0], `${url} ${options} ${late ? 'late' : 'first'}`);
+    }
+});

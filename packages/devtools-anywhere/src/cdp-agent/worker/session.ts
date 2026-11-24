@@ -31,8 +31,11 @@ export interface WorkerState {
   network: WorkerNetwork | undefined;
   readonly consoleCalls: ConsoleCall[];
   onConsole(listener: (call: ConsoleCall) => void): () => void;
-  /** Called with the worker's uncaught errors; set by the sessions. */
-  exception?: ((uncaught: Uncaught) => void) | undefined;
+  /** The worker's uncaught errors so far: Chrome reports them to a session that enables Runtime later too. */
+  readonly exceptions: Uncaught[];
+  /** Records an uncaught error of the worker, and tells the sessions. */
+  exception(uncaught: Uncaught): void;
+  onException(listener: (uncaught: Uncaught) => void): () => void;
   applyUserAgent(): void;
   /** The worker's scripts, for the Debugger. */
   readonly scripts: WorkerScripts;
@@ -59,7 +62,16 @@ const isThenable = (v: unknown): v is PromiseLike<unknown> =>
   v !== null && (typeof v === 'object' || typeof v === 'function') && typeof Reflect.get(v, 'then') === 'function';
 
 let exceptionSeq = 0;
-const exceptionListeners = new Set<(uncaught: Uncaught) => void>();
+
+/**
+ * An error's description without the agent's frames: the page's script runs from the agent's
+ * (importScripts, import()), whose frames V8 puts in the stack, under the page's own.
+ */
+function withoutAgent(object: Protocol.Runtime.RemoteObject): Protocol.Runtime.RemoteObject {
+  if (object.subtype !== 'error' || !object.description) return object;
+  const lines = object.description.split('\n').filter(line => !(/^\s+at /.test(line) && line.includes(WORKER_SCRIPT)));
+  return { ...object, description: lines.join('\n') };
+}
 
 /** Registers the domains on `session`; returns what ends it. */
 export function openSession(session: CdpSession, state: WorkerState, settings: Settings): () => void {
@@ -68,8 +80,6 @@ export function openSession(session: CdpSession, state: WorkerState, settings: S
   let runtime = false;
   let network = false;
   const sent = new Map<string, Set<string>>();
-
-  if (!state.exception) state.exception = uncaught => exceptionListeners.forEach(listener => listener(uncaught));
 
   const details = (
     error: unknown,
@@ -89,7 +99,7 @@ export function openSession(session: CdpSession, state: WorkerState, settings: S
       columnNumber: where?.column ? where.column - 1 : (top?.columnNumber ?? 0),
       ...(url && { url, scriptId: scriptIdOf(url) }),
       ...(callFrames.length && { stackTrace: { callFrames } }),
-      exception: objects.wrap(error, { group, generatePreview: preview }),
+      exception: withoutAgent(objects.wrap(error, { group, generatePreview: preview })),
       executionContextId: CONTEXT_ID,
     };
   };
@@ -151,11 +161,11 @@ export function openSession(session: CdpSession, state: WorkerState, settings: S
       } satisfies Protocol.Runtime.ExecutionContextCreatedEvent);
       state.consoleCalls.forEach(call => sendConsole(call, true));
       offs.push(state.onConsole(call => runtime && sendConsole(call)));
-      exceptionListeners.add(onException);
+      state.exceptions.forEach(onException);
+      offs.push(state.onException(onException));
     },
     disable() {
       runtime = false;
-      exceptionListeners.delete(onException);
     },
     async evaluate(params: Protocol.Runtime.EvaluateRequest): Promise<Protocol.Runtime.EvaluateResponse> {
       let inPromise = false;
@@ -352,7 +362,6 @@ export function openSession(session: CdpSession, state: WorkerState, settings: S
   return () => {
     runtime = false;
     network = false;
-    exceptionListeners.delete(onException);
     offs.forEach(off => off());
     objects.reset();
     if (state.network?.settings.delete(session)) state.applyUserAgent();

@@ -18,7 +18,7 @@ import { parseStack } from '../core/stack';
 import { hookConsole } from './console';
 import { WorkerScripts } from './scripts';
 import { noSettings, type Wg, WorkerNetwork } from './network';
-import { openSession, type ConsoleCall, type WorkerState } from './session';
+import { openSession, type ConsoleCall, type Uncaught, type WorkerState } from './session';
 import { CdpSession } from '../core/session';
 
 const w = self as Wg;
@@ -64,6 +64,7 @@ function start(url: string, module: boolean) {
 
   const consoleCalls: ConsoleCall[] = [];
   const consoleListeners = new Set<(call: ConsoleCall) => void>();
+  const exceptionListeners = new Set<(uncaught: Uncaught) => void>();
   hookConsole(
     console,
     call => {
@@ -83,6 +84,16 @@ function start(url: string, module: boolean) {
     },
     applyUserAgent: () => applyUserAgent(state),
     scripts,
+    exceptions: [],
+    exception(uncaught) {
+      state.exceptions.push(uncaught);
+      if (state.exceptions.length > 1000) state.exceptions.shift();
+      exceptionListeners.forEach(listener => listener(uncaught));
+    },
+    onException(listener) {
+      exceptionListeners.add(listener);
+      return () => exceptionListeners.delete(listener);
+    },
   };
   scripts.add(url, module);
   // The page's clock is told with the hello; until then the worker's own.
@@ -155,6 +166,15 @@ function start(url: string, module: boolean) {
     event.preventDefault();
     event.stopImmediatePropagation();
     const message = `Uncaught SyntaxError: ${error.message.replace(IMPORT_SCRIPTS, '')}`;
+    // Chrome reports the SyntaxError on the worker's session, as its own uncaught error; a missing
+    // script, nothing.
+    if (syntax) {
+      const own = new SyntaxError(error.message.replace(IMPORT_SCRIPTS, ''));
+      own.stack = `SyntaxError: ${own.message}`;
+      guard(() =>
+        state.exception({ error: own, message, url, line: event.lineno, column: event.colno, inPromise: false })
+      );
+    }
     report(missing ? {} : { message, filename: url, lineno: event.lineno, colno: event.colno }, missing);
   });
   hookErrors(state);
@@ -245,6 +265,17 @@ function start(url: string, module: boolean) {
           f => f.url && !f.url.includes(WORKER_SCRIPT)
         );
         if (!frame) return report({}, true);
+        // The worker's own uncaught error too, as Chrome reports a module that throws on its session.
+        guard(() =>
+          state.exception({
+            error,
+            message: `Uncaught ${String(error)}`,
+            url: frame.url,
+            line: frame.lineNumber + 1,
+            column: frame.columnNumber + 1,
+            inPromise: false,
+          })
+        );
         report(
           {
             message: `Uncaught ${String(error)}`,
@@ -317,7 +348,7 @@ function rebaseUrls(resolve: (url: string) => string, imported: (url: string) =>
 function hookErrors(state: WorkerState) {
   w.addEventListener('error', event => {
     guard(() =>
-      state.exception?.({
+      state.exception({
         error: event.error,
         message: event.message,
         url: event.filename,
@@ -328,7 +359,7 @@ function hookErrors(state: WorkerState) {
     );
   });
   w.addEventListener('unhandledrejection', event => {
-    guard(() => state.exception?.({ error: event.reason, message: '', url: '', line: 0, column: 0, inPromise: true }));
+    guard(() => state.exception({ error: event.reason, message: '', url: '', line: 0, column: 0, inPromise: true }));
   });
 }
 
