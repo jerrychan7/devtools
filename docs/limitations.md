@@ -343,7 +343,7 @@ Not merged (off, or no probe in it):
 ### Sensors, time zone and locale
 
 - **Chrome**: changes what the browser reports to the page.
-- **devtools-anywhere**: wraps the page's APIs to report the same: `navigator.geolocation`, `Date` and `Intl` (and the time zone and locale of its dedicated workers), `document.cookie` and `navigator.cookieEnabled`, `IdleDetector`, `maxTouchPoints`, the pointer and hover media features and the touch event handlers, and paints the default background color under a page without one. After a reload they apply before the page's scripts, from a copy kept in `sessionStorage` and a small early script; where `sessionStorage` is unavailable, they apply once the agent loads.
+- **devtools-anywhere**: wraps the page's APIs to report the same: `navigator.geolocation`, `Date` and `Intl` (and the time zone and locale of its dedicated workers), `document.cookie` and `navigator.cookieEnabled`, `IdleDetector`, `maxTouchPoints`, the pointer and hover media features and the touch event handlers, and paints the default background color under a page without one. After a reload they apply before the page's scripts, from a copy kept in `sessionStorage` and a small early script; where `sessionStorage` is unavailable, they apply once the agent loads. The default background color is painted on the root's `::before` (or `::after`, if the page styles `::before`), so `getComputedStyle(html, '::before')` shows our values; if the page styles both, it goes on the root's own background, which `getComputedStyle(html)` then shows. Why: anything else that paints under the page is an element the page's DOM queries see.
 
 <a id="rendering-emulation"></a>
 

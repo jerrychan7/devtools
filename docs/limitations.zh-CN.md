@@ -343,7 +343,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 传感器、时区与语言区域
 
 - **Chrome**：改变浏览器告诉页面的值。
-- **devtools-anywhere**：包装页面的 API，给出同样的值：`navigator.geolocation`、`Date` 和 `Intl`（以及专用 Worker 的时区和语言区域）、`document.cookie` 和 `navigator.cookieEnabled`、`IdleDetector`、`maxTouchPoints`、pointer 和 hover 媒体特性以及触摸事件属性；页面没有背景时在其下方画出默认背景色。刷新后借助存在 `sessionStorage` 里的副本和一个小的提前脚本，在页面脚本之前生效；`sessionStorage` 不可用时，等 agent 加载后才生效。
+- **devtools-anywhere**：包装页面的 API，给出同样的值：`navigator.geolocation`、`Date` 和 `Intl`（以及专用 Worker 的时区和语言区域）、`document.cookie` 和 `navigator.cookieEnabled`、`IdleDetector`、`maxTouchPoints`、pointer 和 hover 媒体特性以及触摸事件属性；页面没有背景时在其下方画出默认背景色。刷新后借助存在 `sessionStorage` 里的副本和一个小的提前脚本，在页面脚本之前生效；`sessionStorage` 不可用时，等 agent 加载后才生效。默认背景色画在根元素的 `::before` 上（页面自己给 `::before` 写了样式时改用 `::after`），所以 `getComputedStyle(html, '::before')` 读到的是我们的值；两个都被页面用了时，改画在根元素自身的背景上，`getComputedStyle(html)` 会读到它。原因：其他能画在页面下方的办法都要加元素，页面的 DOM 查询会看到。
 
 <a id="rendering-emulation"></a>
 
