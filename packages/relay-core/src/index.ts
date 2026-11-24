@@ -10,7 +10,8 @@
 // The page says hello with its loader id: a new loader id is a new page instance (a reload or a
 // navigation), which every frontend is told about, and every `enable` command each one sent so
 // far is re-sent to the new page, which then replays its own captured output, and so is each
-// one's device metrics override still on (Chrome keeps it across reloads). The same loader id
+// one's device metrics override still on and its other settings Chrome keeps across reloads
+// (KEPT: blocked URLs, extra headers, offline, the user agent, ...), those first. The same loader id
 // after pagehide is the same instance back from the back/forward cache: it gets the `enable`s
 // answered while it was away. The same loader id while the page is ready only flushes what was
 // queued (a dropped connection, a repeated hello).
@@ -41,6 +42,48 @@ const HELD_ENABLE = 'Debugger.enable';
 /** A session's device metrics override, which Chrome keeps across reloads: it is re-sent. */
 const SET_METRICS = 'Emulation.setDeviceMetricsOverride';
 
+const isEmpty = (value: unknown) =>
+  value === undefined ||
+  value === null ||
+  value === '' ||
+  (Array.isArray(value) ? value.length === 0 : typeof value === 'object' && Object.keys(value).length === 0);
+const field = (params: unknown, name: string): unknown =>
+  typeof params === 'object' && params !== null ? Reflect.get(params, name) : undefined;
+
+/**
+ * The other settings of a session Chrome keeps across reloads (measured): each command's slot,
+ * where a later one replaces it (Network's and Emulation's user agent are one override, and so
+ * are offline's commands), and whether its params turn the setting off, which is then not kept.
+ */
+const KEPT = new Map<string, { slot: string; off: (params: unknown) => boolean }>(
+  Object.entries({
+    'Network.setBlockedURLs': {
+      slot: 'blocked',
+      off: params => isEmpty(field(params, 'urls')) && isEmpty(field(params, 'urlPatterns')),
+    },
+    'Network.setExtraHTTPHeaders': { slot: 'headers', off: params => isEmpty(field(params, 'headers')) },
+    'Network.setCacheDisabled': { slot: 'cache', off: params => field(params, 'cacheDisabled') !== true },
+    'Network.emulateNetworkConditions': { slot: 'offline', off: params => field(params, 'offline') !== true },
+    'Network.overrideNetworkState': { slot: 'offline', off: params => field(params, 'offline') !== true },
+    'Network.emulateNetworkConditionsByRule': {
+      slot: 'offline',
+      off: params => {
+        const rules = field(params, 'matchedNetworkConditions');
+        const offline = Array.isArray(rules) && rules.some(rule => field(rule, 'offline') === true);
+        return field(params, 'offline') !== true && !offline;
+      },
+    },
+    'Network.setUserAgentOverride': { slot: 'userAgent', off: params => isEmpty(field(params, 'userAgent')) },
+    'Emulation.setUserAgentOverride': { slot: 'userAgent', off: params => isEmpty(field(params, 'userAgent')) },
+    'Emulation.setEmulatedMedia': {
+      slot: 'media',
+      off: params => isEmpty(field(params, 'media')) && isEmpty(field(params, 'features')),
+    },
+    'Emulation.setEmulatedVisionDeficiency': { slot: 'vision', off: params => field(params, 'type') === 'none' },
+    'Emulation.setSafeAreaInsetsOverride': { slot: 'safeArea', off: params => isEmpty(field(params, 'insets')) },
+  })
+);
+
 /** A DevTools frontend, as far as the relay is concerned. */
 export interface Client {
   send(message: string): void;
@@ -67,6 +110,10 @@ export interface Session {
   metrics?: unknown;
   /** The params of its Emulation.setDeviceMetricsOverride commands the page has not answered, by id. */
   readonly setting: Map<string | number, unknown>;
+  /** Its other settings the page took (KEPT), on and not changed since, by slot, in the order set: re-sent too. */
+  readonly kept: Map<string, { method: string; params: unknown }>;
+  /** Its KEPT commands the page has not answered, by id. */
+  readonly keeping: Map<string | number, { method: string; params: unknown }>;
 }
 
 /** The page's main frame, for the `Page.frameNavigated` a new instance is reported with. */
@@ -132,6 +179,8 @@ export abstract class RelayCore {
       held: new Set(),
       children: new Map(),
       setting: new Map(),
+      kept: new Map(),
+      keeping: new Map(),
     };
     this.sessions.set(session.id, session);
     return session;
@@ -145,6 +194,8 @@ export abstract class RelayCore {
     session.children.clear();
     session.metrics = undefined;
     session.setting.clear();
+    session.kept.clear();
+    session.keeping.clear();
   }
 
   /** A message from a frontend: CDP, as Chrome takes it. */
@@ -178,6 +229,7 @@ export abstract class RelayCore {
     session.pending.set(id, child ? `${child} ${method}` : method);
     // Kept once the page takes it: one it rejects is not re-sent either.
     if (!child && method === SET_METRICS) session.setting.set(id, params ?? {});
+    if (!child && KEPT.has(method)) session.keeping.set(id, { method, params: params ?? {} });
     this.send(session, data);
   }
 
@@ -191,6 +243,16 @@ export abstract class RelayCore {
       if (session.setting.has(id)) {
         if (message?.result !== undefined) session.metrics = session.setting.get(id);
         session.setting.delete(id);
+      }
+      const kept = session.keeping.get(id);
+      if (kept) {
+        session.keeping.delete(id);
+        const { slot, off } = KEPT.get(kept.method) ?? { slot: '', off: () => true };
+        if (message?.result !== undefined) {
+          // The latest last: replayed in the order set.
+          session.kept.delete(slot);
+          if (!off(kept.params)) session.kept.set(slot, kept);
+        }
       }
     }
     session.client.send(body);
@@ -266,6 +328,7 @@ export abstract class RelayCore {
   private drop({ session, data }: Queued) {
     const id = session && parse(data)?.id;
     if (session && isId(id)) session.setting.delete(id);
+    if (session && isId(id)) session.keeping.delete(id);
     if (session && isId(id) && session.pending.delete(id)) {
       session.client.send(JSON.stringify({ id, error: DROPPED_ERROR }));
     }
@@ -295,6 +358,7 @@ export abstract class RelayCore {
       for (const [id, method] of session.pending) this.abandon(session, id, method);
       session.pending.clear();
       session.setting.clear();
+      session.keeping.clear();
     }
     // The relay's own messages (detach) are still for the page: only the sessions' ones go.
     this.queue = this.queue.filter(queued => !queued.session);
@@ -369,6 +433,8 @@ export abstract class RelayCore {
           },
         })
       );
+    // The settings first: Chrome's new document has them from its start.
+    for (const { method, params } of session.kept.values()) this.command(session, method, params);
     const held = this.sendHeld(session);
     for (const [method, params] of enabled) {
       if (held && method === HELD_ENABLE) continue;
