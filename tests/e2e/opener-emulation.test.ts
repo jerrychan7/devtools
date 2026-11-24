@@ -440,7 +440,16 @@ test('hosts of several labels: shared within a registrable domain, not across a 
       // The opener's, which tells the site of each message heard (the tab's first document cannot be hooked from here).
       const writes = await page.evaluate(() => Reflect.get(window, '__cookieWrites') as string[]);
       // Ours tells the site with a cookie of its own, set and removed through the page's setter (docs/limitations.md).
-      const out = [await zone(tab), writes.filter(w => !w.startsWith('__devtools_anywhere_site_')), logged];
+      // and leaves none behind, in either page (Chrome has none).
+      const left = async (p: Page) =>
+        (await p.evaluate(() => document.cookie)).split('; ').filter(c => c.startsWith('__devtools_anywhere_site_'));
+      const out = [
+        await zone(tab),
+        writes.filter(w => !w.startsWith('__devtools_anywhere_site_')),
+        logged,
+        await left(page),
+        await left(tab),
+      ];
       await watch.detach();
       await tab.close();
       await page.close();
@@ -458,6 +467,7 @@ test('hosts of several labels: shared within a registrable domain, not across a 
     // Chrome: example.com is a registrable domain, github.io a public suffix.
     assert.equal((chrome[0] as string[])[0], 'Asia/Tokyo');
     assert.notEqual((chrome[1] as string[])[0], 'Asia/Tokyo');
+    for (const c of chrome) assert.deepEqual((c as unknown[]).slice(3), [[], []]);
   } finally {
     await dotted.close();
     a.close();
