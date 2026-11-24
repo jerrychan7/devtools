@@ -2,6 +2,7 @@ import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
 import type { Frame } from '../../core/frames/frames';
 import { isElement, isNode } from '../../core/realm';
+import { findFormIssues } from './forms';
 
 type Issue = Protocol.Audits.InspectorIssue;
 type FormError = Protocol.Audits.GenericIssueErrorType;
@@ -18,13 +19,6 @@ function isLimitedQuirks(doc: Document): boolean {
     (!!type.systemId && LIMITED_QUIRKS_WITH_SYSTEM_ID.some(re => re.test(type.publicId)))
   );
 }
-
-/** Form controls whose id and name Chrome's autofill reads. */
-const isControl = (el: Element) =>
-  (el.localName === 'input' &&
-    !['hidden', 'submit', 'button', 'reset', 'image'].includes(el.getAttribute('type')?.toLowerCase() ?? '')) ||
-  el.localName === 'select' ||
-  el.localName === 'textarea';
 
 /**
  * Audits: the Issues panel's issues a page can find on its own, worded as Chrome's. Content
@@ -134,33 +128,11 @@ export function registerAudits({ session, nodes, frames }: Context) {
     });
   }
 
-  function forms(doc: Document) {
-    const controls = [...doc.querySelectorAll('input, select, textarea')].filter(isControl);
-    const ids = new Map<string, Element[]>();
-    for (const el of controls) {
-      if (el.id) ids.set(el.id, [...(ids.get(el.id) ?? []), el]);
-      else if (!el.getAttribute('name')) form('FormEmptyIdAndNameAttributesForInputError', el, '');
-      if (el.getAttribute('autocomplete') === '') form('FormAutocompleteAttributeEmptyError', el, 'autocomplete');
-    }
-    for (const same of ids.values()) {
-      if (same.length > 1) for (const el of same) form('FormDuplicateIdForInputError', el, 'id');
-    }
-    for (const label of doc.querySelectorAll('label')) {
-      const target = label.getAttribute('for');
-      if (target === null) {
-        if (!label.control) form('FormLabelHasNeitherForNorNestedInputError', label, '');
-      } else if (!doc.getElementById(target)) {
-        const byName = controls.some(el => el.getAttribute('name') === target);
-        form(byName ? 'FormLabelForNameError' : 'FormLabelForMatchesNonExistingIdError', label, 'for');
-      }
-    }
-  }
-
   function check() {
     scan = 0;
     for (const frame of frames) {
       quirks(frame);
-      forms(frame.document);
+      findFormIssues(frame.document, form);
     }
   }
 
