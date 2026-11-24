@@ -25,7 +25,6 @@
 
 | 项目 | 现状 | 页面内的做法 |
 |---|---|---|
-| 外壳模式下对图片和脚本屏蔽 URL、附加请求头、离线 | 屏蔽 URL、附加请求头、禁用缓存、离线只对探针拦截的 fetch、XHR 生效；文档本身的请求和其他子资源不受影响 | 外壳模式开启 Service Worker 时，对它经手的同域请求（图片、脚本、样式表等）同样生效 |
 | 常驻叠加层的剩余差距 | Grid、Flex、容器查询、scroll-snap 和隔离叠加层是近似绘制：没有 grid 线编号和区域名，对齐后的 grid 偏移、从右到左布局没有处理；Flex 不显示剩余空间分布和间距；容器查询不标出被查询的后代；合并的沙箱 iframe 里的节点没有常驻叠加层 | 在同一层里按计算样式和盒子画出来 |
 | `::backdrop` 伪元素 | 模态 dialog、打开的 popover、全屏元素下，DOM 里没有 `::backdrop` 节点，它上面的动画指向宿主元素；Chrome 会显示该伪元素（`DOM.pseudoElementAdded`，并列在宿主的 `pseudoElements` 里），动画也指向它 | 把 `backdrop` 加入伪元素节点，宿主位于顶层（`:modal`、`:popover-open`、`:fullscreen`）时存在。难点：伪元素类型表与 CSS 域共用（匹配样式、层叠、计算样式更新、浏览器默认样式），加入后 CSS 域的输出会变，需另行与 Chrome 对照；`showPopover()` 和全屏不改任何属性，要监听 `toggle` 与 `fullscreenchange` 事件 |
 | Firefox、Safari 的浏览器默认样式 | 只附带 Chromium 的 `html.css`：页面在 Firefox 或 Safari 里时，Styles 显示的 user agent stylesheet 规则是 Chrome 的，与实际生效的不同 | 按内核加载对应的样式表，匹配逻辑不用改：Firefox 的在 `layout/style/res/`（`html.css`、`forms.css`、`ua.css` 等，MPL-2.0），Safari 用 WebKit 的 `html.css`（LGPL，与 Chromium 同源）。难点：大量 `-moz-` 私有语法会被页面的解析器丢掉，先实测能保留多少规则；没有 CDP 可以逐条对照，只能和各家 DevTools 人工比对或用 `getComputedStyle` 间接校验；只能钉住一个版本作为近似 |
@@ -38,7 +37,7 @@
 
 ## 没有效果的命令
 
-已定：页面做不到的命令返回服务器错误（-32000），信息是「Not supported in the page: <原因>」（`cdp-agent/domains/stubs.ts`）：Autofill 的地址、后台服务记录、需要 worker 本身的 Service Worker 命令（调试、启动、停止 worker，投递推送消息和周期性同步事件；等待中的 worker 不响应页面请求时的 `skipWaiting`）、页面加载时强制更新（关闭时返回成功）、自动深色模式、开启焦点模拟（关闭时返回成功）、重置双指缩放、绕过 Service Worker、跟踪兴趣组和共享存储、远程目标地址、安全隔离状态（COOP、COEP、CSP 是响应头）、浏览器的功能开关、网络限速（设了延迟、吞吐量或丢包就算；都不设或只设离线时返回成功），以及启用只有浏览器才有事件的域：`Autofill`、`Database`（WebSQL）、`HeapProfiler`、`Preload`、`Profiler`。前端不记录服务器错误，这些命令失败时它的各个模型照常启动；Frames 视图不显示隔离状态一节，跳出跟踪视图显示为未启用，与之前编造的回答效果相同。读取类命令同样返回失败而不编造数据，`CSS.getEnvironmentVariables` 则读取页面解析出的 env() 值。只能做一部分的，按核心效果判断：核心效果做不到就算做不到（如焦点模拟保不住 `:focus` 样式），否则算还没做（如 UA 覆盖改不了文档自身的请求，但 JS 和之后的请求能读到）。能在页面里做但还没做的命令仍返回成功，列在上面的表里；页面以后能给出事件的域（`Accessibility`、`Animation`、`Audits`、`Log`、`ServiceWorker` 已实现）启用时也返回成功；`Inspector.enable` 管的是连接本身，也返回成功。
+已定：页面做不到的命令返回服务器错误（-32000），信息是「Not supported in the page: <原因>」（`cdp-agent/domains/stubs.ts`）：Autofill 的地址、后台服务记录、需要 worker 本身的 Service Worker 命令（调试、启动、停止 worker，投递推送消息和周期性同步事件；等待中的 worker 不响应页面请求时的 `skipWaiting`）、页面加载时强制更新（关闭时返回成功）、自动深色模式、开启焦点模拟（关闭时返回成功）、重置双指缩放、禁用 JavaScript（关闭时返回成功）、CPU 限速（倍率大于 1）、绕过 Service Worker、跟踪兴趣组和共享存储、远程目标地址、安全隔离状态（COOP、COEP、CSP 是响应头）、浏览器的功能开关、网络限速（设了延迟、吞吐量或丢包就算；都不设或只设离线时返回成功），以及启用只有浏览器才有事件的域：`Autofill`、`Database`（WebSQL）、`HeapProfiler`、`Preload`、`Profiler`。前端不记录服务器错误，这些命令失败时它的各个模型照常启动；Frames 视图不显示隔离状态一节，跳出跟踪视图显示为未启用，与之前编造的回答效果相同。读取类命令同样返回失败而不编造数据，`CSS.getEnvironmentVariables` 则读取页面解析出的 env() 值。只能做一部分的，按核心效果判断：核心效果做不到就算做不到（如焦点模拟保不住 `:focus` 样式），否则算还没做（如 UA 覆盖改不了文档自身的请求，但 JS 和之后的请求能读到）。能在页面里做但还没做的命令仍返回成功，列在上面的表里；页面以后能给出事件的域（`Accessibility`、`Animation`、`Audits`、`Log`、`ServiceWorker` 已实现）启用时也返回成功；`Inspector.enable` 管的是连接本身，也返回成功。
 
 ## 从旧版本线发布补丁
 

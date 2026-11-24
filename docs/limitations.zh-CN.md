@@ -33,6 +33,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 | 截图 | 部分支持 | `Page.captureScreenshot` [由 snapDOM 绘制](#screenshots)，标注 `approximate: true` |
 | 设备模式 | 部分支持 | [仅外壳模式，只改尺寸](#device-mode) |
 | 全屏的页面 | 部分支持 | [有元素全屏时用不了 DevTools](#fullscreen-pages)；按 Esc 退出全屏即可 |
+| 传感器与语言区域模拟 | 支持 | 地理位置、时区、语言区域、禁用 cookie、空闲状态、触摸和默认背景色，[通过包装页面的 API 实现](#page-api-emulation) |
 | Rendering 面板的模拟 | 部分支持 | [「模拟页面处于焦点」、自动深色模式、双指缩放重置、禁用 JavaScript、CPU 限速做不到](#rendering-emulation)，返回错误 |
 | 模拟媒体特性 | 部分支持 | 媒体特性和媒体类型[通过改写页面的样式表、`<source>` 元素、图片的 `sizes` 和 `matchMedia()` 收到的查询实现](#emulated-media) |
 | 强制颜色 | 部分支持 | [系统调色板和画布色通过自有样式表实现，表单控件只改颜色](#forced-colors) |
@@ -261,7 +262,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 专用 Worker
 
 - **Chrome**：每个专用 Worker 作为 `worker` 目标调试，支持断点。
-- **devtools-anywhere**：页面及其同源 iframe 的同源 Worker 会带着一个小 agent 启动，作为 `worker` 目标接入：Console、求值、请求、网络条件和 Sources；客户端等待调试器时与 Chrome 一样先挂起 Worker。页面做不到的：
+- **devtools-anywhere**：页面及其同源 iframe 的同源 Worker 会带着一个小 agent 启动，作为 `worker` 目标接入：Console、求值、请求、网络条件和 Sources，并带上页面的时区、语言区域、离线和 UA 设置；客户端等待调试器时与 Chrome 一样先挂起 Worker。页面做不到的：
 - **断点**：Worker 不会暂停。原因：和页面一样，agent 运行在 Worker 自己的线程里。
 - **CSP 响应头没有放行 agent 地址的页面**（外壳模式之外）：每启动一个 Worker，会多出一次 `securitypolicyviolation` 事件和一条控制台错误，指向 `devtools-anywhere-worker.js`（设了 `report-uri` 时还有一份报告），随后页面拿到的是浏览器原生的 Worker，不带 agent。原因：页面不发请求就读不到自己的响应头，Worker 被拦也只能在违规发生后才知道。外壳模式下 Service Worker 会把响应头交给探针，不会出现这种情况。
 - **探针转发的事件**：退回原生 Worker、脚本加载失败、module Worker 早到的消息，这些在页面的 `Worker` 上触发的错误和消息，`isTrusted` 为 false。原因：脚本只能派发不可信的事件。
@@ -287,11 +288,12 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 
 - **Chrome**：作用于页面的所有请求。
 - **devtools-anywhere**：屏蔽 URL、离线、附加请求头和禁用缓存，对探针拦截的 `fetch()`、XHR、`sendBeacon()`、`EventSource` 和 `WebSocket` 生效（与 Chrome 一样，`WebSocket` 不会被屏蔽）。文档本身的请求和其他子资源（图片、脚本、样式表、字体、导航）由浏览器发出：外壳模式之外不受影响；外壳模式开启 Service Worker 时见下文。XHR 禁用缓存只对同源请求有效；跨源请求附加请求头会触发 CORS 预检。与 Chrome 一样，`overrideNetworkState` 只改 `navigator.onLine`，`emulateNetworkConditionsByRule` 只改哪些请求失败。刷新后这些设置会与 Chrome 一样重新生效，但不作用于刷新后文档本身的请求。
-- **UA**：页面和它的同源 iframe 里的 `navigator.userAgent`、`platform`、`language(s)`、`userAgentData` 与 Chrome 一样被覆盖。所有请求的 `User-Agent` 和 `Sec-CH-UA*` 请求头仍是浏览器原值。原因：页面设置这些头会被浏览器丢弃（禁止设置的请求头），浏览器自己发的请求页面也碰不到。
+- **UA**：页面和它的同源 iframe 里的 `navigator.userAgent`、`platform`、`language(s)`、`userAgentData` 与 Chrome 一样被覆盖；它们的专用 Worker 里与 Chrome 一样覆盖 `userAgent`、`appVersion`、`userAgentData`，不改 `platform` 和 `language`。所有请求的 `User-Agent` 和 `Sec-CH-UA*` 请求头仍是浏览器原值。原因：页面设置这些头会被浏览器丢弃（禁止设置的请求头），浏览器自己发的请求页面也碰不到。
 - **`sendBeacon()` 和 `EventSource`**：跨源 beacon 显示状态码 0，beacon 没有 MIME 类型、大小取自 Resource Timing；两者都没有 `dataReceived` 和 `requestWillBeSentExtraInfo`，也不带附加请求头。`EventSource` 在打开前被浏览器拒绝时，显示状态码 0 而不是真实状态码；连接没有响应就关闭时显示 `net::ERR_FAILED` 而不是真实错误；没有 `Timing-Allow-Origin` 的跨源响应被拒绝时显示为失败，Chrome 显示为已收到。原因：这些信息页面都拿不到。
 - **离线前后的 `EventSource`**：离线时失败的 EventSource，恢复联网后会换成一个新的连接，对应 Chrome 的重连；转发出来的事件 `isTrusted` 为 false，也不带 `Last-Event-ID`。离线时已经连着的 EventSource 不做处理，离线期间它的重连会到达服务器，而 Chrome 会让这些重连失败。原因：页面只能派发不可信的事件，不能给 `EventSource` 设请求头，也拦不到浏览器自己的重连。
+- **浏览器发出的请求的顺序**：由 Resource Timing 得知的请求（图片、脚本、样式表等）按完成顺序上报，Chrome 按发出顺序；Network 面板按开始时间排序，显示的顺序相同。原因：请求结束后 Resource Timing 才有它的条目。
 - **`WebSocket`**：握手请求加不上附加请求头。原因：页面不能设置握手的请求头。
-- **外壳模式开启 Service Worker 时**：它按标签页对经过它的请求应用网络条件：屏蔽 URL 让页面的子资源失败（导航和 Worker 不受影响），离线让子资源、导航和 Worker 脚本都失败，禁用缓存时绕过 HTTP 缓存。覆盖不到的：从内存缓存取的请求（图片、脚本、样式表的再次加载）不经过 Service Worker，被屏蔽也照常加载；附加请求头只加在同源导航和 CORS 请求上，`no-cors` 请求（图片、经典脚本、样式表）和跨源请求加不上；没有 CORS 的跨源子资源在 Network 里最多晚 100 毫秒出现；两个标签页打开同一地址时，新 iframe 的首次导航分不清属于哪个标签页，不施加任何条件。原因：内存缓存的请求不经过 Service Worker，`no-cors` 请求的请求头不能改，首次导航不带发起方。
+- **外壳模式开启 Service Worker 时**：它按标签页对经过它的请求应用网络条件：屏蔽 URL 让页面的子资源失败（导航和 Worker 不受影响），离线让子资源、导航和 Worker 脚本都失败，禁用缓存时绕过 HTTP 缓存。覆盖不到的：从内存缓存取的请求（图片、脚本、样式表的再次加载）不经过 Service Worker，被屏蔽也照常加载；附加请求头只加在同源导航和 CORS 请求上，`no-cors` 请求（图片、经典脚本、样式表）和跨源请求加不上；没有 CORS 的跨源子资源在 Network 里最多晚 100 毫秒出现；两个标签页打开同一地址时，新 iframe 的首次导航分不清属于哪个标签页，不施加任何条件；外壳存在 `sessionStorage` 里的设置（包括标签页 id）页面读得到。原因：内存缓存的请求不经过 Service Worker，`no-cors` 请求的请求头不能改，首次导航不带发起方，页面能读同源的全部 `sessionStorage`。
 - **限速**：不支持，返回错误（见路线图的[没有效果的命令](roadmap.zh-CN.md#没有效果的命令)）。
 - **Reporting API**：只有页面能看到的报告。
 
@@ -333,6 +335,13 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 
 - **Chrome**：DevTools 在页面之外，不受页面全屏影响。
 - **devtools-anywhere**：有元素全屏时用不了 DevTools，外壳模式下也一样。按 Esc 退出全屏即可。
+
+<a id="page-api-emulation"></a>
+
+### 传感器、时区与语言区域
+
+- **Chrome**：改变浏览器告诉页面的值。
+- **devtools-anywhere**：包装页面的 API，给出同样的值：`navigator.geolocation`、`Date` 和 `Intl`（以及专用 Worker 的时区和语言区域）、`document.cookie` 和 `navigator.cookieEnabled`、`IdleDetector`、`maxTouchPoints`、pointer 和 hover 媒体特性以及触摸事件属性；页面没有背景时在其下方画出默认背景色。刷新后借助存在 `sessionStorage` 里的副本和一个小的提前脚本，在页面脚本之前生效；`sessionStorage` 不可用时，等 agent 加载后才生效。
 
 <a id="rendering-emulation"></a>
 
