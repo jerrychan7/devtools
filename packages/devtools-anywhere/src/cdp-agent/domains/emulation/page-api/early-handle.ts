@@ -115,3 +115,29 @@ export function publishTimeLocale(w: object, state: TimeLocale): void {
   handle.timeLocale = { state, undo: handle.timeLocale?.undo };
   leaveHandle(w, handle);
 }
+
+/**
+ * The opener's time zone and locale (openerTimeLocale), followed across the opener's documents: an object
+ * whose fields read and write those of the opener's document of the moment, as Chrome's opened tab follows
+ * a reloaded or navigated opener (measured on 159). While the opener's new document has none yet, or once
+ * it is closed, the last ones stay. Undefined when this tab was not opened by such a page.
+ */
+export function linkedTimeLocale(w: object): TimeLocale | undefined {
+  let last = openerTimeLocale(w);
+  if (!last) return undefined;
+  const current = (): TimeLocale => (last = openerTimeLocale(w) ?? (last as TimeLocale));
+  return {
+    get timeZone() {
+      return current().timeZone;
+    },
+    set timeZone(value) {
+      current().timeZone = value;
+    },
+    get locale() {
+      return current().locale;
+    },
+    set locale(value) {
+      current().locale = value;
+    },
+  };
+}

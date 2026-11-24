@@ -424,6 +424,9 @@ async function openedTab(ours: boolean) {
   );
   let send: (method: string, params: object) => Promise<unknown>;
   let close = async () => {};
+  let reloadOpener = async () => {
+    await page.reload();
+  };
   if (ours) {
     const listed = await waitFor(async () => {
       const list: { url: string; webSocketDebuggerUrl: string }[] = await (await fetch(`${at}/json/list`)).json();
@@ -432,6 +435,14 @@ async function openedTab(ours: boolean) {
     const client = await Client.connect(listed.webSocketDebuggerUrl);
     send = (method, params) => client.call(method, params);
     close = async () => client.socket.close();
+    reloadOpener = async () => {
+      const before = await page.evaluate(() => performance.timeOrigin);
+      await page.reload();
+      await reloaded(page.mainFrame(), before);
+      await waitFor(
+        async () => !JSON.stringify(await client.call('Runtime.evaluate', { expression: '1' })).includes('"error"')
+      );
+    };
   } else {
     const session = await page.createCDPSession();
     send = (method, params) => session.send(method as 'Network.enable', params);
@@ -470,6 +481,13 @@ async function openedTab(ours: boolean) {
   live.push(await zone());
   await send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' });
   await popup.reload();
+  live.push(await zone());
+  await send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Berlin' });
+  live.push(await zone());
+  // The opener reloads: the tab follows the reloaded opener's settings.
+  await reloadOpener();
+  live.push(await zone());
+  await send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Paris' });
   live.push(await zone());
   await send('Emulation.setTimezoneOverride', { timezoneId: '' });
   await popup.close();

@@ -12,7 +12,7 @@ import { setDefaultBackground } from '../../page/render';
 import { paintDefaultBackground } from '../paint/default-background';
 import { cookiesDisabled, setCookieDisabled } from './cookies';
 import { geolocationParams, setGeolocation } from './geolocation';
-import { currentTimeLocale, setLocale, setTimeZone } from './time-locale';
+import { currentTimeLocale, setLocale, setTimeZone, sharesOpener } from './time-locale';
 import { setTouch, touchHandlers, touchPoints } from './touch';
 import { EARLY } from './windows';
 
@@ -54,8 +54,9 @@ export function applyEarly(): void {
   const copy = readCopy();
   if (!copy) return;
   try {
-    if (copy.timeZone) setTimeZone(EARLY, copy.timeZone);
-    if (copy.locale) setLocale(EARLY, copy.locale);
+    // A tab sharing its opener's has them already: its copy, made when it opened, would set stale ones there.
+    if (copy.timeZone && !sharesOpener()) setTimeZone(EARLY, copy.timeZone);
+    if (copy.locale && !sharesOpener()) setLocale(EARLY, copy.locale);
     if (copy.cookies) setCookieDisabled(EARLY, true);
     if (copy.touch) {
       setTouch(EARLY, { enabled: true, maxTouchPoints: copy.touch });

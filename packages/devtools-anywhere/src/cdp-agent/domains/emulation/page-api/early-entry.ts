@@ -6,7 +6,7 @@
 // (early-handle.ts). What only the agent does (style sheets and matchMedia() for touch, the default
 // background, iframes) waits for it. Only the realm parts are bundled, to keep it small.
 import { applyCookies } from './cookies-realm';
-import { leaveHandle, maskOf, openerTimeLocale, readCopy, type EarlyHandle } from './early-handle';
+import { leaveHandle, maskOf, linkedTimeLocale, readCopy, type EarlyHandle } from './early-handle';
 import { applyGeolocation, coordsOf, geoState } from './geolocation-realm';
 import { idleState, wrapIdle } from './idle-realm';
 import { knownLocale, knownTimeZone, wrapTimeLocale } from './time-locale-realm';
@@ -21,7 +21,7 @@ if (copy && !Reflect.has(w, 'DevtoolsAnywhere')) {
     const timeZone = copy.timeZone && knownTimeZone(copy.timeZone) ? copy.timeZone : undefined;
     const locale = copy.locale && knownLocale(copy.locale) ? copy.locale : undefined;
     // A tab the page opened reads its opener's, live, as in Chrome.
-    const shared = openerTimeLocale(w);
+    const shared = linkedTimeLocale(w);
     if (shared || timeZone || locale) {
       const state = shared ?? { timeZone, locale };
       handle.timeLocale = { state, undo: wrapTimeLocale(w, state, maskOf(w)) };

@@ -13,13 +13,13 @@
 // shares them, live, as Chrome's do (early-handle.ts's openerTimeLocale).
 import { CdpError } from '../../../core/session';
 import { EARLY, onWindows, type PageWindow } from './windows';
-import { earlyHandle, maskOf, openerTimeLocale, publishTimeLocale } from './early-handle';
+import { earlyHandle, maskOf, linkedTimeLocale, publishTimeLocale } from './early-handle';
 import { knownLocale, knownTimeZone, wrapTimeLocale, type TimeLocale } from './time-locale-realm';
 
 /** The early bundle's wrapping of the top window, taken over (early-handle.ts). */
 const early = earlyHandle(globalThis)?.timeLocale;
 /** The opener's overrides, which this tab shares (early-handle.ts), if any. */
-const shared = openerTimeLocale(globalThis);
+const shared = linkedTimeLocale(globalThis);
 /** The overrides in effect, which the wrappers read: the opener's, else the early bundle's, when it wrapped first. */
 const state: TimeLocale = shared ?? early?.state ?? {};
 publishTimeLocale(globalThis, state);
@@ -44,10 +44,40 @@ function apply(w: PageWindow) {
 /** Told each change of the overrides (time-locale-realm.ts's state): what the workers are given. */
 export const timeLocaleListeners = new Set<(state: Readonly<TimeLocale>) => void>();
 
+/** What the listeners were told last, to tell them only of a change. */
+let told = '';
+
+/** Tells the listeners (the workers) of the overrides, if they changed since they were last told. */
+function tell() {
+  const now = { ...state };
+  const text = JSON.stringify(now);
+  if (text === told) return;
+  told = text;
+  for (const listener of timeLocaleListeners) listener(now);
+}
+
+/**
+ * The same-origin tabs' word that a time zone or locale changed: one sharing them with this one (its
+ * opener's, or a tab it opened) changed what this one's state reads, which its workers are told of then.
+ * The others find no change.
+ */
+const CHANNEL = 'devtools-anywhere:time-locale';
+let channel: BroadcastChannel | undefined;
+try {
+  channel = new BroadcastChannel(CHANNEL);
+  channel.onmessage = tell;
+} catch {
+  // No BroadcastChannel: the workers of tabs sharing them are not told.
+}
+
 function changed() {
   onWindows('timeLocale', apply);
-  for (const listener of timeLocaleListeners) listener({ ...state });
+  tell();
+  channel?.postMessage(0);
 }
+
+/** Whether this tab shares its opener's time zone and locale, which are then not this tab's own to apply. */
+export const sharesOpener = () => shared !== undefined;
 
 /** The overrides now in effect, for a worker that starts. */
 export const currentTimeLocale = (): Readonly<TimeLocale> => ({ ...state });
