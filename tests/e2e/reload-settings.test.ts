@@ -1,14 +1,15 @@
 // The settings Chrome keeps across a page reload besides the device metrics override (those
 // tests are remote-emulation and shell-emulation): blocked URLs, extra HTTP headers, the cache
 // disabled, offline, the user agent override (Network's and Emulation's are one) and the emulated
-// media. Chrome, measured: each still applies to the reloaded document (to its own request too,
-// which the page cannot do: not checked here), the latest set holds, and once the session turns
-// it off (an empty list or headers, false, an empty user agent) the next document does not have
-// it. Offline, Chrome's reload fails, and its error page is offline too. The first test checks
+// media, the vision deficiency and the safe area insets. Chrome, measured: each still applies to
+// the reloaded document (to its own request too, which the page cannot do: not checked here), the
+// latest set holds, and once the session turns it off (an empty list or headers, false, an empty
+// user agent, no vision deficiency, no insets) the next document does not have it. Offline, Chrome's reload fails, and its error page is offline too. The first test checks
 // this in Chrome; the next ones, the relay re-sending them to the new page instance through the
 // remote server and in shell mode, before the client's next command is answered.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { inflateSync } from 'node:zlib';
 import type { Frame, Page } from 'puppeteer-core';
 import { startRemoteServer, type RemoteServer } from '@devtools-anywhere/remote-server';
 import { frontendRequest, launch, setUpAndTearDown } from '../support/browser.ts';
@@ -40,8 +41,12 @@ const STEPS: { commands: Command[]; expected: Partial<Seen> }[] = [
       ['Network.setCacheDisabled', { cacheDisabled: true }],
       ['Network.setUserAgentOverride', { userAgent: 'NetworkUA/1' }],
       ['Emulation.setEmulatedMedia', { media: 'print' }],
+      ['Emulation.setEmulatedVisionDeficiency', { type: 'achromatopsia' }],
+      ['Emulation.setSafeAreaInsetsOverride', { insets: { top: 33 } }],
     ],
     expected: {
+      gray: true,
+      safeTop: '33px',
       blocked: true,
       header: 'kept',
       pragma: 'no-cache',
@@ -63,8 +68,10 @@ const STEPS: { commands: Command[]; expected: Partial<Seen> }[] = [
       ['Network.setCacheDisabled', { cacheDisabled: false }],
       ['Emulation.setUserAgentOverride', { userAgent: '' }],
       ['Emulation.setEmulatedMedia', { media: '' }],
+      ['Emulation.setEmulatedVisionDeficiency', { type: 'none' }],
+      ['Emulation.setSafeAreaInsetsOverride', { insets: {} }],
     ],
-    expected: { blocked: false, header: null, pragma: null, print: false, online: true },
+    expected: { gray: false, safeTop: '0px', blocked: false, header: null, pragma: null, print: false, online: true },
   },
   {
     commands: [['Network.emulateNetworkConditions', { offline: true, ...conditions }]],
@@ -85,10 +92,52 @@ interface Seen {
   ua: string;
   online: boolean;
   print: boolean;
+  /** Whether a red square the page shows is painted gray (a vision deficiency). */
+  gray: boolean;
+  /** env(safe-area-inset-top), as a padding of that square. */
+  safeTop: string;
+}
+
+/** The color of the pixel at (x, y) of `frame`, from a screenshot of its page. */
+async function pixel(frame: Page | Frame, x: number, y: number): Promise<number[]> {
+  const page = 'mainFrame' in frame ? frame : frame.page();
+  const box = 'mainFrame' in frame ? null : await (await frame.frameElement())?.boundingBox();
+  const png = Buffer.from(
+    await page.screenshot({ clip: { x: (box?.x ?? 0) + x, y: (box?.y ?? 0) + y, width: 1, height: 1 } })
+  );
+  // One row: its filter byte, then the pixel (8-bit RGB or RGBA).
+  const chunks: Buffer[] = [];
+  for (let at = 8; at < png.length;) {
+    const length = png.readUInt32BE(at);
+    if (png.toString('latin1', at + 4, at + 8) === 'IDAT') chunks.push(png.subarray(at + 8, at + 8 + length));
+    at += 12 + length;
+  }
+  return [...inflateSync(Buffer.concat(chunks)).subarray(1, 4)];
 }
 
 /** What the document in `frame` sees. */
-const seen = (frame: Page | Frame): Promise<Seen> =>
+async function seen(frame: Page | Frame): Promise<Seen> {
+  await frame.evaluate(() => {
+    const square = document.createElement('div');
+    square.style.cssText =
+      'position: fixed; left: 0; top: 0; width: 40px; height: 40px; background: red; z-index: 2147483646; padding-top: env(safe-area-inset-top)';
+    square.id = 'reload-square';
+    (document.body ?? document.documentElement).append(square);
+  });
+  // Painted, a vision deficiency's filter included.
+  await new Promise(r => setTimeout(r, 300));
+  const [r = 0, g = 0, b = 0] = await pixel(frame, 20, 20);
+  const gray = Math.abs(r - g) < 20 && Math.abs(g - b) < 20;
+  // Ours rewrites the style attribute of an element added since once it has seen it.
+  const safeTop = await frame.evaluate(() => {
+    const square = document.getElementById('reload-square');
+    return square ? getComputedStyle(square).paddingTop : '';
+  });
+  return { ...(await fetched(frame)), gray, safeTop };
+}
+
+/** What the document in `frame` sees of its requests and of the browser. */
+const fetched = (frame: Page | Frame): Promise<Omit<Seen, 'gray' | 'safeTop'>> =>
   frame.evaluate(async () => {
     const echo: { headers: Record<string, string> } | null = await fetch('/api/echo?headers&' + Math.random()).then(
       r => r.json(),
