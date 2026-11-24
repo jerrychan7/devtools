@@ -32,6 +32,12 @@ setUpAndTearDown(
 type Command = [string, object?];
 const conditions = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
 
+/** Rules failing /api/ requests as offline, or none. */
+const rules = (offline: boolean): Command => [
+  'Network.emulateNetworkConditionsByRule',
+  { matchedNetworkConditions: offline ? [{ urlPattern: '*://*:*/api/*', offline: true, ...conditions }] : [] },
+];
+
 /** Each step: the commands sent, then what the reloaded document sees. */
 const STEPS: { commands: Command[]; expected: Partial<Seen> }[] = [
   {
@@ -81,10 +87,34 @@ const STEPS: { commands: Command[]; expected: Partial<Seen> }[] = [
     commands: [['Network.emulateNetworkConditions', { offline: false, ...conditions }]],
     expected: { online: true, failed: false, blocked: false },
   },
+  // Which requests fail and what navigator.onLine says are two settings: setting one keeps the other.
+  {
+    commands: [rules(true), ['Network.overrideNetworkState', { offline: false, ...conditions }]],
+    expected: { failed: true, otherFailed: false, online: true },
+  },
+  {
+    commands: [['Network.emulateNetworkConditions', { offline: true, ...conditions }], rules(true)],
+    expected: { failed: true, otherFailed: false, online: false },
+  },
+  {
+    commands: [['Network.overrideNetworkState', { offline: false, ...conditions }]],
+    expected: { failed: true, otherFailed: false, online: true },
+  },
+  {
+    commands: [['Network.emulateNetworkConditions', { offline: true, ...conditions }], rules(false)],
+    expected: { failed: false, otherFailed: false, online: false },
+  },
+  {
+    commands: [['Network.overrideNetworkState', { offline: false, ...conditions }]],
+    expected: { failed: false, otherFailed: false, online: true },
+  },
 ];
 
 interface Seen {
+  /** Whether a request to /api/ failed. */
   failed: boolean;
+  /** Whether a request elsewhere failed. */
+  otherFailed: boolean;
   blocked: boolean;
   header: string | null;
   pragma: string | null;
@@ -124,11 +154,12 @@ async function seen(frame: Page | Frame): Promise<Seen> {
     square.id = 'reload-square';
     (document.body ?? document.documentElement).append(square);
   });
-  // Painted, a vision deficiency's filter included.
-  await new Promise(r => setTimeout(r, 300));
+  // Painted, a vision deficiency's filter included: the next frame after the one being made.
+  await frame.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   const [r = 0, g = 0, b = 0] = await pixel(frame, 20, 20);
   const gray = Math.abs(r - g) < 20 && Math.abs(g - b) < 20;
-  // Ours rewrites the style attribute of an element added since once it has seen it.
+  // Ours rewrites the style attribute of an element added since once it has seen it (a mutation
+  // observer's callback, before that frame).
   const safeTop = await frame.evaluate(() => {
     const square = document.getElementById('reload-square');
     return square ? getComputedStyle(square).paddingTop : '';
@@ -143,12 +174,17 @@ const fetched = (frame: Page | Frame): Promise<Omit<Seen, 'gray' | 'safeTop'>> =
       r => r.json(),
       () => null
     );
+    const otherFailed = await fetch('/packages/devtools-anywhere/test-support/fixture.html?' + Math.random()).then(
+      () => false,
+      () => true
+    );
     const blocked = await fetch('/api/echo?blockme').then(
       () => false,
       () => true
     );
     return {
       failed: echo === null,
+      otherFailed,
       blocked,
       header: echo?.headers['x-reload-test'] ?? null,
       pragma: echo?.headers['pragma'] ?? null,
