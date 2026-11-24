@@ -169,6 +169,8 @@ export function hookWorkers(
     const loading = new Map<string, number>();
     const revoked = new Set<string>();
     const trusted: unknown = Reflect.get(w, 'trustedTypes');
+    /** Whether Trusted Types refused the agent's URL once: the policy that does is the page's for good. */
+    let trustedTypesEnforced = false;
     const isTrustedUrl = (value: unknown) =>
       typeof trusted === 'object' &&
       trusted !== null &&
@@ -245,6 +247,7 @@ export function hookWorkers(
           /^(https?|blob):$/.test(url.protocol) &&
           url.origin === w.location.origin &&
           !isTrustedUrl(args[0]) &&
+          !trustedTypesEnforced &&
           allowed();
         if (!url || !ours) return Reflect.construct(target, args, newTarget);
         const options: unknown = args[1];
@@ -258,7 +261,14 @@ export function hookWorkers(
             [`${agent}#${kind}${encodeURIComponent(href)}${pageUserAgent()}`, ...args.slice(1)],
             newTarget
           );
-        } catch {
+        } catch (error) {
+          // Trusted Types refused the URL, as it refuses the page's own plain URL: the browser's
+          // error, without a second violation for the page's arguments.
+          // Known from then on: the page's next workers are the browser's, with no violation of ours.
+          if (error instanceof w.TypeError && /TrustedScriptURL/.test(error.message)) {
+            trustedTypesEnforced = true;
+            throw error;
+          }
           return Reflect.construct(target, args, newTarget);
         }
         const blob = url.protocol === 'blob:' ? href : undefined;
