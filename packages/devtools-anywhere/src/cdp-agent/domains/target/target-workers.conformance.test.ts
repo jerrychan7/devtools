@@ -679,7 +679,7 @@ describe('dedicated workers', () => {
 
 test('a worker started while a client waits for it is held till told to run', async () => {
   assert.ok(env);
-  const results = [];
+  const results: unknown[] = [];
   for (const ours of [false, true]) {
     const page = await env.browser.newPage();
     await page.goto(pageUrl(env, ours ? '' : '?chrome'));
@@ -726,19 +726,24 @@ test('a worker started while a client waits for it is held till told to run', as
       attached = async () => event;
     }
     await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-    // A worker that answers each message, started now.
+    // A worker that answers each message, started now; each answer says whether it came before the
+    // worker was told to run.
     await page.evaluate(() => {
+      const w = window as unknown as { got: string[]; told: boolean };
       const held = new Worker('assets/worker-pong.js');
-      const got: string[] = [];
-      held.onmessage = e => got.push(String(e.data));
+      w.got = [];
+      w.told = false;
+      held.onmessage = e => w.got.push(`${String(e.data)}${w.told ? '' : ' before run'}`);
       held.postMessage('ping');
-      (window as unknown as { got: string[] }).got = got;
     });
     const event = await until(attached, 'the held worker');
-    await new Promise(r => setTimeout(r, 300));
-    const before = await page.evaluate(() => [...(window as unknown as { got: string[] }).got]);
+    const before = await page.evaluate(() => {
+      const w = window as unknown as { got: string[]; told: boolean };
+      w.told = true;
+      return [...w.got];
+    });
     await send('Runtime.runIfWaitingForDebugger', {}, String(event['sessionId']));
-    const after = await until(
+    const after: string[] = await until(
       () =>
         page.evaluate(() =>
           (window as unknown as { got: string[] }).got.length
@@ -747,6 +752,8 @@ test('a worker started while a client waits for it is held till told to run', as
         ),
       'the answer'
     );
+    // The answer came after the worker was told to run, not before.
+    assert.deepEqual(after, ['pong']);
     results.push({ waitingForDebugger: event['waitingForDebugger'], before, after });
     await page.close();
   }
@@ -806,14 +813,19 @@ async function attachClient(page: Page, ours: boolean, waitForDebuggerOnStart: b
 
 test("a worker's uncaught errors on its session: a SyntaxError, a module that throws, before the client came or after", async () => {
   assert.ok(env);
-  const cases: [string, string][] = [
-    [`URL.createObjectURL(new Blob(["onmessage = () => 0;\\nlet x = ;"], { type: 'text/javascript' }))`, '{}'],
-    ["'assets/worker-throws.js'", '{}'],
-    ["'assets/worker-throws.js'", "{ type: 'module' }"],
-    [`URL.createObjectURL(new Blob(['let x = ;'], { type: 'text/javascript' }))`, "{ type: 'module' }"],
+  // Each with how many errors Chrome reports: a module that does not parse, none.
+  const cases: [string, string, number][] = [
+    [`URL.createObjectURL(new Blob(["onmessage = () => 0;\\nlet x = ;"], { type: 'text/javascript' }))`, '{}', 1],
+    ["'assets/worker-throws.js'", '{}', 1],
+    ["'assets/worker-throws.js'", "{ type: 'module' }", 1],
+    [`URL.createObjectURL(new Blob(['let x = ;'], { type: 'text/javascript' }))`, "{ type: 'module' }", 0],
   ];
-  const start = (url: string, options: string) => `window.failing = new Worker(${url}, ${options});`;
-  for (const [url, options] of cases)
+  // The page hears of the failure: its error event on the Worker.
+  const start = (url: string, options: string) =>
+    `window.failing = new Worker(${url}, ${options}); window.failing.addEventListener('error', () => (window.failed = true));`;
+  const failed = (page: Page) =>
+    until(() => page.evaluate(() => Reflect.get(window, 'failed') === true), 'the failure');
+  for (const [url, options, count] of cases)
     for (const late of [false, true]) {
       const results = [];
       for (const ours of [false, true]) {
@@ -823,29 +835,31 @@ test("a worker's uncaught errors on its session: a SyntaxError, a module that th
         if (late) {
           // The worker failed before the client came: Chrome reports its error all the same.
           await page.evaluate(start(url, options));
-          await new Promise(r => setTimeout(r, 300));
+          await failed(page);
           received = await attachClient(page, ours, false);
         } else {
           received = await attachClient(page, ours, true);
           await page.evaluate(start(url, options));
         }
-        await new Promise(r => setTimeout(r, 800));
+        const thrown = () => received.filter(m => m['method'] === 'Runtime.exceptionThrown');
+        // As many as Chrome reports; none: once the page saw the failure.
+        if (count) await until(async () => thrown().length >= count, 'the errors');
+        else await failed(page);
         results.push(
-          received
-            .filter(m => m['method'] === 'Runtime.exceptionThrown')
-            .map(m => {
-              const details = (m['params'] as Json)['exceptionDetails'] as Json;
-              return {
-                text: details['text'],
-                line: details['lineNumber'],
-                column: details['columnNumber'],
-                url: String(details['url']).replace(/^blob:.*/, 'blob'),
-                description: (details['exception'] as Json)['description'],
-              };
-            })
+          thrown().map(m => {
+            const details = (m['params'] as Json)['exceptionDetails'] as Json;
+            return {
+              text: details['text'],
+              line: details['lineNumber'],
+              column: details['columnNumber'],
+              url: String(details['url']).replace(/^blob:.*/, 'blob'),
+              description: (details['exception'] as Json)['description'],
+            };
+          })
         );
         await page.close();
       }
+      assert.equal(results[0]?.length, count, `Chrome, ${url} ${options} ${late ? 'late' : 'first'}`);
       assert.deepEqual(results[1], results[0], `${url} ${options} ${late ? 'late' : 'first'}`);
     }
 });

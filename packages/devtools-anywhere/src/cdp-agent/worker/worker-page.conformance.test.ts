@@ -45,12 +45,17 @@ async function both(query: string, source: string) {
   }
   const [native, ours] = results;
   assert.ok(native && ours);
+  // What the browser's page saw is never nothing, nor cut short: the comparison would prove nothing.
+  const text = JSON.stringify(native.seen);
+  assert.ok(text !== '[]' && text !== '{}' && !text.includes('timed out'), `the page saw ${text}`);
   return { native, ours };
 }
 
-const RUN_URL = (url: string, options = '{}') => `run(() => new Worker(${JSON.stringify(url)}, ${options}))`;
-const RUN_BLOB = (source: string, options = '{}') =>
-  `run(() => new Worker(URL.createObjectURL(new Blob([${JSON.stringify(source)}], { type: 'text/javascript' })), ${options}))`;
+/** A worker of `url` run by the fixture's `run`, till `count` events of it came. */
+const RUN_URL = (url: string, options = '{}', count = 1) =>
+  `run(() => new Worker(${JSON.stringify(url)}, ${options}), ${count})`;
+const RUN_BLOB = (source: string, options = '{}', count = 1) =>
+  `run(() => new Worker(URL.createObjectURL(new Blob([${JSON.stringify(source)}], { type: 'text/javascript' })), ${options}), ${count})`;
 
 test('a worker works and starts the agent', async () => {
   const { native, ours } = await both('', RUN_URL('assets/worker-pong.js'));
@@ -81,7 +86,8 @@ test('a module that does not parse: a plain error event', async () => {
 
 test('a script that throws: its error, and the worker goes on, classic and module', async () => {
   for (const options of ['{}', "{ type: 'module' }"]) {
-    const { native, ours } = await both('', RUN_URL('assets/worker-throws.js', options));
+    // Its error, then its answer.
+    const { native, ours } = await both('', RUN_URL('assets/worker-throws.js', options, 2));
     assert.deepEqual(ours.seen, native.seen, options);
   }
 });
@@ -90,10 +96,8 @@ test("a module that awaits: the page's messages reach its listeners as without t
   const source = `new Promise(resolve => {
     const worker = new Worker('assets/worker-await.js', { type: 'module' });
     worker.onmessage = e => resolve(e.data);
-    worker.postMessage('a');
-    worker.postMessage('b');
-    setTimeout(() => worker.postMessage('c'), 100);
-    setTimeout(() => { worker.postMessage('d'); worker.postMessage('end'); }, 400);
+    // All at once: the module awaits 'go' before it sets onmessage.
+    for (const message of ['a', 'b', 'go', 'c', 'end']) worker.postMessage(message);
   })`;
   const { native, ours } = await both('', source);
   assert.deepEqual(ours.seen, native.seen);
@@ -141,7 +145,13 @@ test("the agent's worker failing to start: the browser's worker, with the page's
         else postMessage('got ' + e.data);
       };
     \`], { type: 'text/javascript' })));
-    worker.onmessage = e => seen.push(e.data);
+    const done = () => resolve({ seen, constructor: worker.constructor === Worker, instance: worker instanceof Worker });
+    worker.onmessage = e => {
+      seen.push(e.data);
+      // One posted after the fall-back, once the first answer came; done with its answer.
+      if (e.data === 'got a') worker.postMessage('c');
+      if (e.data === 'got c') done();
+    };
     worker.onerror = e => seen.push('error ' + e.constructor.name);
     const channel = new MessageChannel();
     channel.port1.onmessage = e => seen.push(e.data);
@@ -153,8 +163,6 @@ test("the agent's worker failing to start: the browser's worker, with the page's
     } catch (e) {
       seen.push('port ' + e.name);
     }
-    setTimeout(() => worker.postMessage('c'), 300);
-    setTimeout(() => resolve({ seen, constructor: worker.constructor === Worker, instance: worker instanceof Worker }), 800);
   })`;
   const { native, ours } = await both('fallback', source);
   assert.deepEqual(ours.seen, native.seen);
@@ -163,7 +171,7 @@ test("the agent's worker failing to start: the browser's worker, with the page's
 
 test("the agent's worker failing to start: the page's script failing as without the agent", async () => {
   for (const options of ['{}', "{ type: 'module' }"]) {
-    const { native, ours } = await both('fallback', RUN_URL('assets/worker-throws.js', options));
+    const { native, ours } = await both('fallback', RUN_URL('assets/worker-throws.js', options, 2));
     assert.deepEqual(ours.seen, native.seen, options);
     const missing = await both('fallback', RUN_URL('assets/no-such-worker.js', options));
     assert.deepEqual(missing.ours.seen, missing.native.seen, options);
@@ -171,18 +179,20 @@ test("the agent's worker failing to start: the page's script failing as without 
 });
 
 test("the agent's worker failing to start: terminate() ends the browser's worker", async () => {
+  // After terminate(), nothing more: a round trip through another worker, started after it, ends
+  // the wait (a message the terminated one sent would come before it).
   const source = `new Promise(resolve => {
     const seen = [];
     const worker = new Worker('assets/worker-pong.js');
-    worker.onmessage = e => seen.push(e.data);
-    setTimeout(() => {
+    worker.onmessage = e => {
+      seen.push(e.data);
+      worker.terminate();
       worker.postMessage('ping');
-      setTimeout(() => {
-        worker.terminate();
-        worker.postMessage('ping');
-        setTimeout(() => resolve(seen), 300);
-      }, 300);
-    }, 300);
+      const marker = new Worker('assets/worker-pong.js');
+      marker.onmessage = () => resolve(seen);
+      marker.postMessage('ping');
+    };
+    worker.postMessage('ping');
   })`;
   const { native, ours } = await both('fallback', source);
   assert.deepEqual(ours.seen, native.seen);
@@ -250,7 +260,10 @@ test('terminate() before the worker started: what the page posts next is dropped
     } catch (e) {
       posted = e.name;
     }
-    setTimeout(() => resolve({ seen, posted, detached: buffer.byteLength === 0 }), 500);
+    // Another worker's round trip ends the wait: what the terminated one got would come first.
+    const marker = new Worker('assets/worker-pong.js');
+    marker.onmessage = () => resolve({ seen, posted, detached: buffer.byteLength === 0 });
+    marker.postMessage('ping');
   })`;
   const { native, ours } = await both('', source);
   assert.deepEqual(ours.seen, native.seen);

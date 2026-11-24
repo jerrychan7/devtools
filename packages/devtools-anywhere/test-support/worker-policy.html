@@ -23,9 +23,10 @@
       );
       /**
        * Starts a worker of `make` and posts it 'ping': resolves with what the page saw of it, its
-       * error events and messages, within `wait` ms.
+       * error events and messages, once `count` came (or with 'timed out' after 5 s, which the tests
+       * fail on).
        */
-      window.run = (make, wait = 1000) =>
+      window.run = (make, count = 1) =>
         new Promise(resolve => {
           const seen = [];
           let worker;
@@ -34,15 +35,19 @@
           } catch (e) {
             return resolve([`threw ${e.name}: ${e.message}`]);
           }
+          const add = entry => {
+            seen.push(entry);
+            if (seen.length === count) resolve(seen);
+          };
           worker.onerror = e =>
-            seen.push(
+            add(
               e instanceof ErrorEvent
                 ? `${e.constructor.name} ${e.message} ${e.filename.replace(location.origin, '')}:${e.lineno}:${e.colno}`
                 : `${e.constructor.name}`
             );
-          worker.onmessage = e => seen.push(`message ${e.data}`);
+          worker.onmessage = e => add(`message ${e.data}`);
           worker.postMessage('ping');
-          setTimeout(() => resolve(seen), wait);
+          setTimeout(() => resolve([...seen, 'timed out']), 5000);
         });
     </script>
   </head>
