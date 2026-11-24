@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+  <head>
+    <title>Violations in an inline script</title>
+  </head>
+  <body>
+    <p>A slow click handler in a parsed inline script, for the violation tests.</p>
+    <script>
+      function spinInline(ms) {
+        const s = Date.now();
+        while (Date.now() - s < ms);
+      }
+      document.body.addEventListener('click', function slowInlineClick() {
+        spinInline(200);
+      });
+    </script>
+  </body>
+</html>

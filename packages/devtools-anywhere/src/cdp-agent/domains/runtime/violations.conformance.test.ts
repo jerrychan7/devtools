@@ -1,6 +1,6 @@
 import { before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
+import { CDP_BUNDLE, launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 
 let env: Env | undefined;
@@ -64,12 +64,10 @@ describe('Log.startViolationsReport', () => {
       \`;
       document.body.append(script);
     })()`);
-    // An added inline script has no URL: Chrome places the handler in its text, the page cannot.
-    const unplaced = (entries: Awaited<ReturnType<typeof violations>>) =>
-      entries.map(e => ({ ...e, lineNumber: undefined }));
+    // An added inline script has no URL: the line is in its own text.
     const chrome = await violations(t.chrome, 2);
     const ours = await violations(t.ours, 2);
-    assert.deepEqual(ours, unplaced(chrome));
+    assert.deepEqual(ours, chrome);
     assert.ok(chrome.every(e => typeof e.lineNumber === 'number'));
   });
 
@@ -79,7 +77,7 @@ describe('Log.startViolationsReport', () => {
     for (const side of [t.chrome, t.ours]) await side.clear();
     await t.page.evaluate(`new Promise(r => {
       const script = document.createElement('script');
-      script.src = '/packages/devtools-anywhere/test-support/assets/violation-busy.js';
+      script.src = '/packages/devtools-anywhere/test-support/assets/violation-busy.js?cacheable';
       script.onload = r;
       document.body.append(script);
     })`);
@@ -93,6 +91,25 @@ describe('Log.startViolationsReport', () => {
     );
   });
 
+  test('a script the HTTP cache did not keep has its URL but no line', async () => {
+    for (const side of [t.chrome, t.ours]) await side.clear();
+    // Served with no-store: the agent does not ask the server again.
+    await t.page.evaluate(`new Promise(r => {
+      const script = document.createElement('script');
+      script.src = '/packages/devtools-anywhere/test-support/assets/violation-busy.js';
+      script.onload = r;
+      document.body.append(script);
+    })`);
+    await t.page.click('body');
+    const chrome = await violations(t.chrome, 2);
+    const ours = await violations(t.ours, 2);
+    assert.deepEqual(
+      ours,
+      chrome.map(e => ({ ...e, lineNumber: undefined }))
+    );
+    assert.ok(chrome.every(e => e.url && typeof e.lineNumber === 'number'));
+  });
+
   test('stopping ends the reports', async () => {
     for (const side of [t.chrome, t.ours]) {
       await side.send('Log.stopViolationsReport');
@@ -103,5 +120,59 @@ describe('Log.startViolationsReport', () => {
     );
     await new Promise(r => setTimeout(r, 300));
     assert.deepEqual(await t.ours.events('Log.entryAdded'), await t.chrome.events('Log.entryAdded'));
+  });
+});
+
+describe('Log.startViolationsReport in a parsed inline script', () => {
+  test('is placed in the document, at its load URL, after a history change', async () => {
+    assert.ok(env);
+    const page = await env.browser.newPage();
+    try {
+      await page.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/violation-inline.html?cacheable#start');
+      const cdp = await page.createCDPSession();
+      const chromeEntries: { url?: string; lineNumber?: number; text: string }[] = [];
+      cdp.on('Log.entryAdded', ({ entry }) => {
+        if (entry.source === 'violation')
+          chromeEntries.push({ url: entry.url, lineNumber: entry.lineNumber, text: entry.text });
+      });
+      await cdp.send('Log.enable');
+      await cdp.send('Log.startViolationsReport', { config: [...CONFIG] });
+      await page.addScriptTag({ path: CDP_BUNDLE });
+      await page.evaluate(
+        async config => {
+          const session = window.DevtoolsAnywhere.createCdpSession();
+          window.__ours = [];
+          session.onMessage(m => {
+            const msg: { method?: string; params: unknown } = JSON.parse(m);
+            if (msg.method) window.__ours.push({ method: msg.method, params: msg.params });
+          });
+          await session.call('Log.startViolationsReport', { config });
+        },
+        [...CONFIG]
+      );
+      // The inline script keeps the document's load URL: the page's own URL changing does not move it.
+      await page.evaluate(`history.pushState(null, '', '/elsewhere')`);
+      await page.click('p');
+      const ours = async () =>
+        (
+          (await page.evaluate(() => window.__ours.map(e => e.params))) as {
+            entry: { source: string; url?: string; lineNumber?: number; text: string };
+          }[]
+        )
+          .map(p => p.entry)
+          .filter(e => e.source === 'violation')
+          .map(e => ({ url: e.url, lineNumber: e.lineNumber, text: e.text }));
+      for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 20))) {
+        if (chromeEntries.length && (await ours()).length) break;
+      }
+      const round = (e: { url?: string; lineNumber?: number; text: string }) => ({
+        ...e,
+        text: e.text.replace(/\d+ms$/, ''),
+      });
+      assert.deepEqual((await ours()).map(round), chromeEntries.map(round));
+      assert.equal(chromeEntries[0]?.lineNumber, 12);
+    } finally {
+      await page.close();
+    }
   });
 });

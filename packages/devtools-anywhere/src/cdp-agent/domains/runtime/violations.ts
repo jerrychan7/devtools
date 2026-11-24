@@ -11,6 +11,8 @@ interface ScriptTiming {
   sourceURL: string;
   /** Where the invoked function starts in its script, in characters; -1 when unknown. */
   sourceCharPosition?: number;
+  /** The invoked function's name; '' for an anonymous one. */
+  sourceFunctionName?: string;
 }
 
 function isScriptTiming(value: unknown): value is ScriptTiming {
@@ -48,8 +50,33 @@ function handlerName({ invokerType, invoker }: ScriptTiming): string | undefined
   return undefined;
 }
 
-/** Loads a script's text again, without showing on Network; rejects when it cannot. */
+/** Reads a source the page loaded, without showing on Network; rejects when it cannot. */
 export type SourceLoader = (url: string) => Promise<string>;
+
+/**
+ * A {@link SourceLoader} that only reads the HTTP cache, with `fetch` (the probe's unhooked one): a
+ * miss fails rather than asking the server again (with the user's cookies). `only-if-cached` needs a
+ * same-origin request, so another origin's script fails too.
+ */
+export function cachedSource(fetch: (url: string, init: RequestInit) => Promise<Response>): SourceLoader {
+  return async url => {
+    const res = await fetch(url, { cache: 'only-if-cached', mode: 'same-origin', credentials: 'same-origin' });
+    if (!res.ok) throw new Error(`${url}: ${res.status}`);
+    return res.text();
+  };
+}
+
+/** How long an entry waits for its script's source before it goes out without a line. */
+const LOAD_TIMEOUT = 1000;
+/** Sources whose line starts are kept, the least recently used dropped first. */
+const MAX_SOURCES = 8;
+
+interface Source {
+  text: string;
+  starts: number[];
+}
+
+const withoutFragment = (url: string) => url.replace(/#.*$/s, '');
 
 /** Where each line starts in a source, in characters. */
 function lineStarts(text: string): number[] {
@@ -75,10 +102,11 @@ function lineAt(starts: number[], offset: number): number {
  * reflows, from the scripts `long-animation-frame` entries attribute their time to. Like Chrome, a
  * handler over its threshold is `'<name>' handler took <n>ms`, a reflow `Forced reflow while
  * executing JavaScript took <n>ms`. A handler's entry carries, as in Chrome, its script's URL and the
- * 0-based line its function starts on: the entry's character offset mapped through the script's text,
- * loaded once per URL with `loadSource`. Without it (no loader, the load fails, an inline script
- * whose text the page cannot place, an offset of -1) the entry has the URL alone, or nothing. Chrome
- * puts no location on a forced reflow, nor a stack trace on either.
+ * 0-based line its function starts on (see lineOf): the entry's character offset mapped through the
+ * script's text, read with `loadSource` (the last few kept). Without it (no loader, not cached, a
+ * load slower than LOAD_TIMEOUT, an inline script that cannot be told apart, an offset of -1) the
+ * entry has the URL alone, or nothing. Chrome puts no location on a forced reflow, nor a stack trace
+ * on either.
  */
 export function registerViolations(session: CdpSession, win: Window, loadSource?: SourceLoader) {
   let observer: PerformanceObserver | null = null;
@@ -87,27 +115,84 @@ export function registerViolations(session: CdpSession, win: Window, loadSource?
     observer = null;
   });
 
-  /** Line starts per script URL; null when the source cannot be read. Kept for the page's lifetime. */
-  const lines = new Map<string, Promise<number[] | null>>();
-  /** Entries go out in the order they were seen, whether or not a source had to be loaded first. */
+  /** Text and line starts per source URL, the most recently used last; null when it cannot be read. */
+  const sources = new Map<string, Promise<Source | null>>();
+  /** Entries go out in the order they were seen, each waiting at most LOAD_TIMEOUT for a source. */
   let queue: Promise<unknown> = Promise.resolve();
+  /** Bumped on reset: entries still waiting then are dropped. */
+  let generation = 0;
+  session.onReset(() => {
+    sources.clear();
+    generation++;
+  });
 
-  async function lineOf(script: ScriptTiming): Promise<number | undefined> {
-    const { sourceURL: url, sourceCharPosition: offset } = script;
-    // An inline script's URL is its document's: its offset is into a text the page cannot place.
-    if (!url || !loadSource || typeof offset !== 'number' || offset < 0 || url === win.location.href) return undefined;
-    let starts = lines.get(url);
-    if (!starts) {
-      starts = loadSource(url).then(lineStarts, () => null);
-      lines.set(url, starts);
+  /** The document's URL when it loaded, without fragment: a history change does not move its scripts. */
+  const navigation = win.performance.getEntriesByType('navigation')[0];
+  const documentUrl = withoutFragment(navigation?.name || win.location.href);
+
+  function sourceOf(url: string): Promise<Source | null> {
+    let source = sources.get(url);
+    if (source) sources.delete(url);
+    else
+      source = loadSource
+        ? loadSource(url).then(
+            text => ({ text, starts: lineStarts(text) }),
+            () => null
+          )
+        : Promise.resolve(null);
+    sources.set(url, source);
+    for (const old of sources.keys()) {
+      if (sources.size <= MAX_SOURCES) break;
+      sources.delete(old);
     }
-    const table = await starts;
-    return table ? lineAt(table, offset) : undefined;
+    return source;
+  }
+
+  /**
+   * The inline script (no `src`) an offset of a handler named `name` is into: the only one whose text
+   * has a parameter list there, right after that name (`function name(`) unless anonymous.
+   */
+  function inlineScript(offset: number, name: string): HTMLScriptElement | undefined {
+    const candidates = [...win.document.scripts].filter(
+      el =>
+        !el.src &&
+        // The offset is at the function's parameter list.
+        el.text[offset] === '(' &&
+        (!name || el.text.slice(offset - name.length, offset) === name)
+    );
+    return candidates.length === 1 ? candidates[0] : undefined;
+  }
+
+  /**
+   * Like Chrome, the 0-based line the handler starts on: in its file for a script file; in the
+   * document for a script parsed with it (whose URL is the document's at load, without fragment);
+   * in its own text for an added one (which has no URL).
+   */
+  async function lineOf(script: ScriptTiming): Promise<number | undefined> {
+    const { sourceURL: url, sourceCharPosition: offset, sourceFunctionName: name = '' } = script;
+    if (typeof offset !== 'number' || offset < 0) return undefined;
+    if (!url) {
+      const el = inlineScript(offset, name);
+      return el ? lineAt(lineStarts(el.text), offset) : undefined;
+    }
+    if (url === documentUrl) {
+      const el = inlineScript(offset, name);
+      if (!el) return undefined;
+      const html = await sourceOf(url);
+      const at = html ? html.text.indexOf(el.text) : -1;
+      // A text found twice in the document cannot be placed.
+      if (!html || at < 0 || html.text.includes(el.text, at + 1)) return undefined;
+      return lineAt(html.starts, at + offset);
+    }
+    const source = await sourceOf(url);
+    return source ? lineAt(source.starts, offset) : undefined;
   }
 
   /** Emits a `[Violation]` entry; with `script`, at that script's handler, as Chrome does. */
   function report(text: string, end: number, script?: ScriptTiming) {
-    const emit = (lineNumber?: number) =>
+    const at = generation;
+    const emit = (lineNumber?: number) => {
+      if (at !== generation) return;
       session.emit('Log.entryAdded', {
         entry: {
           source: 'violation',
@@ -118,8 +203,10 @@ export function registerViolations(session: CdpSession, win: Window, loadSource?
           ...(lineNumber !== undefined ? { lineNumber } : {}),
         },
       } satisfies Protocol.Log.EntryAddedEvent);
-    const line = script ? lineOf(script) : Promise.resolve(undefined);
-    queue = queue.then(() => line).then(emit, () => emit());
+    };
+    const line = script ? lineOf(script) : undefined;
+    const timeout = () => new Promise<undefined>(resolve => win.setTimeout(resolve, LOAD_TIMEOUT));
+    queue = queue.then(() => (line ? Promise.race([line, timeout()]) : undefined)).then(emit, () => emit());
   }
 
   session.register('Log', {
