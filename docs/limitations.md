@@ -39,6 +39,7 @@ Support, in the table below: "Supported" works as in Chrome; "Partly supported" 
 | Emulated safe area insets | Partly supported | `env(safe-area-inset-*)` [read through custom properties in the page's style sheets and style attributes](#safe-area-insets) |
 | Vision deficiencies | Supported | Chrome's SVG filters, as the backdrop filter of a transparent mask in the top layer: the page's own `filter` on `<html>` stays and `getComputedStyle` sees nothing; dialogs, popovers and full-screen elements the page opens later are put under the mask at once, the embedded panel stays above it (after a modal dialog the page opened, it shows but is inert with the page, so the mouse cannot reach it; without the filter the dialog covers it). Not filtered: the browser's own pickers (`<select>` lists, date pickers, a customizable select's `::picker`) and top-layer elements in closed declarative shadow roots, which neither the page nor we can reach. Differences from Chrome: same-origin iframes are filtered with the page in one pass rather than each on its own, the blur does not fade out at the viewport's edges (about 4px: a backdrop filter repeats the edge pixels, and growing the mask past the viewport changes nothing) |
 | Layout overlays | Partly supported | Grid, flex, container query, scroll-snap, isolation, hinge, display cutout and frame overlays, [drawn approximately](#layout-overlays) |
+| Dedicated workers | Partly supported | [Attached as `worker` targets](#dedicated-workers), without breakpoints |
 | Network conditions | Partly supported | [For the requests the probe hooks, and in shell mode the Service Worker's](#network-conditions); no throttling, no `User-Agent` header |
 | Accessibility tree | Partly supported | The Accessibility pane and the `Accessibility` commands, [computed in the page](#accessibility) by `accessibility.js` |
 | Application panel | Partly supported | IndexedDB, Cache Storage and service workers, [with gaps](#application-panel) |
@@ -254,6 +255,19 @@ Not merged (off, or no probe in it):
 - **Why**: a page cannot reach a cross-origin iframe's document.
 - **Same as Chrome**: `DOM.scrollIntoViewIfNeeded` in a cross-origin iframe scrolls the parent pages on too.
 - **`DOM.scrollIntoViewIfNeeded`**: the parent pages are scrolled asynchronously, after the answer.
+
+<a id="dedicated-workers"></a>
+
+### Dedicated workers
+
+- **Chrome**: debugs each dedicated worker as a `worker` target, with breakpoints.
+- **devtools-anywhere**: the page's same-origin workers, and those of its same-origin iframes, are started with a small agent and attached as `worker` targets: console, evaluation, requests, network conditions and Sources, held while a client waits for them as in Chrome. What a page cannot do:
+- **Breakpoints**: a worker does not pause. Why: as in the page, the agent runs in the worker's own thread.
+- **Pages whose CSP header leaves out the agent's URL** (outside shell mode): each worker started costs one extra `securitypolicyviolation` event and console error naming `devtools-anywhere-worker.js` (and a report, with `report-uri`), then the page gets the browser's own worker, without the agent. Why: a page cannot read its own response headers without a request, and a blocked worker is only known after the violation. In shell mode the Service Worker passes the headers on, so this does not happen.
+- **Events the probe passes on**: errors and messages fired on the page's `Worker` for a fallback worker, a script that fails, or a module worker's early messages have `isTrusted` false. Why: script can only dispatch untrusted events.
+- **Module workers**: their global gets its own `addEventListener` and `onmessage`. Why: deleting them breaks the module's `onmessage = …` in V8.
+- **When the probe comes from another origin** (a CDN): workers start without the agent. Why: a worker's script must be same-origin with the page.
+- **Targets**: `Target.getTargets` lists the page, its iframes and its workers, not other tabs. Why: a page cannot see other tabs.
 
 <a id="network"></a>
 

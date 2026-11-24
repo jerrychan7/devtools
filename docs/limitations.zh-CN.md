@@ -39,6 +39,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 | 模拟安全区 | 部分支持 | [在页面的样式表和 style 属性里，通过自定义属性读取](#safe-area-insets) `env(safe-area-inset-*)` |
 | 色觉缺陷模拟 | 完整支持 | 和 Chrome 相同的 SVG 滤镜，作为顶层（top layer）里一个透明遮罩的 backdrop-filter：页面自己在 `<html>` 上的 `filter` 保留，`getComputedStyle` 看不到；页面之后打开的 dialog、popover、全屏元素会立即被压回遮罩之下，内嵌面板保持在遮罩之上（页面先打开 modal dialog 时，面板显示在遮罩之上但随页面一起 inert，鼠标点不到；不开滤镜时面板本来就被 modal 盖住）。滤不到：浏览器自己的弹层（`<select>` 下拉、日期选择器、customizable select 的 `::picker`）和 closed 声明式 shadow root 里的顶层元素（页面和我们都拿不到）。与 Chrome 的差异：同源 iframe 和页面一起滤一次，而不是各滤各的；模糊在视口边缘不向外淡出（约 4px：backdrop-filter 会重复边缘像素，把遮罩外扩到视口之外也不变） |
 | 布局叠加层 | 部分支持 | Grid、Flex、容器查询、scroll-snap、隔离、铰链、刘海和 frame 叠加层，[按计算样式近似绘制](#layout-overlays) |
+| 专用 Worker | 部分支持 | [作为 `worker` 目标接入](#dedicated-workers)，没有断点 |
 | 网络条件 | 部分支持 | [对探针拦截的请求生效，外壳模式下还有 Service Worker 经手的请求](#network-conditions)；不支持限速，改不了 `User-Agent` 请求头 |
 | 无障碍树 | 部分支持 | Accessibility 窗格和 `Accessibility` 命令，由 `accessibility.js` [在页面里算出](#accessibility) |
 | Application 面板 | 部分支持 | IndexedDB、Cache Storage 和 Service Worker，[有缺口](#application-panel) |
@@ -254,6 +255,19 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **原因**：页面拿不到跨域 iframe 的文档。
 - **与 Chrome 相同**：跨域 iframe 里的 `DOM.scrollIntoViewIfNeeded` 会继续滚动父页面。
 - **`DOM.scrollIntoViewIfNeeded`**：父页面在应答之后异步滚动。
+
+<a id="dedicated-workers"></a>
+
+### 专用 Worker
+
+- **Chrome**：每个专用 Worker 作为 `worker` 目标调试，支持断点。
+- **devtools-anywhere**：页面及其同源 iframe 的同源 Worker 会带着一个小 agent 启动，作为 `worker` 目标接入：Console、求值、请求、网络条件和 Sources；客户端等待调试器时与 Chrome 一样先挂起 Worker。页面做不到的：
+- **断点**：Worker 不会暂停。原因：和页面一样，agent 运行在 Worker 自己的线程里。
+- **CSP 响应头没有放行 agent 地址的页面**（外壳模式之外）：每启动一个 Worker，会多出一次 `securitypolicyviolation` 事件和一条控制台错误，指向 `devtools-anywhere-worker.js`（设了 `report-uri` 时还有一份报告），随后页面拿到的是浏览器原生的 Worker，不带 agent。原因：页面不发请求就读不到自己的响应头，Worker 被拦也只能在违规发生后才知道。外壳模式下 Service Worker 会把响应头交给探针，不会出现这种情况。
+- **探针转发的事件**：退回原生 Worker、脚本加载失败、module Worker 早到的消息，这些在页面的 `Worker` 上触发的错误和消息，`isTrusted` 为 false。原因：脚本只能派发不可信的事件。
+- **module Worker**：它的全局对象上会多出自有的 `addEventListener` 和 `onmessage`。原因：删掉它们会让模块里的 `onmessage = …` 在 V8 中失效。
+- **探针来自其他源时**（如 CDN）：Worker 不带 agent 启动。原因：Worker 脚本必须与页面同源。
+- **目标列表**：`Target.getTargets` 只列出页面、它的 iframe 和 Worker，不包括其他标签页。原因：页面看不到其他标签页。
 
 <a id="network"></a>
 
