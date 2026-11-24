@@ -78,10 +78,22 @@ describe('Audits', () => {
         <label data-k="byname" for="q">z</label>
         <label data-k="nested">n<input name="n"></label>
       </form>\`)`);
-    const chrome = await issuesOf(t.chrome, 'GenericIssue', 7);
-    await new Promise(r => setTimeout(r, 300));
-    const ours = await issuesOf(t.ours, 'GenericIssue', 7);
-    assert.deepEqual(diffSubset(VOLATILE_DETAILS(ours), VOLATILE_DETAILS(chrome)), []);
+    // Chrome reports each of the 8 once per scan of the page, in batches: wait for all 8 on both
+    // sides, as distinct issues, rather than for a count that a partial batch can reach.
+    const distinct = async (side: Side) => {
+      const all = VOLATILE_DETAILS(await issuesOf(side, 'GenericIssue', 8)) as unknown[];
+      return [...new Map(all.map(issue => [JSON.stringify(issue), issue])).values()];
+    };
+    const chrome = await until(
+      async () => ((await distinct(t.chrome)).length >= 8 ? distinct(t.chrome) : undefined),
+      '8 distinct form issues in Chrome'
+    );
+    const ours = await until(
+      async () => ((await distinct(t.ours)).length >= 8 ? distinct(t.ours) : undefined),
+      '8 distinct form issues'
+    );
+    assert.equal(ours.length, chrome.length);
+    assert.deepEqual(diffSubset(ours, chrome), []);
   });
 
   test('deprecations match Chrome, but for where the API was called', async () => {

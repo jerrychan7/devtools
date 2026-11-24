@@ -11,7 +11,7 @@ setUpAndTearDown(
   () => env?.close()
 );
 
-/** One side's form issues, each as `errorType data-k attribute`, sorted. */
+/** One side's distinct form issues, each as `errorType data-k attribute`, sorted. */
 async function formIssues(side: Side): Promise<string[]> {
   const out = [];
   for (const { issue } of await side.events('Audits.issueAdded')) {
@@ -25,20 +25,22 @@ async function formIssues(side: Side): Promise<string[]> {
     });
     out.push(`${generic.errorType} ${String(result.value)} ${generic.violatingNodeAttribute ?? ''}`);
   }
-  return out.sort();
+  return [...new Set(out)].sort();
 }
 
-/** Waits until both sides report `count` form issues, then returns them. */
+/**
+ * Waits until both sides report the same `count` or more distinct form issues (Chrome reports
+ * them in batches, and again on later scans), then returns them.
+ */
 async function both(t: TestPage, count: number) {
+  let chrome: string[] = [];
+  let ours: string[] = [];
   for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
-    const chrome = await formIssues(t.chrome);
-    const ours = await formIssues(t.ours);
-    if (chrome.length >= count && ours.length >= count) {
-      await new Promise(r => setTimeout(r, 300));
-      return { chrome: await formIssues(t.chrome), ours: await formIssues(t.ours) };
-    }
+    chrome = await formIssues(t.chrome);
+    ours = await formIssues(t.ours);
+    if (chrome.length >= count && JSON.stringify(ours) === JSON.stringify(chrome)) break;
   }
-  return { chrome: await formIssues(t.chrome), ours: await formIssues(t.ours) };
+  return { chrome, ours };
 }
 
 describe('Audits form issues', () => {
@@ -81,6 +83,25 @@ describe('Audits form issues', () => {
         <select data-k="wb-select" name="w11" autocomplete="cityname"></select>
       </form>\`)`);
     const { chrome, ours } = await both(t, 15);
+    assert.equal(chrome.length, 15);
+    assert.deepEqual(ours, chrome);
+  });
+
+  test('labels are checked once per form, as in Chrome', async () => {
+    // A label naming a control by name is FormLabelForNameError for that control's form and
+    // FormLabelForMatchesNonExistingIdError for every other one; a for that names an element
+    // which is not a control is a missing id.
+    await t.page.evaluate(`document.body.insertAdjacentHTML('beforeend', \`
+      <form><input name="first-form-field"></form>
+      <form><input name="second-form-field"></form>
+      <input name="outside-field">
+      <div id="not-a-control"></div>
+      <label data-k="for-name" for="second-form-field">a</label>
+      <label data-k="for-div" for="not-a-control">b</label>
+      <label data-k="for-id" for="real"><span>c</span></label><input id="real" name="r">\`)`);
+    const { chrome, ours } = await both(t, 18);
+    assert.ok(chrome.includes('FormLabelForNameError for-name for'));
+    assert.ok(chrome.includes('FormLabelForMatchesNonExistingIdError for-name for'));
     assert.deepEqual(ours, chrome);
   });
 });
