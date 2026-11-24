@@ -293,6 +293,7 @@ export function viewProbe(probe: Probe): ProbeView {
     fetch: probe.fetch,
     hookNetwork: probe.hookNetwork,
     tools: probe.tools,
+    workers: probe.workers,
     bodyLimits(totalSize, resourceSize) {
       maxTotal = totalSize;
       maxResource = resourceSize;

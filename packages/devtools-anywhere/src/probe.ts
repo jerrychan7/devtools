@@ -50,6 +50,7 @@ import {
   setShellScriptUrl,
   storeShellConfig,
 } from './cdp-agent/probe';
+import { hookWorkers } from './cdp-agent/probe/workers';
 import type { DevtoolsAnywhereApi } from './api';
 import { BUNDLE_SCRIPT, PROBE_SCRIPT } from './embedder';
 import type { ProbeScriptAttributes } from './probe-script';
@@ -114,6 +115,8 @@ if (bundle && frontend && window === top && !readShellConfig() && shellByDefault
 }
 
 const probe = installProbe();
+// Dedicated workers get an agent of their own, from next to the bundle (cdp-agent/probe/workers.ts).
+if (bundle && !probe.workers) probe.workers = hookWorkers(window, bundle);
 // The probe's own request is DevTools', not the page's: left out of the Network panel.
 if (script?.src) probe.ownUrls.add(script.src);
 /** Whether this is the shell's top window, its document replaced with the shell by installProbe(). */

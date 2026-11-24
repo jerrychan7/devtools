@@ -1,3 +1,4 @@
+import type { WorkerRegistry } from './workers';
 import type { NativeTable } from './natives';
 
 /** Global key the probe is installed under, so the CDP agent can find an earlier probe. */
@@ -326,6 +327,11 @@ export interface Probe {
    * already hooked (one kept across a navigation), it only replaces `frame`.
    */
   hookNetwork(win: Window & typeof globalThis, frame: () => FrameTag): void;
+  /**
+   * The dedicated workers the page started with the worker agent in front of its script (workers.ts).
+   * Undefined when the probe has no bundle next to it, or from an older probe.
+   */
+  workers?: WorkerRegistry | undefined;
   /** WebMCP tools registered with `document.modelContext.registerTool`, by name. */
   tools: Map<string, ToolRecord>;
   /**
