@@ -50,46 +50,61 @@ const isEmpty = (value: unknown) =>
 const field = (params: unknown, name: string): unknown =>
   typeof params === 'object' && params !== null ? Reflect.get(params, name) : undefined;
 
+/** Whether a command's (or a rule's) `offline` is true. */
+const offline = (params: unknown) => field(params, 'offline') === true;
+
+/** Network conditions' slots, which emulateNetworkConditions sets both of. */
+const REQUESTS = 'requests';
+const ON_LINE = 'onLine';
+
 /**
- * The other settings of a session Chrome keeps across reloads (measured): each command's slot,
- * where a later one replaces it (Network's and Emulation's user agent are one override, and so
- * are offline's commands), and whether its params turn the setting off, which is then not kept.
- * Chrome has two of the last (the conditions of requests: emulateNetworkConditions and its rules;
- * navigator.onLine: emulateNetworkConditions and overrideNetworkState), the page's agent one
- * offline state, the last set: the slot is the agent's, so that a new instance has what the last
- * one had. Kept too, with nothing of the page's to re-send: touch emulation, focus emulation and
- * the auto dark mode (no-ops or rejected here).
+ * The other settings of a session Chrome keeps across reloads (measured): each command's slots,
+ * where a later one replaces it (Network's and Emulation's user agent are one override), and for
+ * each whether its params turn the setting off, which is then not kept. Network conditions are
+ * two settings in Chrome: which requests fail as offline (emulateNetworkConditions and its rules,
+ * emulateNetworkConditionsByRule) and what navigator.onLine says (emulateNetworkConditions and
+ * overrideNetworkState). Kept too, with nothing of the page's to re-send: touch emulation, focus
+ * emulation and the auto dark mode (no-ops or rejected here).
  */
-const KEPT = new Map<string, { slot: string; off: (params: unknown) => boolean }>(
+const KEPT = new Map<string, Record<string, (params: unknown) => boolean>>(
   Object.entries({
     'Network.setBlockedURLs': {
-      slot: 'blocked',
-      off: params => isEmpty(field(params, 'urls')) && isEmpty(field(params, 'urlPatterns')),
+      blocked: params => isEmpty(field(params, 'urls')) && isEmpty(field(params, 'urlPatterns')),
     },
-    'Network.setExtraHTTPHeaders': { slot: 'headers', off: params => isEmpty(field(params, 'headers')) },
-    'Network.setCacheDisabled': { slot: 'cache', off: params => field(params, 'cacheDisabled') !== true },
-    'Network.emulateNetworkConditions': { slot: 'offline', off: params => field(params, 'offline') !== true },
-    'Network.overrideNetworkState': { slot: 'offline', off: params => field(params, 'offline') !== true },
+    'Network.setExtraHTTPHeaders': { headers: params => isEmpty(field(params, 'headers')) },
+    'Network.setCacheDisabled': { cache: params => field(params, 'cacheDisabled') !== true },
+    'Network.emulateNetworkConditions': {
+      [REQUESTS]: params => !offline(params),
+      [ON_LINE]: params => !offline(params),
+    },
+    'Network.overrideNetworkState': { [ON_LINE]: params => !offline(params) },
+    // A rule's offline fails the requests matching it, the top-level one those matching any rule.
     'Network.emulateNetworkConditionsByRule': {
-      slot: 'offline',
-      off: params => {
+      [REQUESTS]: params => {
         const rules = field(params, 'matchedNetworkConditions');
-        const offline = Array.isArray(rules) && rules.some(rule => field(rule, 'offline') === true);
-        return field(params, 'offline') !== true && !offline;
+        return !Array.isArray(rules) || !rules.some(rule => offline(rule) || offline(params));
       },
     },
-    'Network.setUserAgentOverride': { slot: 'userAgent', off: params => isEmpty(field(params, 'userAgent')) },
-    'Emulation.setUserAgentOverride': { slot: 'userAgent', off: params => isEmpty(field(params, 'userAgent')) },
+    'Network.setUserAgentOverride': { userAgent: params => isEmpty(field(params, 'userAgent')) },
+    'Emulation.setUserAgentOverride': { userAgent: params => isEmpty(field(params, 'userAgent')) },
     'Emulation.setEmulatedMedia': {
-      slot: 'media',
-      off: params => isEmpty(field(params, 'media')) && isEmpty(field(params, 'features')),
+      media: params => isEmpty(field(params, 'media')) && isEmpty(field(params, 'features')),
     },
-    'Emulation.setEmulatedVisionDeficiency': { slot: 'vision', off: params => field(params, 'type') === 'none' },
-    'Emulation.setSafeAreaInsetsOverride': { slot: 'safeArea', off: params => isEmpty(field(params, 'insets')) },
-    'Emulation.setEmitTouchEventsForMouse': { slot: 'emitTouch', off: params => field(params, 'enabled') !== true },
-    'Network.enableReportingApi': { slot: 'reporting', off: params => field(params, 'enable') !== true },
+    'Emulation.setEmulatedVisionDeficiency': { vision: params => field(params, 'type') === 'none' },
+    'Emulation.setSafeAreaInsetsOverride': { safeArea: params => isEmpty(field(params, 'insets')) },
+    'Emulation.setEmitTouchEventsForMouse': { emitTouch: params => field(params, 'enabled') !== true },
+    'Network.enableReportingApi': { reporting: params => field(params, 'enable') !== true },
   })
 );
+
+/** The command turning off each slot that a command of two slots sets, which sets that slot alone. */
+const SLOT_OFF: Record<string, { method: string; params: unknown }> = {
+  [REQUESTS]: { method: 'Network.emulateNetworkConditionsByRule', params: { matchedNetworkConditions: [] } },
+  [ON_LINE]: {
+    method: 'Network.overrideNetworkState',
+    params: { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+  },
+};
 
 /** A DevTools frontend, as far as the relay is concerned. */
 export interface Client {
@@ -254,11 +269,12 @@ export abstract class RelayCore {
       const kept = session.keeping.get(id);
       if (kept) {
         session.keeping.delete(id);
-        const { slot, off } = KEPT.get(kept.method) ?? { slot: '', off: () => true };
         if (message?.result !== undefined) {
-          // The latest last: replayed in the order set.
-          session.kept.delete(slot);
-          if (!off(kept.params)) session.kept.set(slot, kept);
+          for (const [slot, off] of Object.entries(KEPT.get(kept.method) ?? {})) {
+            // The latest last: replayed in the order set.
+            session.kept.delete(slot);
+            if (!off(kept.params)) session.kept.set(slot, kept);
+          }
         }
       }
     }
@@ -376,6 +392,24 @@ export abstract class RelayCore {
     this.send(session, JSON.stringify({ id: RELAY_ID_PREFIX + ++this.seq, method, params }));
   }
 
+  /**
+   * Sends a new page instance the session's kept settings, in the order set, each once (one may
+   * hold two slots). One also setting a slot whose setting was turned off since (an
+   * emulateNetworkConditions offline, navigator.onLine set online again) is followed by that off.
+   */
+  private replayKept(session: Session) {
+    const sent = new Set<{ method: string; params: unknown }>();
+    for (const kept of session.kept.values()) {
+      if (sent.has(kept)) continue;
+      sent.add(kept);
+      this.command(session, kept.method, kept.params);
+    }
+    for (const [slot, off] of Object.entries(SLOT_OFF)) {
+      if (session.kept.has(slot)) continue;
+      if ([...sent].some(kept => slot in (KEPT.get(kept.method) ?? {}))) this.command(session, off.method, off.params);
+    }
+  }
+
   /** Sends the instance back from the back/forward cache the `enable`s answered while it was away. */
   private resend(session: Session) {
     const held = this.sendHeld(session);
@@ -441,7 +475,7 @@ export abstract class RelayCore {
         })
       );
     // The settings first: Chrome's new document has them from its start.
-    for (const { method, params } of session.kept.values()) this.command(session, method, params);
+    this.replayKept(session);
     const held = this.sendHeld(session);
     for (const [method, params] of enabled) {
       if (held && method === HELD_ENABLE) continue;

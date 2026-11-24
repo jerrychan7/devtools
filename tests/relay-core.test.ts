@@ -156,6 +156,7 @@ test('a device metrics override cleared before its answer is not sent to a new p
   assert.ok(!relay.delivered.some(body => body.includes('Emulation.setDeviceMetricsOverride')));
 });
 
+type Command = [string, object];
 const methods = (messages: string[]) =>
   json(messages).map(message => [Reflect.get(Object(message), 'method'), Reflect.get(Object(message), 'params')]);
 
@@ -194,12 +195,12 @@ test('a new page instance is sent, before the enables, the settings Chrome keeps
     ['Network.enableReportingApi', { enable: true }],
     ['Network.enable', {}],
   ]);
-  // Turned off, they are not sent again (offline by the other command of its slot); one the page
+  // Turned off, they are not sent again; one the page
   // never took, sent while it was away, is not either.
   take('Network.setBlockedURLs', { urls: [] });
   take('Network.setExtraHTTPHeaders', { headers: {} });
   take('Network.setCacheDisabled', { cacheDisabled: false });
-  take('Network.overrideNetworkState', { offline: false, ...conditions });
+  take('Network.emulateNetworkConditions', { offline: false, ...conditions });
   take('Network.setUserAgentOverride', { userAgent: '' });
   take('Emulation.setEmulatedMedia', { media: '', features: [] });
   take('Emulation.setEmitTouchEventsForMouse', { enabled: false });
@@ -209,4 +210,56 @@ test('a new page instance is sent, before the enables, the settings Chrome keeps
   relay.delivered.length = 0;
   relay.say('l3');
   assert.deepEqual(methods(relay.delivered), [['Network.enable', {}]]);
+});
+
+test('network conditions are two settings, as in Chrome: failing requests, and navigator.onLine', () => {
+  const conditions = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+  const emulate = (offline: boolean): Command => ['Network.emulateNetworkConditions', { offline, ...conditions }];
+  const override = (offline: boolean): Command => ['Network.overrideNetworkState', { offline, ...conditions }];
+  const rules = (offline: boolean): Command => [
+    'Network.emulateNetworkConditionsByRule',
+    { matchedNetworkConditions: offline ? [{ urlPattern: '*://*:*/api/*', offline, ...conditions }] : [] },
+  ];
+  const cases: [Command[], Command[]][] = [
+    // The rules stay when navigator.onLine is set online.
+    [[rules(true), override(false)], [rules(true)]],
+    // navigator.onLine stays offline when rules replace which requests fail.
+    [
+      [emulate(true), rules(true)],
+      [emulate(true), rules(true)],
+    ],
+    [
+      [emulate(true), rules(false)],
+      [emulate(true), rules(false)],
+    ],
+    [
+      [emulate(true), override(false)],
+      [emulate(true), override(false)],
+    ],
+    [[override(true), emulate(false)], []],
+    [
+      [override(true), rules(true)],
+      [override(true), rules(true)],
+    ],
+    [[rules(true), emulate(false)], []],
+    [
+      [rules(true), override(true)],
+      [rules(true), override(true)],
+    ],
+    [
+      [emulate(true), override(true)],
+      [emulate(true), override(true)],
+    ],
+  ];
+  for (const [taken, resent] of cases) {
+    const relay = new PageRelay();
+    relay.say('l1');
+    for (const [id, [method, params]] of taken.entries()) {
+      relay.fromClient({ id, method, params });
+      relay.fromPage({ id, result: {} });
+    }
+    relay.delivered.length = 0;
+    relay.say('l2');
+    assert.deepEqual(methods(relay.delivered), resent, JSON.stringify(taken));
+  }
 });
