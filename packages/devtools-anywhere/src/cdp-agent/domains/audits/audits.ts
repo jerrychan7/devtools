@@ -255,6 +255,9 @@ export function registerAudits({ session, nodes, frames, probe }: Context) {
     mutations = null;
     stopRoots?.();
     stopRoots = null;
+    // A scan still pending would run for no session.
+    win.clearTimeout(scan);
+    scan = 0;
   }
 
   session.onReset(stop);
@@ -280,8 +283,6 @@ export function registerAudits({ session, nodes, frames, probe }: Context) {
 
     disable() {
       stop();
-      win.clearTimeout(scan);
-      scan = 0;
     },
   });
 }
