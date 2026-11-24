@@ -280,10 +280,16 @@ async function handle(event: FetchEvent, probeUrl: string): Promise<Response> {
         client.postMessage(details);
       // A failed iframe navigation has an entry in its parent's document, which made the request (its referrer)
       // when the parent navigates it: the tab's documents at that URL are told.
-      if (navigation)
-        for (const c of await self.clients.matchAll({ type: 'window' }))
-          if (c.url === request.referrer && c.frameType !== 'top-level' && clientTabs.get(c.id) === tab)
-            c.postMessage(details);
+      if (navigation) {
+        const own = event.clientId ? await self.clients.get(event.clientId) : undefined;
+        // The frame's document before it (its client: measured on Chrome 159), when it navigated itself: there is
+        // no entry for the request in its parent then, and that document records it as its frame's (probe/network.ts).
+        if (own && own.url === request.referrer) own.postMessage({ ...details, navigation: true });
+        else
+          for (const c of await self.clients.matchAll({ type: 'window' }))
+            if (c.url === request.referrer && c.frameType !== 'top-level' && clientTabs.get(c.id) === tab)
+              c.postMessage(details);
+      }
       return Response.error();
     }
   }

@@ -206,9 +206,27 @@ function observeResources(sink: NetworkSink, w: Realm, listen: Listen, serviceWo
     container.addEventListener('message', event => {
       const data: unknown = event.data;
       if (!data || typeof data !== 'object' || !isOurs(event.source)) return;
-      const { type, url, requestHeaders, status, statusText, responseHeaders, errorText, blockedReason } =
+      const { type, url, requestHeaders, status, statusText, responseHeaders, errorText, blockedReason, navigation } =
         data as Record<string, unknown>;
       if (type !== RESPONSE_DETAILS || typeof url !== 'string') return;
+      // This frame's own navigation, failed by the worker: Resource Timing has no entry for it anywhere.
+      if (navigation === true && typeof errorText === 'string') {
+        const time = now();
+        add({
+          requestId: '',
+          type: 'Document',
+          initiatorType: 'navigation',
+          method: 'GET',
+          url,
+          requestHeaders: headers(requestHeaders) ?? {},
+          startTime: time,
+          wallTime: Date.now(),
+          state: 'failed',
+          errorText,
+          endTime: time,
+        });
+        return;
+      }
       const patch: Partial<ProbeRequest> = {};
       // Failed by the worker (DevTools' conditions): its Resource Timing entry has status 0.
       if (typeof errorText === 'string') {

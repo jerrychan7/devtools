@@ -13,6 +13,8 @@ export interface ResponseDetails {
   /** Set when the worker failed the request (DevTools blocked it, or has the page offline), as Chrome reports it. */
   errorText?: string;
   blockedReason?: 'inspector';
+  /** The failed request is the navigation of the frame of the document told, which it made itself. */
+  navigation?: boolean;
 }
 
 /**
