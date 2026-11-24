@@ -267,6 +267,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **探针转发的事件**：退回原生 Worker、脚本加载失败、module Worker 早到的消息，这些在页面的 `Worker` 上触发的错误和消息，`isTrusted` 为 false。原因：脚本只能派发不可信的事件。
 - **module Worker**：它的全局对象上会多出自有的 `addEventListener` 和 `onmessage`。原因：删掉它们会让模块里的 `onmessage = …` 在 V8 中失效。
 - **探针来自其他源时**（如 CDN）：Worker 不带 agent 启动。原因：Worker 脚本必须与页面同源。
+- **没有引入探针的 iframe 里的 Worker**：它最早的脚本启动的 Worker 不带 agent，之后启动的会接入。原因：从 iframe 的新窗口建好到它的第一个脚本运行之间，父页面没有任何代码能执行。iframe 自己引入了探针时不受影响。
 - **目标列表**：`Target.getTargets` 只列出页面、它的 iframe 和 Worker，不包括其他标签页。原因：页面看不到其他标签页。
 
 <a id="network"></a>

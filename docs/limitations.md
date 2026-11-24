@@ -267,6 +267,7 @@ Not merged (off, or no probe in it):
 - **Events the probe passes on**: errors and messages fired on the page's `Worker` for a fallback worker, a script that fails, or a module worker's early messages have `isTrusted` false. Why: script can only dispatch untrusted events.
 - **Module workers**: their global gets its own `addEventListener` and `onmessage`. Why: deleting them breaks the module's `onmessage = …` in V8.
 - **When the probe comes from another origin** (a CDN): workers start without the agent. Why: a worker's script must be same-origin with the page.
+- **Workers of an iframe without the probe**: those it starts from its first scripts run without the agent; later ones are attached. Why: nothing runs in the parent between the iframe's new window being made and its first script. An iframe that loads the probe itself is covered.
 - **Targets**: `Target.getTargets` lists the page, its iframes and its workers, not other tabs. Why: a page cannot see other tabs.
 
 <a id="network"></a>
