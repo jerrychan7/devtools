@@ -54,7 +54,7 @@ import {
 import { hookWorkers, type WorkerPolicy } from './cdp-agent/probe/workers';
 import { WORKER_SCRIPT } from './cdp-agent/worker/protocol';
 import type { DevtoolsAnywhereApi } from './api';
-import { BUNDLE_SCRIPT, PROBE_SCRIPT } from './embedder';
+import { BUNDLE_SCRIPT, EARLY_SCRIPT, PROBE_SCRIPT } from './embedder';
 import type { ProbeScriptAttributes } from './probe-script';
 import { REWRITE_CACHE, SHELL_QUERY, SHELL_REMOTE } from './shell-messages';
 
@@ -139,12 +139,17 @@ if (bundle) probe.ownUrls.add(new URL(WORKER_SCRIPT, bundle).href);
 if (script?.src) probe.ownUrls.add(script.src);
 /** Whether this is the shell's top window, its document replaced with the shell by installProbe(). */
 const shellTop = window === top && readShellConfig() !== null;
-// Emulation that Chrome keeps across reloads, copied by the agent: the bundle applies it, loaded
-// here before the page's next script (page-api/early.ts). Only while the document is being parsed.
+// Emulation that Chrome keeps across reloads, copied by the agent: the early bundle, next to the
+// bundle and small, applies what scripts see of it, loaded here before the page's next script (the
+// agent takes it over once loaded: page-api/early.ts). Only while the document is being parsed. Were
+// the browser to block it (a cross-site script written on a slow network), the agent applies it later.
 try {
-  if (bundle && !shellTop && document.readyState === 'loading' && sessionStorage.getItem(EMULATION_KEY))
+  if (bundle && !shellTop && document.readyState === 'loading' && sessionStorage.getItem(EMULATION_KEY)) {
+    const early = new URL(EARLY_SCRIPT, bundle).href;
+    probe.ownUrls.add(early);
     // An href has no quote in it.
-    document.write(`<script src="${bundle}"></script>`);
+    document.write(`<script src="${early}"></script>`);
+  }
 } catch {}
 
 /** Whether `event` is a SHELL_REMOTE message from `source`, of this origin, not made up by a script. */

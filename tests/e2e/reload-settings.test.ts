@@ -63,6 +63,7 @@ const STEPS: { commands: Command[]; expected: Partial<Seen> }[] = [
     expected: {
       timeZone: 'Asia/Tokyo',
       locale: 'de-DE',
+      nativeDate: false,
       cookieEnabled: false,
       touchPoints: 3,
       latitude: 12,
@@ -120,6 +121,7 @@ const STEPS: { commands: Command[]; expected: Partial<Seen> }[] = [
       print: false,
       online: true,
       timeZone: SYSTEM_ZONE,
+      nativeDate: true,
       cookieEnabled: true,
       touchPoints: 0,
       latitude: null,
@@ -177,6 +179,11 @@ interface Seen {
   locale: string;
   cookieEnabled: boolean;
   touchPoints: number;
+  /**
+   * Whether Date's methods are the browser's: ours are wrapped while a time zone or locale is set,
+   * once (the early bundle's wrapping taken over by the agent), and unwrapped when cleared.
+   */
+  nativeDate: boolean;
   /** The latitude navigator.geolocation gives, or null for an error. */
   latitude: number | null;
 }
@@ -249,6 +256,7 @@ const fetched = (frame: Page | Frame): Promise<Omit<Seen, 'gray' | 'safeTop'>> =
       locale: Intl.DateTimeFormat().resolvedOptions().locale,
       cookieEnabled: navigator.cookieEnabled,
       touchPoints: navigator.maxTouchPoints,
+      nativeDate: /\[native code\]/.test(Date.prototype.getHours.toString()),
       latitude: await new Promise<number | null>(resolve =>
         navigator.geolocation.getCurrentPosition(
           p => resolve(p.coords.latitude),
@@ -279,7 +287,10 @@ async function runSteps(
   for (const [i, { commands, expected: all }] of STEPS.entries()) {
     for (const command of commands) await send(command);
     const frame = await reload();
-    const expected = ours ? Object.fromEntries(Object.entries(all).filter(([key]) => key !== 'sentUA')) : all;
+    // Chrome's Date is the browser's whatever is emulated: only ours is checked for it.
+    const expected = Object.fromEntries(
+      Object.entries(all).filter(([key]) => (ours ? key !== 'sentUA' : key !== 'nativeDate'))
+    );
     assert.deepEqual(picked(await seen(frame), expected), expected, `step ${i + 1}`);
     // The page's first script saw them too (first-script.js), touch with its event handlers.
     const early: Record<string, unknown> = Object.fromEntries(

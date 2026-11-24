@@ -66,6 +66,8 @@ export const REQUEST_KEY = 'devtoolsAnywhere';
  */
 export const PROBE_SCRIPT = 'probe.iife.js';
 export const BUNDLE_SCRIPT = 'devtools-anywhere.iife.js';
+/** What a reloaded page's scripts see of the emulation, applied before them (page-api/early-entry.ts). */
+export const EARLY_SCRIPT = 'devtools-anywhere-early.iife.js';
 /** snapDOM, the screencast's renderer, loaded on demand. */
 export const SNAPDOM_SCRIPT = 'snapdom.js';
 /**
@@ -73,7 +75,7 @@ export const SNAPDOM_SCRIPT = 'snapdom.js';
  * stored ignore-list rule names those three, and users keep it in their settings.
  */
 export const ACCESSIBILITY_SCRIPT = 'accessibility.js';
-export const OWN_SCRIPTS: readonly string[] = [PROBE_SCRIPT, BUNDLE_SCRIPT, SNAPDOM_SCRIPT];
+export const OWN_SCRIPTS: readonly string[] = [PROBE_SCRIPT, BUNDLE_SCRIPT, EARLY_SCRIPT, SNAPDOM_SCRIPT];
 
 /** What the embedder passes the frontend in its URL's hash (`#?embedded=…&dock=…`). */
 export interface FrontendHash {

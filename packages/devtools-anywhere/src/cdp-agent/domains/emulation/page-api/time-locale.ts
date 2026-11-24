@@ -12,14 +12,19 @@
 // Dedicated workers get them through timeLocaleListeners, from the workers' agent.
 import { CdpError } from '../../../core/session';
 import { EARLY, onWindows, type PageWindow } from './windows';
+import { earlyHandle } from './early-handle';
 import { knownLocale, knownTimeZone, wrapTimeLocale, type TimeLocale } from './time-locale-realm';
 
-/** The overrides in effect, which the wrappers read. */
-const state: TimeLocale = {};
+/** The early bundle's wrapping of the top window, taken over (early-handle.ts). */
+const early = earlyHandle(globalThis)?.timeLocale;
+/** The overrides in effect, which the wrappers read: the early bundle's, when it wrapped first. */
+const state: TimeLocale = early?.state ?? {};
 const owners: { timeZone?: object | undefined; locale?: object | undefined } = {};
 
 /** The function unwrapping each window wrapped. */
 const unwrap = new WeakMap<PageWindow, () => void>();
+// The agent's own window is the top page's, which the early bundle wrapped.
+if (early) unwrap.set(globalThis as PageWindow, early.undo);
 
 function apply(w: PageWindow) {
   const on = state.timeZone !== undefined || state.locale !== undefined;

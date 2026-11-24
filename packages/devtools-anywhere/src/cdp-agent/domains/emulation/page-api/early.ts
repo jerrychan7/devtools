@@ -2,11 +2,12 @@
 // time zone, locale, cookies disabled, touch with its event handlers, geolocation, default background)
 // before any script of the new document runs (measured on 159), while here the relay re-sends them only
 // once the new page instance has said hello. So a copy is kept in sessionStorage while any is set
-// (EMULATION_KEY); the probe, seeing it, loads the bundle before the page's next script (probe.ts), and
-// the bundle applies it at once (applyEarly), owned by no session until a session's re-sent command
-// takes it over. A session that ends takes its settings out of the copy, as it does out of the page.
+// (EMULATION_KEY); the probe, seeing it, loads the early bundle before the page's next script
+// (early-entry.ts), which applies what scripts see, and the agent, once loaded, applies it all
+// (applyEarly), taking over what the early bundle wrapped, owned by no session until a session's
+// re-sent command takes it over. A session that ends takes its settings out of the copy, as it does out of the page.
 import type { Protocol } from 'devtools-protocol';
-import { EMULATION_KEY } from '../../../probe/shell';
+import { EMULATION_KEY, readCopy, type EmulationCopy } from './early-handle';
 import { setDefaultBackground } from '../../page/render';
 import { paintDefaultBackground } from '../paint/default-background';
 import { cookiesDisabled, setCookieDisabled } from './cookies';
@@ -14,15 +15,6 @@ import { geolocationParams, setGeolocation } from './geolocation';
 import { currentTimeLocale, setLocale, setTimeZone } from './time-locale';
 import { setTouch, touchHandlers, touchPoints } from './touch';
 import { EARLY } from './windows';
-
-interface Copy {
-  timeZone?: string;
-  locale?: string;
-  cookies?: true;
-  touch?: number;
-  geolocation?: Protocol.Emulation.SetGeolocationOverrideRequest;
-  background?: Protocol.DOM.RGBA;
-}
 
 /** The default background color in effect (emulation.ts tells it). */
 let background: Protocol.DOM.RGBA | undefined;
@@ -40,7 +32,7 @@ export function setBackground(color: Protocol.DOM.RGBA | undefined): void {
 /** Writes the copy of what is in effect now, or removes it when nothing is. */
 export function persist(): void {
   const { timeZone, locale } = currentTimeLocale();
-  const copy: Copy = {};
+  const copy: EmulationCopy = {};
   if (timeZone) copy.timeZone = timeZone;
   if (locale) copy.locale = locale;
   if (cookiesDisabled()) copy.cookies = true;
@@ -59,13 +51,8 @@ export function persist(): void {
 
 /** Applies the copy, if any, before the page's scripts: called when the bundle runs. */
 export function applyEarly(): void {
-  let copy: Copy;
-  try {
-    copy = JSON.parse(sessionStorage.getItem(EMULATION_KEY) ?? 'null') as Copy;
-  } catch {
-    return;
-  }
-  if (!copy || typeof copy !== 'object') return;
+  const copy = readCopy();
+  if (!copy) return;
   try {
     if (copy.timeZone) setTimeZone(EARLY, copy.timeZone);
     if (copy.locale) setLocale(EARLY, copy.locale);

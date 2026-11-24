@@ -2,7 +2,8 @@
 // and setting it does nothing, and navigator.cookieEnabled is false, in each of the page's documents;
 // the cookies stay, requests still send them, and cookieStore still reads and sets them. Shadowed by
 // own properties of each document and navigator, deleted when it is turned off.
-import { onWindows, shadow, type PageWindow } from './windows';
+import { applyCookies } from './cookies-realm';
+import { onWindows, type PageWindow } from './windows';
 
 let disabled = false;
 let owner: object | undefined;
@@ -10,20 +11,7 @@ let owner: object | undefined;
 /** Whether document.cookie is disabled. */
 export const cookiesDisabled = () => disabled;
 
-function apply(w: PageWindow) {
-  shadow(
-    w.document,
-    'cookie',
-    disabled
-      ? {
-          get: () => '',
-          set: () => {},
-          enumerable: false,
-        }
-      : undefined
-  );
-  shadow(w.navigator, 'cookieEnabled', disabled ? { get: () => false, enumerable: false } : undefined);
-}
+const apply = (w: PageWindow) => applyCookies(w, disabled);
 
 export function setCookieDisabled(session: object, value: boolean): void {
   disabled = value;
