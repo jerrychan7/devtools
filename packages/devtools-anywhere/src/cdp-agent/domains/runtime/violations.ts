@@ -54,12 +54,34 @@ function handlerName({ invokerType, invoker }: ScriptTiming): string | undefined
 export type SourceLoader = (url: string) => Promise<string>;
 
 /**
- * A {@link SourceLoader} that only reads the HTTP cache, with `fetch` (the probe's unhooked one): a
- * miss fails rather than asking the server again (with the user's cookies). `only-if-cached` needs a
- * same-origin request, so another origin's script fails too.
+ * The page's controlling Service Worker, read through the browser's own getters (taken now), not
+ * properties the page may have replaced; null when there is none or it cannot be read.
  */
-export function cachedSource(fetch: (url: string, init: RequestInit) => Promise<Response>): SourceLoader {
+function controllerReader(win: Window): () => ServiceWorker | null {
+  const realm = win as Window & typeof globalThis;
+  const container = Object.getOwnPropertyDescriptor(realm.Navigator?.prototype ?? {}, 'serviceWorker')?.get;
+  const controller = Object.getOwnPropertyDescriptor(realm.ServiceWorkerContainer?.prototype ?? {}, 'controller')?.get;
+  return () => {
+    try {
+      const sw: unknown = container?.call(win.navigator);
+      return sw ? ((controller?.call(sw) as ServiceWorker | null | undefined) ?? null) : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
+/**
+ * A {@link SourceLoader} that only reads the HTTP cache, with `fetch` (the probe's unhooked one): a
+ * miss fails rather than asking the server again. `only-if-cached` needs a same-origin request, so
+ * another origin's script fails too. The cache mode only applies after the page's Service Worker:
+ * a page it controls gets a fetch event for the request, which the worker may answer from the
+ * network (with the user's cookies). While `win` has a controller, nothing is read.
+ */
+export function cachedSource(fetch: (url: string, init: RequestInit) => Promise<Response>, win: Window): SourceLoader {
+  const controller = controllerReader(win);
   return async url => {
+    if (controller()) throw new Error('The page is controlled by a Service Worker');
     const res = await fetch(url, { cache: 'only-if-cached', mode: 'same-origin', credentials: 'same-origin' });
     if (!res.ok) throw new Error(`${url}: ${res.status}`);
     return res.text();

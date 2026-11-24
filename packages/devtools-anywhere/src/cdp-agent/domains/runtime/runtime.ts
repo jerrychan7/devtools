@@ -274,7 +274,7 @@ export function registerRuntime({ session, objects, nodes, probe, frames, worlds
   registerViolations(
     session,
     topFrame.window,
-    cachedSource((url, init) => probe.fetch(url, init))
+    cachedSource((url, init) => probe.fetch(url, init), topFrame.window)
   );
   registerInterventions(session, frames);
   /** Per document: a navigated frame's new document is a new realm, with bindings of its own. */
