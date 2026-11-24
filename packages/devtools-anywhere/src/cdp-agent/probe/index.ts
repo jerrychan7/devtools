@@ -17,7 +17,7 @@ import {
   type ToolRecord,
 } from './types';
 
-import { isShellPage, readShellConfig, tabId, writeShellDocument } from './shell';
+import { isShellPage, newTab, readShellConfig, tabId, writeShellDocument } from './shell';
 import { CLIENT_TAB } from './messages';
 
 export * from './types';
@@ -215,6 +215,9 @@ export function installProbe(): Probe {
     requests,
   };
   const shell = readShellConfig();
+  // A shell starting is a new DevTools for the tab, with an id of its own: the tab's sessionStorage may have been
+  // copied from another one (window.open() copies it, measured on Chrome 159), id included.
+  if (shell && window === top) newTab();
   hookNetwork(probe, sink, w, listen, undefined, shell?.serviceWorker);
   if (shell?.serviceWorker) register(w);
 

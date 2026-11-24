@@ -236,3 +236,12 @@ export function tabId(): string {
     return '';
   }
 }
+
+/** Gives this tab a new id (see tabId), for a new shell. @internal */
+export function newTab(): void {
+  try {
+    sessionStorage.removeItem(TAB_KEY);
+  } catch {
+    // sessionStorage cannot be used.
+  }
+}
