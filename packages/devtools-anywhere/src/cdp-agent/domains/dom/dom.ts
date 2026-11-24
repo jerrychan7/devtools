@@ -242,10 +242,10 @@ function elementQuads(el: Element): Quad[] {
 }
 
 /**
- * Nodes matched by DOM.performSearch, in the order Chrome collects them: tag names, attributes
- * and text (case-insensitively) in tree order, a shadow tree right after its host (`shadowRootOf`
- * also finds closed ones), then XPath and selector matches. Like Chrome, each step goes through
- * the documents of all frames, the top one first.
+ * Nodes matched by DOM.performSearch, in the order Chrome collects them: selector matches first,
+ * then tag names, attributes and text (case-insensitively) in tree order, a shadow tree right
+ * after its host (`shadowRootOf` also finds closed ones), then XPath matches. Like Chrome, each
+ * step goes through the documents of all frames, the top one first.
  */
 function searchNodes(
   documents: Document[],
@@ -254,6 +254,13 @@ function searchNodes(
   shadowRootOf: (host: Element) => ShadowRoot | null
 ): Node[] {
   const found = new Set<Node>();
+  for (const doc of documents) {
+    try {
+      nativeCall<NodeListOf<Element>>(doc, 'querySelectorAll', query).forEach(el => isVisible(el) && found.add(el));
+    } catch {
+      // Not a selector.
+    }
+  }
   const needle = query.toLowerCase().replace(/^<|>$/g, '');
   const walk = (root: Document | ShadowRoot) => {
     const walker = (isDocument(root) ? root : root.ownerDocument).createTreeWalker(
@@ -291,13 +298,6 @@ function searchNodes(
       }
     } catch {
       // Not an XPath expression.
-    }
-  }
-  for (const doc of documents) {
-    try {
-      nativeCall<NodeListOf<Element>>(doc, 'querySelectorAll', query).forEach(el => isVisible(el) && found.add(el));
-    } catch {
-      // Not a selector.
     }
   }
   return Array.from(found);
