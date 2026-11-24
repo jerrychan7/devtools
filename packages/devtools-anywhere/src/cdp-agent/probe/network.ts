@@ -2,6 +2,7 @@
 // Resource Timing, for one window. Every global is taken from that window, so that the same hooks
 // work in a same-origin iframe, whose `fetch`, `XMLHttpRequest`, … are its own.
 import { RESPONSE_DETAILS } from './messages';
+import { hide } from './natives';
 import type { FrameTag, Probe, ProbeRequest, RequestType, SocketRecord } from './types';
 
 /** `performance.now()`, written once: it is called in many places, and the probe is kept small. */
@@ -262,76 +263,93 @@ function observeResources(sink: NetworkSink, w: Realm, serviceWorkerUrl: string 
 
 // ---- WebSocket ----
 
+/** How DevTools fails a request to `url` (setBlockedURLs, offline), if it does. */
+const failOf = (probe: Probe, url: string, type: RequestType) => probe.intercept?.(url, type, () => {})?.fail;
+
 /**
- * Replaces WebSocket with a subclass that records connection, frames and close. `notify`
- * assigns the record an id the first time and publishes every change.
+ * Hooks the constructor `C` of `w`: `make` builds each instance from the page's arguments with
+ * `construct`. Instances keep the browser's prototype, whose constructor becomes the hook.
+ */
+function hookClass<T extends object, C extends { new (...args: never[]): T; prototype: T }>(
+  w: Realm,
+  C: C,
+  make: (args: unknown[], construct: (args: unknown[]) => T) => T
+) {
+  const hooked = hide(w, C, {
+    construct: (f, args, target) => make(args, a => Reflect.construct(f, a, target) as T),
+  });
+  C.prototype.constructor = hooked;
+  return hooked;
+}
+
+/** Has the `url` getter of `proto` give the URL in `urls` for instances connected elsewhere instead. */
+function showUrl(w: Realm, proto: object, urls: WeakMap<object, string>) {
+  const url = Object.getOwnPropertyDescriptor(proto, 'url');
+  if (url?.get)
+    Object.defineProperty(proto, 'url', {
+      ...url,
+      get: hide(w, url.get, { apply: (f, self: object, args) => urls.get(self) ?? Reflect.apply(f, self, args) }),
+    });
+}
+
+/**
+ * Hooks WebSocket to record connection, frames and close. `notify` assigns the record an id the
+ * first time and publishes every change.
  */
 function hookWebSocket(probe: Probe, w: Realm, listen: Listen, notify: (rec: SocketRecord) => void) {
   const WS = w.WebSocket;
   if (!WS) return;
-  const records = new WeakMap<WebSocket, SocketRecord>();
+  const records = new WeakMap<object, SocketRecord>();
   const push = (rec: SocketRecord, type: 'sent' | 'received' | 'error', data?: unknown) => {
     rec.events.push({ type, time: now(), data });
     keep(rec.events, probe.limits.socketEvents);
     notify(rec);
   };
-  const urls = new WeakMap<WebSocket, string>();
-  w.WebSocket = class WebSocket extends WS {
-    constructor(url: string | URL, protocols?: string | string[]) {
-      // Offline, the connection fails as the browser's would, without being made. Chrome does not
-      // block WebSockets with Network.setBlockedURLs: the agent only fails them offline.
-      let fail: string | undefined;
-      try {
-        fail = probe.intercept?.(new URL(url, w.document.baseURI).href.replace(/^http/, 'ws'), 'WebSocket', () => {})
-          ?.fail?.errorText;
-      } catch {}
-      super(fail ? 'ws:' + NOWHERE : url, protocols);
-      const rec: SocketRecord = {
-        requestId: '',
-        url: this.url,
-        failed: fail,
-        stack: new Error().stack,
-        startTime: now(),
-        wallTime: Date.now(),
-        events: [],
-      };
-      records.set(this, rec);
-      if (fail) urls.set(this, (rec.url = new URL(url, w.document.baseURI).href.replace(/^http/, 'ws')));
+  const urls = new WeakMap<object, string>();
+  w.WebSocket = hookClass<WebSocket, typeof WS>(w, WS, ([url, ...rest], construct) => {
+    // Offline, the connection fails as the browser's would, without being made. Chrome does not
+    // block WebSockets with Network.setBlockedURLs: the agent only fails them offline.
+    let href: string | undefined;
+    let fail: string | undefined;
+    try {
+      href = new URL(url as string, w.document.baseURI).href.replace(/^http/, 'ws');
+      fail = failOf(probe, href, 'WebSocket')?.errorText;
+    } catch {}
+    const ws = construct([fail ? 'ws:' + NOWHERE : url, ...rest]);
+    if (fail && href) urls.set(ws, href);
+    const rec: SocketRecord = {
+      requestId: '',
+      url: ws.url,
+      failed: fail,
+      stack: new Error().stack,
+      startTime: now(),
+      wallTime: Date.now(),
+      events: [],
+    };
+    records.set(ws, rec);
+    notify(rec);
+    listen.call(ws, 'open', () => {
+      rec.openTime = now();
       notify(rec);
-      listen.call(this, 'open', () => {
-        rec.openTime = now();
-        notify(rec);
-      });
-      listen.call(this, 'message', e => push(rec, 'received', (e as MessageEvent).data));
-      listen.call(this, 'error', () => push(rec, 'error'));
-      listen.call(this, 'close', () => {
-        rec.closeTime = now();
-        notify(rec);
-      });
-    }
-    override send(data: Parameters<InstanceType<typeof WS>['send']>[0]) {
-      super.send(data);
-      const rec = records.get(this);
-      // Frames given to a closing socket are dropped, and Chrome does not report them.
-      if (rec && this.readyState === 1) push(rec, 'sent', data);
-    }
-  };
-  disguise(w.WebSocket, urls);
-}
-
-/**
- * Makes a hooked subclass `C` look like the class it replaces: its name (minification drops it),
- * and the URL in `urls` for instances connected elsewhere instead.
- */
-function disguise(C: { prototype: object }, urls: WeakMap<object, string>) {
-  const base = Object.getPrototypeOf(C.prototype);
-  Object.defineProperty(C, 'name', { value: Object.getPrototypeOf(C).name });
-  Object.defineProperty(C.prototype, 'url', {
-    get() {
-      return urls.get(this) ?? Reflect.get(base, 'url', this);
-    },
-    configurable: true,
+    });
+    listen.call(ws, 'message', e => push(rec, 'received', (e as MessageEvent).data));
+    listen.call(ws, 'error', () => push(rec, 'error'));
+    listen.call(ws, 'close', () => {
+      rec.closeTime = now();
+      notify(rec);
+    });
+    return ws;
   });
+  const proto = WS.prototype;
+  proto.send = hide(w, proto.send, {
+    apply(f, self: WebSocket, args) {
+      Reflect.apply(f, self, args);
+      const rec = records.get(self);
+      // Frames given to a closing socket are dropped, and Chrome does not report them.
+      if (rec && self.readyState === 1) push(rec, 'sent', args[0]);
+    },
+  });
+  showUrl(w, proto, urls);
 }
 
 // ---- sendBeacon ----
@@ -341,39 +359,41 @@ function hookBeacon(track: Track, update: Update, probe: Probe, w: Realm) {
   const proto = w.Navigator?.prototype;
   const beacon = proto?.sendBeacon;
   if (!beacon) return;
-  proto.sendBeacon = function (this: Navigator, url: string | URL, ...[data]: [(BodyInit | null)?]) {
-    let href: string;
-    try {
-      href = new URL(url, w.document.baseURI).href;
-    } catch {
-      return beacon.call(this, url, data);
-    }
-    const rec = () =>
-      track({
-        type: 'Ping',
-        method: 'POST',
-        url: href,
-        requestHeaders: {},
-        postData: bodyToString(data),
-        stack: new Error().stack,
-      });
-    const fail = probe.intercept?.(href, 'Ping', () => {})?.fail;
-    if (fail) {
-      update(rec(), { state: 'failed', ...fail, endTime: now() });
-      // Chrome refuses a blocked beacon; offline, it takes it and drops it.
-      return !fail.blockedReason;
-    }
-    const sent = beacon.call(this, url, data);
-    if (sent) rec();
-    return sent;
-  };
+  proto.sendBeacon = hide(w, beacon, {
+    apply(f, self, args) {
+      let href: string;
+      try {
+        href = new URL(args[0], w.document.baseURI).href;
+      } catch {
+        return Reflect.apply(f, self, args);
+      }
+      const rec = () =>
+        track({
+          type: 'Ping',
+          method: 'POST',
+          url: href,
+          requestHeaders: {},
+          postData: bodyToString(args[1]),
+          stack: new Error().stack,
+        });
+      const fail = failOf(probe, href, 'Ping');
+      if (fail) {
+        update(rec(), { state: 'failed', ...fail, endTime: now() });
+        // Chrome refuses a blocked beacon; offline, it takes it and drops it.
+        return !fail.blockedReason;
+      }
+      const sent: boolean = Reflect.apply(f, self, args);
+      if (sent) rec();
+      return sent;
+    },
+  });
 }
 
 // ---- EventSource ----
 
 /**
- * Replaces EventSource with a subclass that records each connection (a new one for each
- * reconnection) and its messages, those of named events once the page listens to them.
+ * Hooks EventSource to record each connection (a new one for each reconnection) and its
+ * messages, those of named events once the page listens to them.
  */
 function hookEventSource(track: Track, update: Update, listen: Listen, probe: Probe, w: Realm) {
   const ES = w.EventSource;
@@ -387,89 +407,87 @@ function hookEventSource(track: Track, update: Update, listen: Listen, probe: Pr
     current.delete(es);
     if (rec) update(rec, { ...patch, endTime: now() });
   };
-  w.EventSource = class EventSource extends ES {
-    // Rest parameters keep the lengths of the native functions.
-    constructor(url: string | URL, ...[init]: [EventSourceInit?]) {
-      let href: string | undefined;
-      let fail: Partial<ProbeRequest> | undefined;
-      try {
-        href = new URL(url, w.document.baseURI).href;
-        fail = probe.intercept?.(href, 'EventSource', () => {})?.fail;
-      } catch {}
-      // A blocked source is closed, as by a response of the wrong type; offline, it keeps
-      // reconnecting, as on a network error.
-      super(fail ? (fail.blockedReason ? 'data:,' : 'http:' + NOWHERE) : url, init);
-      const start = () => {
-        const rec = track({
-          type: 'EventSource',
-          method: 'GET',
-          url: href ?? this.url,
-          requestHeaders: {},
-          messages: [],
-        });
-        current.set(this, rec);
-        return rec;
-      };
-      const failed = (patch: Partial<ProbeRequest> | undefined) => {
-        start();
-        end(this, { state: 'failed', ...patch });
-      };
-      if (fail) {
-        urls.set(this, href ?? '');
-        failed(fail);
-        // Offline, it retries: each attempt is a request, failed while DevTools still has it offline.
-        let retry = false;
-        listen.call(this, 'error', () => {
-          const again = retry && probe.intercept?.(href ?? '', 'EventSource', () => {})?.fail;
-          if (again) failed(again);
-          retry = true;
-        });
-        return;
-      }
+  w.EventSource = hookClass<EventSource, typeof ES>(w, ES, ([url, ...rest], construct) => {
+    let href: string | undefined;
+    let fail: Partial<ProbeRequest> | undefined;
+    try {
+      href = new URL(url as string, w.document.baseURI).href;
+      fail = failOf(probe, href, 'EventSource');
+    } catch {}
+    // A blocked source is closed, as by a response of the wrong type; offline, it keeps
+    // reconnecting, as on a network error.
+    const es = construct([fail ? (fail.blockedReason ? 'data:,' : 'http:' + NOWHERE) : url, ...rest]);
+    const start = () => {
+      const rec = track({ type: 'EventSource', method: 'GET', url: href ?? es.url, requestHeaders: {}, messages: [] });
+      current.set(es, rec);
+      return rec;
+    };
+    const failed = (patch: Partial<ProbeRequest> | undefined) => {
       start();
-      const message = (e: Event) => {
-        const rec = current.get(this);
-        if (!rec?.messages) return;
-        const { type, lastEventId, data } = e as MessageEvent;
-        rec.messages.push({ time: now(), name: type, id: lastEventId, data: String(data) });
-        keep(rec.messages, probe.limits.socketEvents);
-        update(rec, {});
-      };
-      onMessage.set(this, message);
-      listen.call(this, 'message', message);
-      listen.call(this, 'open', () =>
-        update(current.get(this) ?? start(), {
-          state: 'headers',
-          responseTime: now(),
-          status: 200,
-          mimeType: 'text/event-stream',
-        })
-      );
-      // A stream that ended is reconnected (readyState 0): its request finished.
-      listen.call(this, 'error', () =>
-        end(
-          this,
-          current.get(this)?.state === 'headers' ? { state: 'done' } : { state: 'failed', errorText: 'net::ERR_FAILED' }
-        )
-      );
+      end(es, { state: 'failed', ...patch });
+    };
+    if (fail) {
+      urls.set(es, href ?? '');
+      failed(fail);
+      // Offline, it retries: each attempt is a request, failed while DevTools still has it offline.
+      let retry = false;
+      listen.call(es, 'error', () => {
+        const again = retry && failOf(probe, href ?? '', 'EventSource');
+        if (again) failed(again);
+        retry = true;
+      });
+      return es;
     }
-    override addEventListener(
-      type: string,
-      listener: EventListenerObject | ((event: never) => unknown) | null,
-      ...[options]: [(boolean | AddEventListenerOptions)?]
-    ) {
-      const message = onMessage.get(this);
-      // The same listener is only added once per type.
-      if (message && type !== 'open' && type !== 'error') listen.call(this, type, message);
-      super.addEventListener(type, listener as EventListener, options);
-    }
-    override close() {
-      if (this.readyState !== 2) end(this, { state: 'failed', errorText: 'net::ERR_ABORTED', canceled: true });
-      super.close();
-    }
-    // Typed per event name in TypeScript's DOM types, which a subclass cannot repeat.
-  } as typeof ES;
-  disguise(w.EventSource, urls);
+    start();
+    const message = (e: Event) => {
+      const rec = current.get(es);
+      if (!rec?.messages) return;
+      const { type, lastEventId, data } = e as MessageEvent;
+      rec.messages.push({ time: now(), name: type, id: lastEventId, data: String(data) });
+      keep(rec.messages, probe.limits.socketEvents);
+      update(rec, {});
+    };
+    onMessage.set(es, message);
+    listen.call(es, 'message', message);
+    listen.call(es, 'open', () =>
+      update(current.get(es) ?? start(), {
+        state: 'headers',
+        responseTime: now(),
+        status: 200,
+        mimeType: 'text/event-stream',
+      })
+    );
+    // A stream that ended is reconnected (readyState 0): its request finished.
+    listen.call(es, 'error', () =>
+      end(
+        es,
+        current.get(es)?.state === 'headers' ? { state: 'done' } : { state: 'failed', errorText: 'net::ERR_FAILED' }
+      )
+    );
+    return es;
+  });
+  const proto = ES.prototype;
+  // Named events are only dispatched to listeners: the hook listens to each type the page does.
+  // The one own property of EventSource.prototype that the browser's does not have.
+  Object.defineProperty(proto, 'addEventListener', {
+    value: hide(w, w.EventTarget.prototype.addEventListener, {
+      apply(f, self: object, args) {
+        const message = onMessage.get(self);
+        // The same listener is only added once per type.
+        if (message && args[0] !== 'open' && args[0] !== 'error') listen.call(self, args[0], message);
+        return Reflect.apply(f, self, args);
+      },
+    }),
+    writable: true,
+    configurable: true,
+  });
+  proto.close = hide(w, proto.close, {
+    apply(f, self: EventSource, args) {
+      if (self.readyState !== 2) end(self, { state: 'failed', errorText: 'net::ERR_ABORTED', canceled: true });
+      return Reflect.apply(f, self, args);
+    },
+  });
+  showUrl(w, proto, urls);
 }
 
 // ---- fetch ----

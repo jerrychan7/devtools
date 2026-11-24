@@ -99,6 +99,17 @@ async function eventsOf(side: Side, marker: string) {
     });
 }
 
+/** Resolves with what `check` gives once it gives something, trying again every 20 ms for 5 s. */
+async function until<T>(check: () => Promise<T | false | 0 | undefined>): Promise<T> {
+  const start = Date.now();
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    assert.ok(Date.now() - start < 5000, 'timed out');
+    await new Promise(r => setTimeout(r, 20));
+  }
+}
+
 /** What the page and the side's client see of `code` run with `marker` under `setup`. */
 async function on(side: Side, setup: keyof typeof SETUPS, marker: string, code: string) {
   const [setUp, tearDown] = SETUPS[setup];
@@ -112,12 +123,15 @@ async function on(side: Side, setup: keyof typeof SETUPS, marker: string, code: 
       .replaceAll('WSORIGIN', (env?.baseUrl ?? '').replace('http', 'ws'))
   );
   await tearDown(side);
-  await new Promise(r => setTimeout(r, 300));
-  return {
-    seen,
-    events: await eventsOf(side, marker),
-    hits: hits.filter(h => h.toLowerCase().includes(marker)).length,
-  };
+  const sent = () => hits.filter(h => h.toLowerCase().includes(marker)).length;
+  // Until every request and socket of the marker has ended, and the beacons sent have arrived.
+  const events = await until(async () => {
+    const list = await eventsOf(side, marker);
+    const ends = list.filter(e => /^(loadingFinished|loadingFailed|webSocketClosed)$/.test(e.name)).length;
+    const starts = list.filter(e => /^(requestWillBeSent|webSocketCreated)$/.test(e.name)).length;
+    return starts && ends === starts && (setup !== 'normal' || !code.includes('UPMARK') || sent()) && list;
+  });
+  return { seen, events, hits: sent() };
 }
 
 async function compare(setup: keyof typeof SETUPS, name: string, code: string) {
@@ -181,26 +195,69 @@ describe('sendBeacon, EventSource and WebSocket', () => {
     });
   }
 
-  test('the hooked classes look like the browser’s', async () => {
-    const seen = await t.page.evaluate(() => {
+  test('the hooked classes and functions look like the browser’s', async () => {
+    // What a page sees of them, in the test page and in one without devtools-anywhere.
+    const look = () => {
+      const text = (f: unknown) => Function.prototype.toString.call(f);
+      const names = (o: object) => Object.getOwnPropertyNames(o).sort();
+      const thrown = (f: () => unknown) => {
+        try {
+          f();
+          return 'no error';
+        } catch (e) {
+          return String(e);
+        }
+      };
       const es = new EventSource('data:,');
       es.close();
+      const ws = new WebSocket('ws://0.0.0.0:1/');
+      ws.close();
+      const getter = (o: object) => Object.getOwnPropertyDescriptor(o, 'url')?.get;
       return {
-        instance: es instanceof EventSource && es.constructor === EventSource,
-        proto: Object.getPrototypeOf(es) === EventSource.prototype,
-        statics: [EventSource.CONNECTING, EventSource.OPEN, EventSource.CLOSED],
-        name: [EventSource.name, WebSocket.name],
-        lengths: [EventSource.length, navigator.sendBeacon.length, es.addEventListener.length, es.close.length],
+        instances: [
+          es instanceof EventSource,
+          es.constructor === EventSource,
+          ws instanceof WebSocket,
+          ws.constructor === WebSocket,
+        ],
+        texts: [
+          EventSource,
+          WebSocket,
+          navigator.sendBeacon,
+          es.close,
+          ws.send,
+          getter(EventSource.prototype),
+          getter(WebSocket.prototype),
+          Function.prototype.toString,
+        ].map(text),
+        names: [
+          EventSource.name,
+          WebSocket.name,
+          navigator.sendBeacon.name,
+          EventSource.length,
+          WebSocket.length,
+          navigator.sendBeacon.length,
+        ],
+        withoutNew: [
+          thrown(() => Reflect.apply(EventSource, null, ['data:,'])),
+          thrown(() => Reflect.apply(WebSocket, null, ['ws://0.0.0.0:1/'])),
+        ],
+        own: [names(EventSource), names(WebSocket), names(WebSocket.prototype), names(Navigator.prototype)],
+        ownEventSourcePrototype: names(EventSource.prototype),
         url: es.url,
       };
-    });
-    assert.deepEqual(seen, {
-      instance: true,
-      proto: true,
-      statics: [0, 1, 2],
-      name: ['EventSource', 'WebSocket'],
-      lengths: [1, 1, 2, 0],
-      url: 'data:,',
-    });
+    };
+    const ours = await t.page.evaluate(look);
+    assert.ok(env);
+    const page = await env.browser.newPage();
+    try {
+      await page.goto(env.baseUrl + '/api/echo');
+      const chrome = await page.evaluate(look);
+      // The hook of addEventListener, to listen to the named events the page listens to.
+      assert.deepEqual(ours.ownEventSourcePrototype, [...chrome.ownEventSourcePrototype, 'addEventListener'].sort());
+      assert.deepEqual({ ...ours, ownEventSourcePrototype: [] }, { ...chrome, ownEventSourcePrototype: [] });
+    } finally {
+      await page.close();
+    }
   });
 });

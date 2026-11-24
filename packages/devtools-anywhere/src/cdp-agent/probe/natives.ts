@@ -147,3 +147,26 @@ export function onAbort(
   Reflect.apply(listen, own, ['abort', gone, { once: true }]);
   return () => void Reflect.apply(unlisten, own, ['abort', gone]);
 }
+
+/** What Function.prototype.toString gives for the probe's hooks: the browser's own functions' text. */
+const printed = new WeakMap<object, string>();
+/** The windows whose Function.prototype.toString gives it. */
+const masked = new WeakSet<object>();
+
+/**
+ * A hook of `w`'s function `target`: a proxy of it, so that it keeps its name, length, own
+ * properties and the browser's errors when called wrongly, and whose text Function.prototype.toString
+ * gives as the browser's.
+ */
+export function hide<F extends Function>(w: Window & typeof globalThis, target: F, handler: ProxyHandler<F>): F {
+  const toText = w.Function.prototype.toString;
+  if (!masked.has(w)) {
+    masked.add(w);
+    w.Function.prototype.toString = hide(w, toText, {
+      apply: (f, self, args) => printed.get(self) ?? Reflect.apply(f, self, args),
+    });
+  }
+  const proxy = new Proxy(target, handler);
+  printed.set(proxy, Reflect.apply(toText, target, []));
+  return proxy;
+}

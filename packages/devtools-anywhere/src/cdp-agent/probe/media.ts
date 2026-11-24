@@ -10,7 +10,7 @@
 // the browser dispatches its own before that frame's callbacks; and a list the page made before the
 // hooks were in place (before the probe ran or, in a same-origin iframe, before its load event) is
 // not known to them, so it keeps the browser's own result and events.
-import { onAbort } from './natives';
+import { hide, onAbort } from './natives';
 import type { Realm } from './network';
 import type { TopNatives } from './types';
 
@@ -336,14 +336,11 @@ export function mediaState({ listen, unlisten, raf }: TopNatives): MediaState {
   };
 }
 
-/** What Function.prototype.toString gives for the hooks: the browser's own functions' text. */
-const printed = new WeakMap<object, string>();
-
 /**
  * Hooks `w`'s matchMedia(), the `matches` getter of its MediaQueryList, the ways of adding and removing
  * a listener of one (addEventListener, addListener, onchange, removeEventListener, removeListener) and
  * Function.prototype.toString, for `state`. The hooks are proxies of the functions they replace: they have
- * their name and length, and their text, which `printed` gives to Function.prototype.toString. Those are the
+ * their name and length, and their text for Function.prototype.toString (natives.ts, hide). Those are the
  * browser's, except for the top window's addEventListener and removeEventListener, which are the probe's own
  * listener wrapper by then (index.ts): no name, a length of 3 where the browser's is 2, and the wrapper's source
  * as their text. An error thrown through a hook has the browser's message, but a stack with frames of this
@@ -356,7 +353,6 @@ export function hookMedia(w: Realm, state: MediaState): void {
   const media = Object.getOwnPropertyDescriptor(proto, 'media')?.get;
   // Browsers without WeakRef (before Chrome 84) keep matchMedia as it is: the hooks would throw in it.
   if (typeof WeakRef !== 'function' || !match || !matches?.get || !media) return;
-  const toText = w.Function.prototype.toString;
   const natives: MediaNatives = {
     win: w,
     match,
@@ -366,15 +362,7 @@ export function hookMedia(w: Realm, state: MediaState): void {
     stop: w.Event.prototype.stopImmediatePropagation,
     listEvent: w.MediaQueryListEvent,
   };
-  const hide = <F extends Function>(target: F, handler: ProxyHandler<F>): F => {
-    const proxy = new Proxy(target, handler);
-    printed.set(proxy, Reflect.apply(toText, target, []));
-    return proxy;
-  };
-  w.Function.prototype.toString = hide(toText, {
-    apply: (f, self, args) => printed.get(self) ?? Reflect.apply(f, self, args),
-  });
-  w.matchMedia = hide(match, {
+  w.matchMedia = hide(w, match, {
     apply: (f, self, args) => {
       const mql: MediaQueryList = Reflect.apply(f, self, args);
       state.keep(mql, natives);
@@ -383,21 +371,21 @@ export function hookMedia(w: Realm, state: MediaState): void {
   });
   Object.defineProperty(proto, 'matches', {
     ...matches,
-    get: hide(matches.get, {
+    get: hide(w, matches.get, {
       apply: (f, self, args) => Reflect.apply(f, state.shadowOf(self) ?? self, args),
     }),
   });
-  proto.addListener = hide(proto.addListener, {
+  proto.addListener = hide(w, proto.addListener, {
     apply: (f, self, args) => state.add(self, args[0], false, () => Reflect.apply(f, self, args)),
   });
-  proto.removeListener = hide(proto.removeListener, {
+  proto.removeListener = hide(w, proto.removeListener, {
     apply: (f, self, args) => state.remove(self, args[0], false, () => Reflect.apply(f, self, args)),
   });
   const onchange = Object.getOwnPropertyDescriptor(proto, 'onchange');
   if (onchange?.set) {
     Object.defineProperty(proto, 'onchange', {
       ...onchange,
-      set: hide(onchange.set, {
+      set: hide(w, onchange.set, {
         apply: (f, self, args) => {
           const call = () => Reflect.apply(f, self, args);
           return isObject(args[0]) ? state.add(self, ONCHANGE, false, call) : state.remove(self, ONCHANGE, false, call);
@@ -407,6 +395,6 @@ export function hookMedia(w: Realm, state: MediaState): void {
   }
   const add = w.EventTarget.prototype.addEventListener;
   const remove = w.EventTarget.prototype.removeEventListener;
-  w.EventTarget.prototype.addEventListener = hide(add, { apply: listenerTrap<typeof add>(state, true) });
-  w.EventTarget.prototype.removeEventListener = hide(remove, { apply: listenerTrap<typeof remove>(state, false) });
+  w.EventTarget.prototype.addEventListener = hide(w, add, { apply: listenerTrap<typeof add>(state, true) });
+  w.EventTarget.prototype.removeEventListener = hide(w, remove, { apply: listenerTrap<typeof remove>(state, false) });
 }
