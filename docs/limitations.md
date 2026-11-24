@@ -43,7 +43,7 @@ Support, in the table below: "Supported" works as in Chrome; "Partly supported" 
 | Accessibility tree | Partly supported | The Accessibility pane and the `Accessibility` commands, [computed in the page](#accessibility) by `accessibility.js` |
 | Application panel | Partly supported | IndexedDB, Cache Storage and service workers, [with gaps](#application-panel) |
 | Issues panel | Partly supported | CSP violations, deprecations, quirks mode and form issues, [but no cookies, CORS or mixed content](#issues-panel) |
-| Console violations | Partly supported | `[Violation]` messages [from `long-animation-frame` entries](#console-violations) |
+| Console violations | Partly supported | `[Violation]` messages [from `long-animation-frame` entries](#console-violations), and `[Intervention]` messages |
 | `DOM.scrollIntoViewIfNeeded` in a cross-origin iframe | Supported | It scrolls the parent pages on too, [asynchronously after the answer](#cross-origin-iframes) |
 | Frontend on the page's origin | Partly supported | [DevTools' settings share the page's `localStorage`](#frontend-origin), so host it on another origin |
 | Browsers | Partly supported | The page side runs in any modern browser; [the DevTools UI is verified in Chrome only](#browsers) |
@@ -450,8 +450,10 @@ The Elements panel's Accessibility pane and `Accessibility.getPartialAXTree`, `g
 
 ### Issues panel
 
-- **devtools-anywhere**: CSP violations, deprecations, quirks mode and form issues. CSP and deprecations of the top document only; no interventions.
-- **Where a deprecated API was called**: the page's URL, where Chrome points at the calling script, line and column. Why: the report a page's `ReportingObserver` gets leaves the source file, line and column empty (null in Chrome 159), and it arrives after the call, so the observer's stack does not show the caller either.
+- **devtools-anywhere**: CSP violations, deprecations (synchronous XHR among them), quirks mode and form issues, of the top document and same-origin iframes. Like Chrome, at most the last 1000 issues are kept for a client that enables the domain later.
+- **Form issues**: judged as Chrome's autofill does, per outermost form and once for the controls outside any form, on the controls autofill fills (text-like inputs, single selects, textareas): duplicate ids, labels whose `for` matches no id or names a control, controls with neither id nor name, empty or misspelt `autocomplete` values, autocomplete types written as an id or name, and `aria-labelledby` naming a missing id. Not like Chrome: ids inside shadow trees are not told apart by host, and there is no cap of 100 issues per scan. Chrome 159 reports no input without a label and no WebMCP form issues, so neither does the agent.
+- **CSP violations of an iframe that navigated**: taken from the browser's reports when the agent meets the new document after it parsed, so they have no violating node; an identical violation within 100 ms of such a report may be counted once.
+- **Where a deprecated API was called**: the line and column the report gives, with no script URL for an inline script, as in Chrome; with no location in the report, the page's URL, where Chrome points at the calling script. Why: the report a page's `ReportingObserver` gets often leaves the source file, line and column empty (null in Chrome 159), and it arrives after the call, so the observer's stack does not show the caller either. Issues have no `scriptId`.
 - **Low contrast**: none; Chrome has no such check either.
 - **Cookies, CORS and mixed content**: none. Why: they are the browser's.
 
@@ -459,7 +461,9 @@ The Elements panel's Accessibility pane and `Accessibility.getPartialAXTree`, `g
 
 ### Console violations
 
-- **devtools-anywhere**: `[Violation]` messages for slow handlers and forced reflows from `long-animation-frame` entries, without line numbers; the browser needs long-animation-frame, otherwise `Log.startViolationsReport` fails.
+- **devtools-anywhere**: `[Violation]` messages for slow handlers and forced reflows from `long-animation-frame` entries; the browser needs long-animation-frame, otherwise `Log.startViolationsReport` fails. Chrome 159 prints no violation for non-passive scroll-blocking listeners, `document.write()` or synchronous XHR (the last is a deprecation issue), and neither does the agent.
+- **Where a slow handler is**: the script's URL and the line its function starts on, as in Chrome; for an inline script in the document, the document's line; for one added from script, the line in its own text. The line is worked out from the HTTP cache's copy of the script only, so nothing is fetched again. No line for a script the cache did not keep (`no-store`, a miss), one from another origin, an inline script that cannot be told from another, one whose source is not read within a second, or on a page a Service Worker controls (it would see the read). Forced-reflow messages have no location, as in Chrome.
+- **`[Intervention]` messages**: the browser's interventions (such as `preventDefault()` ignored in a passive listener), from the page and its iframes, sent on `Log.enable` when they came earlier and cleared by `Log.clear`, as in Chrome; with the script URL and line but no stack.
 
 <a id="hosting-and-browsers"></a>
 

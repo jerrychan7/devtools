@@ -43,7 +43,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 | 无障碍树 | 部分支持 | Accessibility 窗格和 `Accessibility` 命令，由 `accessibility.js` [在页面里算出](#accessibility) |
 | Application 面板 | 部分支持 | IndexedDB、Cache Storage 和 Service Worker，[有缺口](#application-panel) |
 | 问题面板 | 部分支持 | CSP 违规、弃用、怪异模式和表单问题，[没有 Cookie、CORS、混合内容](#issues-panel) |
-| Console 违规提示 | 部分支持 | [由 `long-animation-frame` 条目得出](#console-violations)的 `[Violation]` 消息 |
+| Console 违规提示 | 部分支持 | [由 `long-animation-frame` 条目得出](#console-violations)的 `[Violation]` 消息，以及 `[Intervention]` 消息 |
 | 跨域 iframe 里的 `DOM.scrollIntoViewIfNeeded` | 完整支持 | 会继续滚动父页面，[在应答之后异步进行](#cross-origin-iframes) |
 | 前端与页面同源 | 部分支持 | [DevTools 的设置会和页面共用 `localStorage`](#frontend-origin)，前端要放在别的源 |
 | 浏览器 | 部分支持 | 页面这边现代浏览器都行，[DevTools 界面只在 Chrome 上验证过](#browsers) |
@@ -450,8 +450,10 @@ Elements 面板的 Accessibility 窗格，以及 `Accessibility.getPartialAXTree
 
 ### 问题面板
 
-- **devtools-anywhere**：CSP 违规、弃用、怪异模式和表单问题。CSP 和弃用只有顶层文档的；没有干预。
-- **弃用 API 的调用位置**：给的是页面 URL，Chrome 指向调用它的脚本及行列。原因：页面的 `ReportingObserver` 收到的报告里源文件、行、列都是空的（Chrome 159 中为 null），且报告在调用之后才到，观察者回调的调用栈也看不到调用方。
+- **devtools-anywhere**：CSP 违规、弃用（包括同步 XHR）、怪异模式和表单问题，覆盖顶层文档和同源 iframe。与 Chrome 一样，最多保留最近 1000 条，供之后启用该域的客户端获取。
+- **表单问题**：按 Chrome 自动填充的方式判断：按最外层表单分组，表单外的控件另成一组；只看自动填充会处理的控件（文本类 input、单选 select、textarea）。包括重复 id、`for` 找不到 id 或写的是控件 name 的 label、id 和 name 都没有的控件、空的或写错的 `autocomplete`、把自动填充类型写在 id 或 name 上，以及 `aria-labelledby` 指向不存在的 id。与 Chrome 不同：shadow tree 里的 id 不按宿主区分，也没有每次扫描最多 100 条的上限。Chrome 159 不报没有 label 的输入框和 WebMCP 表单问题，这里也不报。
+- **导航过的 iframe 的 CSP 违规**：agent 在新文档解析完之后才接上时，从浏览器的报告里补回，没有违规节点；补回后 100 毫秒内相同的违规可能只算一次。
+- **弃用 API 的调用位置**：用报告给的行列，内联脚本与 Chrome 一样不带脚本 URL；报告没有位置时给页面 URL，而 Chrome 指向调用它的脚本。原因：页面的 `ReportingObserver` 收到的报告常常没有源文件、行、列（Chrome 159 中为 null），且报告在调用之后才到，观察者回调的调用栈也看不到调用方。问题不带 `scriptId`。
 - **低对比度**：没有；Chrome 也已没有这项检查。
 - **Cookie、CORS、混合内容**：没有。原因：只有浏览器知道。
 
@@ -459,7 +461,9 @@ Elements 面板的 Accessibility 窗格，以及 `Accessibility.getPartialAXTree
 
 ### Console 违规提示
 
-- **devtools-anywhere**：由 `long-animation-frame` 条目得出慢 handler 和强制重排的 `[Violation]` 消息，没有行号；浏览器需要支持 long-animation-frame，否则 `Log.startViolationsReport` 返回错误。
+- **devtools-anywhere**：由 `long-animation-frame` 条目得出慢 handler 和强制重排的 `[Violation]` 消息；浏览器需要支持 long-animation-frame，否则 `Log.startViolationsReport` 返回错误。Chrome 159 对非 passive 的滚动阻塞监听、`document.write()` 和同步 XHR 都不打印违规（同步 XHR 是一条弃用问题），这里也不打印。
+- **慢 handler 的位置**：与 Chrome 一样给脚本 URL 和函数起始行；文档里的内联脚本给文档中的行，脚本插入的内联脚本给它自身文本中的行。行号只从 HTTP 缓存里的脚本副本算出，不会重新请求。以下情况没有行号：缓存没留下的脚本（`no-store`、未命中）、跨源脚本、分辨不出是哪一段的内联脚本、一秒内没读到源码，以及页面受 Service Worker 控制时（读取会被它看到）。强制重排消息与 Chrome 一样不带位置。
+- **`[Intervention]` 消息**：浏览器的干预（如 passive 监听里调用 `preventDefault()` 被忽略），覆盖页面和 iframe；与 Chrome 一样，`Log.enable` 之前发生的在启用时补发，`Log.clear` 清空；带脚本 URL 和行号，没有调用栈。
 
 <a id="hosting-and-browsers"></a>
 

@@ -12,6 +12,10 @@
 - Service workers 视图在页面获得焦点、变为可见或 controller 变化时，显示其他标签页改动的注册；当前页会列为控制它的 worker 的客户端。
 - Sync 按钮（`ServiceWorker.dispatchSyncEvent`）通过 Background Sync 触发真实的 `sync` 事件。注册 id 按 Chrome 的方式解析；未知的注册或没有活动 worker 的注册与 Chrome 一样无效果地成功。浏览器离线时、要求 `lastChance` 时（页面设不了），以及浏览器没有 Background Sync 时（仅 Chromium 有）返回错误。
 - `ServiceWorker.skipWaiting` 向等待中的 worker 发送 `{type: 'SKIP_WAITING'}`（Workbox 的约定），期间被更新的 worker 替换时也向新的发送，没有 worker 在等待后返回成功；不因此跳过等待的 worker 约三秒后显式报错。未知 scope 或没有等待中的 worker 时与 Chrome 一样静默成功。
+- 问题面板也报告同源 iframe 的 CSP 违规和弃用，同步 XHR 的位置与 Chrome 一致。表单问题按表单、只在 Chrome 自动填充会处理的控件上判断，并新增三种：`aria-labelledby` 指向不存在的 id、写错但能认出的 `autocomplete` 值、把自动填充类型写在 id 或 name 上。与 Chrome 一样最多保留最近 1000 条。
+- Console 显示浏览器的 `[Intervention]` 消息，覆盖页面和 iframe；`Log.enable` 之前发生的在启用时补发，`Log.clear` 清空。
+- 慢 handler 的 `[Violation]` 消息与 Chrome 一样带脚本 URL 和 handler 起始行，由 HTTP 缓存里的脚本副本算出；强制重排消息与 Chrome 一样不带位置。
+- 测试默认使用 `~/.cache/chrome-for-testing` 里固定版本的 Chrome for Testing（若已安装），与 CI 一致。
 
 ## 0.5.0
 
