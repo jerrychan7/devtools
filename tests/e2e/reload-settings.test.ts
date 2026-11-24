@@ -1,0 +1,288 @@
+// The settings Chrome keeps across a page reload besides the device metrics override (those
+// tests are remote-emulation and shell-emulation): blocked URLs, extra HTTP headers, the cache
+// disabled, offline, the user agent override (Network's and Emulation's are one) and the emulated
+// media. Chrome, measured: each still applies to the reloaded document (to its own request too,
+// which the page cannot do: not checked here), the latest set holds, and once the session turns
+// it off (an empty list or headers, false, an empty user agent) the next document does not have
+// it. Offline, Chrome's reload fails, and its error page is offline too. The first test checks
+// this in Chrome; the next ones, the relay re-sending them to the new page instance through the
+// remote server and in shell mode, before the client's next command is answered.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Frame, Page } from 'puppeteer-core';
+import { startRemoteServer, type RemoteServer } from '@devtools-anywhere/remote-server';
+import { frontendRequest, launch, setUpAndTearDown } from '../support/browser.ts';
+import type { Env } from '../support/browser.ts';
+
+let env: Env | undefined;
+let remote: RemoteServer | undefined;
+
+setUpAndTearDown(
+  async () => {
+    env = await launch();
+    remote = await startRemoteServer({ port: 0, host: '127.0.0.1', token: false });
+  },
+  async () => {
+    await env?.close();
+    await remote?.close();
+  }
+);
+
+type Command = [string, object?];
+const conditions = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+
+/** Each step: the commands sent, then what the reloaded document sees. */
+const STEPS: { commands: Command[]; expected: Partial<Seen> }[] = [
+  {
+    commands: [
+      ['Network.setBlockedURLs', { urls: ['*blockme*'] }],
+      ['Network.setExtraHTTPHeaders', { headers: { 'x-reload-test': 'kept' } }],
+      ['Network.setCacheDisabled', { cacheDisabled: true }],
+      ['Network.setUserAgentOverride', { userAgent: 'NetworkUA/1' }],
+      ['Emulation.setEmulatedMedia', { media: 'print' }],
+    ],
+    expected: {
+      blocked: true,
+      header: 'kept',
+      pragma: 'no-cache',
+      ua: 'NetworkUA/1',
+      sentUA: 'NetworkUA/1',
+      online: true,
+      print: true,
+    },
+  },
+  {
+    // One override with Network's: the latest holds.
+    commands: [['Emulation.setUserAgentOverride', { userAgent: 'EmulationUA/2' }]],
+    expected: { blocked: true, header: 'kept', ua: 'EmulationUA/2', sentUA: 'EmulationUA/2' },
+  },
+  {
+    commands: [
+      ['Network.setBlockedURLs', { urls: [] }],
+      ['Network.setExtraHTTPHeaders', { headers: {} }],
+      ['Network.setCacheDisabled', { cacheDisabled: false }],
+      ['Emulation.setUserAgentOverride', { userAgent: '' }],
+      ['Emulation.setEmulatedMedia', { media: '' }],
+    ],
+    expected: { blocked: false, header: null, pragma: null, print: false, online: true },
+  },
+  {
+    commands: [['Network.emulateNetworkConditions', { offline: true, ...conditions }]],
+    expected: { online: false, failed: true },
+  },
+  {
+    commands: [['Network.emulateNetworkConditions', { offline: false, ...conditions }]],
+    expected: { online: true, failed: false, blocked: false },
+  },
+];
+
+interface Seen {
+  failed: boolean;
+  blocked: boolean;
+  header: string | null;
+  pragma: string | null;
+  sentUA: string | null;
+  ua: string;
+  online: boolean;
+  print: boolean;
+}
+
+/** What the document in `frame` sees. */
+const seen = (frame: Page | Frame): Promise<Seen> =>
+  frame.evaluate(async () => {
+    const echo: { headers: Record<string, string> } | null = await fetch('/api/echo?headers&' + Math.random()).then(
+      r => r.json(),
+      () => null
+    );
+    const blocked = await fetch('/api/echo?blockme').then(
+      () => false,
+      () => true
+    );
+    return {
+      failed: echo === null,
+      blocked,
+      header: echo?.headers['x-reload-test'] ?? null,
+      pragma: echo?.headers['pragma'] ?? null,
+      sentUA: echo?.headers['user-agent'] ?? null,
+      ua: navigator.userAgent,
+      online: navigator.onLine,
+      print: matchMedia('print').matches,
+    };
+  });
+
+/** The fields of `actual` that `expected` names. */
+const picked = (actual: Seen, expected: Partial<Seen>) =>
+  Object.fromEntries(Object.keys(expected).map(key => [key, actual[key as keyof Seen]]));
+
+/**
+ * Runs the steps: `send` sends a command and waits for its answer, `reload` gives the reloaded
+ * document's frame. Ours checks all but the User-Agent header its requests carry: a page's fetch()
+ * cannot set it, with or without a reload (conditions.ts).
+ */
+async function runSteps(
+  send: (command: Command) => Promise<unknown>,
+  reload: () => Promise<Page | Frame>,
+  ours = true
+) {
+  for (const [i, { commands, expected: all }] of STEPS.entries()) {
+    for (const command of commands) await send(command);
+    const frame = await reload();
+    const expected = ours ? Object.fromEntries(Object.entries(all).filter(([key]) => key !== 'sentUA')) : all;
+    assert.deepEqual(picked(await seen(frame), expected), expected, `step ${i + 1}`);
+  }
+}
+
+test('Chrome: the settings survive a reload, the latest of each; turned off, they do not', async () => {
+  assert.ok(env);
+  const chrome = await env.browser.newPage();
+  await chrome.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/fixture.html');
+  const session = await chrome.createCDPSession();
+  await session.send('Network.enable');
+  await runSteps(
+    ([method, params]) => session.send(method as 'Network.enable', params),
+    async () => {
+      // Offline, the reload fails: its error page is the document then.
+      await chrome.reload().catch(() => {});
+      return chrome;
+    },
+    false
+  );
+  await session.detach();
+  await chrome.close();
+});
+
+/** A stand-in remote DevTools client. */
+class Client {
+  private seq = 0;
+  private readonly answers = new Map<number, (message: unknown) => void>();
+  readonly socket: WebSocket;
+  private constructor(socket: WebSocket) {
+    this.socket = socket;
+    socket.onmessage = event => {
+      const message: unknown = JSON.parse(String(event.data));
+      const id: unknown = typeof message === 'object' && message !== null ? Reflect.get(message, 'id') : undefined;
+      if (typeof id === 'number') this.answers.get(id)?.(message);
+    };
+  }
+
+  static async connect(url: string) {
+    const socket = new WebSocket(url);
+    await new Promise((resolve, reject) => {
+      socket.onopen = resolve;
+      socket.onerror = reject;
+    });
+    return new Client(socket);
+  }
+
+  call(method: string, params: object = {}) {
+    const id = ++this.seq;
+    this.socket.send(JSON.stringify({ id, method, params }));
+    return new Promise(resolve => this.answers.set(id, resolve));
+  }
+}
+
+async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Promise<NonNullable<T>> {
+  const start = Date.now();
+  for (;;) {
+    const value = await Promise.resolve()
+      .then(get)
+      .catch(() => null);
+    if (value) return value;
+    if (Date.now() - start > timeout) throw new Error('timed out');
+    await new Promise(r => setTimeout(r, 100));
+  }
+}
+
+/** Waits for a new instance of the document in `frame` (its time origin not `before`) to be ready. */
+const reloaded = (frame: Frame, before: number) =>
+  frame.waitForFunction(
+    before => performance.timeOrigin !== before && document.readyState === 'complete' && !!window.DevtoolsAnywhere,
+    {},
+    before
+  );
+
+test("through the remote server, a new page instance gets the client's settings before its next command", async () => {
+  assert.ok(env && remote);
+  const at = new URL(remote.url).origin;
+  const page = await env.browser.newPage();
+  await page.goto(
+    `${env.baseUrl}/tests/e2e/pages/remote-page.html?local&reload-settings&remote=${encodeURIComponent(at + '/')}`
+  );
+  const listed = await waitFor(async () => {
+    const list: { url: string; webSocketDebuggerUrl: string }[] = await (await fetch(`${at}/json/list`)).json();
+    return list.find(t => t.url.includes('reload-settings'));
+  });
+  const client = await Client.connect(listed.webSocketDebuggerUrl);
+  await client.call('Network.enable');
+  await runSteps(
+    async ([method, params]) => {
+      const answer = JSON.stringify(await client.call(method, params));
+      assert.doesNotMatch(answer, /"error"/, `${method}: ${answer}`);
+    },
+    async () => {
+      const before = await page.evaluate(() => performance.timeOrigin);
+      await page.reload();
+      await reloaded(page.mainFrame(), before);
+      // Answered by the new instance once it has taken what was re-sent before it (until it says
+      // hello, the relay fails commands as Chrome does between documents).
+      await waitFor(
+        async () => !JSON.stringify(await client.call('Runtime.evaluate', { expression: '1' })).includes('"error"')
+      );
+      return page;
+    }
+  );
+  client.socket.close();
+  await page.close();
+});
+
+test("in shell mode, a new page instance gets the frontend's settings before its next command", async () => {
+  assert.ok(env);
+  const shell = await env.browser.newPage();
+  await shell.goto(env.baseUrl + '/tests/e2e/pages/shell-page.html?reload-settings');
+  await frontendRequest(shell, { type: 'keep-open', keep: true });
+  const pageFrame = () =>
+    waitFor(() =>
+      shell.frames().find(f => f.parentFrame() === shell.mainFrame() && f.url().includes('reload-settings'))
+    );
+  const frontend = () =>
+    waitFor(() => shell.frames().find(f => f.parentFrame() === shell.mainFrame() && f.url().includes('fake-frontend')));
+  await (await pageFrame()).waitForFunction(() => !!window.DevtoolsAnywhere);
+  let id = 100;
+  /** Sends a command from the fake frontend, and gives its answer. */
+  const ask = async ([method, params]: Command) => {
+    const sent = ++id;
+    const devtools = await frontend();
+    await devtools.evaluate(json => parent.postMessage(json, '*'), JSON.stringify({ id: sent, method, params }));
+    const answer = await waitFor(() =>
+      devtools.evaluate(
+        sent =>
+          (window as unknown as { received: { id?: number }[] }).received.find(m => m.id === sent) &&
+          JSON.stringify((window as unknown as { received: { id?: number }[] }).received.find(m => m.id === sent)),
+        sent
+      )
+    );
+    return answer;
+  };
+  const send = async (command: Command) => {
+    const answer = await ask(command);
+    assert.doesNotMatch(answer, /"error"/, `${command[0]}: ${answer}`);
+  };
+  await runSteps(send, async () => {
+    const frame = await pageFrame();
+    const before = await frame.evaluate(() => {
+      const time = performance.timeOrigin;
+      location.reload();
+      return time;
+    });
+    const next = await waitFor(async () => {
+      const f = await pageFrame();
+      const time = await f.evaluate(() => performance.timeOrigin).catch(() => before);
+      return time !== before ? f : undefined;
+    });
+    await reloaded(next, before);
+    // As through the remote server.
+    await waitFor(async () => !(await ask(['Runtime.evaluate', { expression: '1' }])).includes('"error"'));
+    return next;
+  });
+  await shell.close();
+});
