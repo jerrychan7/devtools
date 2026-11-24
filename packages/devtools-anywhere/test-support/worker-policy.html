@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>worker policy fixture</title>
+    <script>
+      // `?csp=<policy>` puts the policy in a <meta>; the probe comes first, but for Chrome's side (`?chrome`).
+      {
+        const query = new URLSearchParams(location.search);
+        const policy = query.get('csp');
+        const probe = query.has('chrome') ? '' : '<script src="../dist/probe.iife.js"><\/script>';
+        const meta = policy ? `<meta http-equiv="Content-Security-Policy" content="${policy}">` : '';
+        document.write(probe + meta);
+      }
+    </script>
+    <script>
+      window.violations = [];
+      document.addEventListener('securitypolicyviolation', e =>
+        violations.push(`${e.violatedDirective} ${e.blockedURI.replace(location.origin, '')}`)
+      );
+      /**
+       * Starts a worker of `make` and posts it 'ping': resolves with what the page saw of it, its
+       * error events and messages, within `wait` ms.
+       */
+      window.run = (make, wait = 1000) =>
+        new Promise(resolve => {
+          const seen = [];
+          let worker;
+          try {
+            worker = make();
+          } catch (e) {
+            return resolve([`threw ${e.name}: ${e.message}`]);
+          }
+          worker.onerror = e =>
+            seen.push(
+              e instanceof ErrorEvent
+                ? `${e.constructor.name} ${e.message} ${e.filename.replace(location.origin, '')}:${e.lineno}:${e.colno}`
+                : `${e.constructor.name}`
+            );
+          worker.onmessage = e => seen.push(`message ${e.data}`);
+          worker.postMessage('ping');
+          setTimeout(() => resolve(seen), wait);
+        });
+      /**
+       * Resolves once the probe can know the page's policies: it reads the page's response from the
+       * HTTP cache when it starts (cdp-agent/probe/workers.ts), so this read, started later, settles
+       * after it; a task more, after its callback.
+       */
+      window.policiesKnown = () =>
+        fetch(location.href, { cache: 'only-if-cached', mode: 'same-origin' })
+          .catch(() => {})
+          .then(() => new Promise(r => setTimeout(r)));
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -36,6 +36,9 @@ const WORKER_EVENTS = [
   'Network.loadingFailed',
 ];
 
+/** The name of the fixture's worker (test-support/worker.html). */
+const WORKER_NAME = 'test';
+
 let env: Env | undefined;
 let chrome: WSide;
 let ours: WSide;
@@ -50,20 +53,30 @@ const ask = (page: Page) => (name: string, arg?: unknown) =>
 
 async function chromeSide(env: Env): Promise<WSide> {
   const page = await env.browser.newPage();
-  await page.goto(pageUrl(env, '?chrome'));
+  await page.goto(pageUrl(env, '?chrome&cacheable'));
+  await page.evaluate('started');
   const root = await page.createCDPSession();
   const events: Event[] = [];
   let worker: CDPSession | undefined;
-  for (const method of ['Target.attachedToTarget', 'Target.detachedFromTarget'])
+  for (const method of [
+    'Target.attachedToTarget',
+    'Target.detachedFromTarget',
+    'Target.targetCreated',
+    'Target.targetInfoChanged',
+    'Target.targetDestroyed',
+  ])
     root.on(method, (params: unknown) => events.push({ method, params: params as Json, worker: false }));
   root.on('Target.attachedToTarget', params => {
     const child = root.connection()?.session(String(params['sessionId']));
     if (!child) return;
-    worker = child;
+    // The fixture's worker (its name is the target's title); others the tests start are run only.
+    const main = params.targetInfo.title === WORKER_NAME;
+    if (main) worker = child;
     // As the frontend does: a worker started while auto-attach waits for the debugger is paused till then.
     void child.send('Runtime.runIfWaitingForDebugger').catch(() => {});
-    for (const method of WORKER_EVENTS)
-      child.on(method, (p: unknown) => events.push({ method, params: p as Json, worker: true }));
+    if (main)
+      for (const method of WORKER_EVENTS)
+        child.on(method, (p: unknown) => events.push({ method, params: p as Json, worker: true }));
   });
   return {
     page,
@@ -83,7 +96,8 @@ async function chromeSide(env: Env): Promise<WSide> {
 
 async function oursSide(env: Env): Promise<WSide> {
   const page = await env.browser.newPage();
-  await page.goto(pageUrl(env));
+  await page.goto(pageUrl(env, '?cacheable'));
+  await page.evaluate('started');
   await page.addScriptTag({ path: CDP_BUNDLE });
   await page.evaluate(() => {
     const w = window as unknown as Json & { __msgs: Json[] };
@@ -93,13 +107,18 @@ async function oursSide(env: Env): Promise<WSide> {
     w['__session'] = session;
   });
   let seq = 0;
-  /** The worker's session id, from the last attachedToTarget. */
+  /** The fixture's worker's session id (its name is the target's title). */
   const workerSession = () =>
-    page.evaluate(() => {
+    page.evaluate(name => {
       const msgs = (window as unknown as { __msgs: Json[] }).__msgs;
-      const attached = msgs.filter(m => m['method'] === 'Target.attachedToTarget' && !m['sessionId']).at(-1);
+      const attached = msgs.find(
+        m =>
+          m['method'] === 'Target.attachedToTarget' &&
+          !m['sessionId'] &&
+          ((m['params'] as Json)['targetInfo'] as Json)['title'] === name
+      );
       return attached ? String((attached['params'] as Json)['sessionId']) : undefined;
-    });
+    }, WORKER_NAME);
   const all = () => page.evaluate(() => (window as unknown as { __msgs: Json[] }).__msgs);
   return {
     page,
@@ -164,6 +183,21 @@ async function until<T>(get: () => Promise<T>, what: string, timeout = 5000): Pr
 async function both<T>(run: (side: WSide) => Promise<T>): Promise<[T, T]> {
   return [await run(chrome), await run(ours)];
 }
+
+/** How many loadingFailed events the worker's session has had: where {@link failuresOf} starts. */
+const failureCount = async (side: WSide) => (await side.events('Network.loadingFailed', true)).length;
+
+/**
+ * The loadingFailed events of the worker's three requests (assets/worker-test.js, `requests`) made
+ * after `from` failures, once all three came: each fails, as in Chrome, when offline or blocked.
+ */
+const failuresOf = (side: WSide, from: number) =>
+  until(async () => {
+    const failed = (await side.events('Network.loadingFailed', true)).slice(from);
+    return failed.length >= 3 ? failed : undefined;
+  }, 'the failures');
+
+const byJson = (a: unknown, b: unknown) => JSON.stringify(a).localeCompare(JSON.stringify(b));
 
 const header = (headers: unknown, name: string) =>
   Object.entries((headers ?? {}) as Json).find(([key]) => key.toLowerCase() === name)?.[1];
@@ -263,17 +297,18 @@ describe('dedicated workers', () => {
     const [a, b] = await both(async side => {
       await side.send(
         'Network.setBlockedURLs',
-        { urlPatterns: [{ urlPattern: '*://*/api/echo?blocked*', block: true }] },
+        { urlPatterns: [{ urlPattern: '*://*:*/api/echo?blocked*', block: true }] },
         true
       );
+      await side.send('Network.enable', {}, true);
+      const from = await failureCount(side);
       const seen = await side.ask('requests', 'blocked');
       await side.send('Network.setBlockedURLs', { urlPatterns: [] }, true);
-      await new Promise(r => setTimeout(r, 200));
-      const failed = (await side.events('Network.loadingFailed', true)).map(e => ({
+      const failed = (await failuresOf(side, from)).map(e => ({
         errorText: e['errorText'],
         blockedReason: e['blockedReason'],
       }));
-      return { seen, failed: failed.slice(-3) };
+      return { seen, failed };
     });
     assert.deepEqual(b, a);
   });
@@ -287,14 +322,15 @@ describe('dedicated workers', () => {
           ? [{ urlPattern: '', offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]
           : [],
       });
+      await side.send('Network.enable', {}, true);
+      const from = await failureCount(side);
       await side.send('Network.emulateNetworkConditionsByRule', offline(true));
       await side.send('Network.emulateNetworkConditionsByRule', offline(true), true);
       const seen = await side.ask('requests', 'offline');
       await side.send('Network.emulateNetworkConditionsByRule', offline(false));
       await side.send('Network.emulateNetworkConditionsByRule', offline(false), true);
-      await new Promise(r => setTimeout(r, 200));
-      const failed = (await side.events('Network.loadingFailed', true)).map(e => e['errorText']);
-      return { seen, failed: failed.slice(-3) };
+      const failed = (await failuresOf(side, from)).map(e => e['errorText']);
+      return { seen, failed };
     });
     assert.deepEqual(b, a);
   });
@@ -407,6 +443,63 @@ describe('dedicated workers', () => {
         return { blob: await ask(['', 'x'], blob), module: await early };
       })
     );
+    assert.deepEqual(b, a);
+  });
+
+  test('discovery and getTargets list the workers; one terminated is detached, then destroyed', async () => {
+    const [a, b] = await both(async side => {
+      await side.clear();
+      await side.send('Target.setDiscoverTargets', { discover: true });
+      // The page's own workers: Chrome lists every target of the browser, the other side's page's too.
+      const [main] = await side.events('Target.attachedToTarget');
+      const pageId = ((main?.['targetInfo'] ?? {}) as Json)['parentId'];
+      const isWorker = (info: unknown) => (info as Json)['type'] === 'worker' && (info as Json)['parentId'] === pageId;
+      const shape = (info: unknown) => {
+        const { type, title, url, attached } = info as Json;
+        // A blob's URL differs between the pages.
+        const last = (text: unknown) =>
+          String(text)
+            .replace(/.*\//, '')
+            .replace(/^[0-9a-f-]{36}$/, 'blob');
+        return { type, title: last(title), url: last(url), attached };
+      };
+      const listed = ((await side.send('Target.getTargets'))['targetInfos'] as Json[])
+        .filter(isWorker)
+        .map(shape)
+        .sort(byJson);
+      const announced = (await side.events('Target.targetCreated'))
+        .map(e => e['targetInfo'])
+        .filter(isWorker)
+        .map(shape)
+        .sort(byJson);
+      await side.clear();
+      await side.page.evaluate(() => {
+        (window as unknown as { other: Worker }).other = new Worker('assets/worker-test.js');
+      });
+      const created = await until(async () => {
+        const [event] = await side.events('Target.attachedToTarget');
+        return event;
+      }, 'the new worker');
+      const targetId = (created['targetInfo'] as Json)['targetId'];
+      await side.page.evaluate(() => (window as unknown as { other: Worker }).other.terminate());
+      await until(async () => (await side.events('Target.targetDestroyed')).length, 'the destroyed worker');
+      // Its events on the page's session, in order.
+      const lines: string[] = [];
+      for (const method of [
+        'Target.targetCreated',
+        'Target.targetInfoChanged',
+        'Target.attachedToTarget',
+        'Target.detachedFromTarget',
+        'Target.targetDestroyed',
+      ])
+        for (const e of await side.events(method)) {
+          const info = e['targetInfo'] as Json | undefined;
+          if ((info?.['targetId'] ?? e['targetId']) !== targetId) continue;
+          lines.push(`${method} ${info ? JSON.stringify(shape(info)) : ''}`);
+        }
+      await side.send('Target.setDiscoverTargets', { discover: false });
+      return { listed, announced, lines };
+    });
     assert.deepEqual(b, a);
   });
 
