@@ -222,3 +222,36 @@ test("a worker's global, location and functions read as without the agent, class
     assert.equal(ours.agent, true);
   }
 });
+
+test("a blob URL revoked at once: unusable once the worker loaded it, as the browser's at once", async () => {
+  const source = `new Promise(resolve => {
+    const url = URL.createObjectURL(new Blob(['onmessage = () => postMessage("pong")'], { type: 'text/javascript' }));
+    const worker = new Worker(url);
+    URL.revokeObjectURL(url);
+    worker.onmessage = async e => resolve([e.data, await fetch(url).then(() => 'fetched', e => e.name)]);
+    worker.postMessage(1);
+  })`;
+  const { native, ours } = await both('', source);
+  assert.deepEqual(ours.seen, native.seen);
+});
+
+test('terminate() before the worker started: what the page posts next is dropped, as by the browser', async () => {
+  const source = `new Promise(resolve => {
+    const worker = new Worker('assets/worker-pong.js');
+    const seen = [];
+    worker.onmessage = e => seen.push(e.data);
+    worker.terminate();
+    const buffer = new ArrayBuffer(8);
+    let posted;
+    try {
+      for (let i = 0; i < 100; i++) worker.postMessage('ping');
+      worker.postMessage(buffer, [buffer]);
+      posted = 'posted';
+    } catch (e) {
+      posted = e.name;
+    }
+    setTimeout(() => resolve({ seen, posted, detached: buffer.byteLength === 0 }), 500);
+  })`;
+  const { native, ours } = await both('', source);
+  assert.deepEqual(ours.seen, native.seen);
+});

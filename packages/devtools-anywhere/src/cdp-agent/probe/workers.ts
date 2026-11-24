@@ -72,6 +72,8 @@ interface Starting {
   /** The browser's worker the page's worker became, when the agent's failed to start. */
   native?: Worker;
   up: boolean;
+  /** The page's blob URL the worker has yet to load, if it was one. */
+  blob?: string | undefined;
 }
 
 /**
@@ -261,7 +263,7 @@ export function hookWorkers(
         }
         const blob = url.protocol === 'blob:' ? href : undefined;
         if (blob) loading.set(blob, (loading.get(blob) ?? 0) + 1);
-        const state: Starting = { queue: [], up: false };
+        const state: Starting = { queue: [], up: false, blob };
         starting.set(worker, state);
         // Until the page's agent listens, what the worker says waits in the first port; the second
         // is the probe's own, for what it needs to know at once.
@@ -328,7 +330,10 @@ export function hookWorkers(
         const result = Reflect.apply(target, self, args);
         const state = starting.get(self);
         if (state?.native) Reflect.apply(target, state.native, []);
-        if (state) state.queue.length = 0;
+        // Done with: what the page posts next is dropped, as by a terminated worker, and a blob it
+        // had yet to load may go.
+        if (state && !state.up && !state.native && state.blob) done(state.blob);
+        starting.delete(self);
         const record = byWorker.get(self);
         if (record) end(record);
         return result;
