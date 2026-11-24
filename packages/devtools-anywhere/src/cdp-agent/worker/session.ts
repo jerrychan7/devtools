@@ -33,6 +33,8 @@ export interface WorkerState {
   /** Called with the worker's uncaught errors; set by the sessions. */
   exception?: ((uncaught: Uncaught) => void) | undefined;
   applyUserAgent(): void;
+  /** Runs the page's script of a worker held till a client tells it to; undefined once it ran, or if not held. */
+  resume?: (() => void) | undefined;
 }
 
 /** The worker's one execution context, as in Chrome. */
@@ -237,7 +239,11 @@ export function openSession(session: CdpSession, state: WorkerState, settings: S
     },
     getIsolateId: () => ({ id: uniqueId.split('.')[0] }),
     globalLexicalScopeNames: () => ({ names: [] }),
-    runIfWaitingForDebugger: () => ({}),
+    runIfWaitingForDebugger() {
+      const { resume } = state;
+      state.resume = undefined;
+      resume?.();
+    },
     setAsyncCallStackDepth: () => ({}),
   });
 

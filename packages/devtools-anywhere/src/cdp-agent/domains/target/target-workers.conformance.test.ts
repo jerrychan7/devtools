@@ -101,7 +101,19 @@ async function oursSide(env: Env): Promise<WSide> {
     const w = window as unknown as Json & { __msgs: Json[] };
     const session = window.DevtoolsAnywhere.createCdpSession();
     w.__msgs = [];
-    session.onMessage(m => w.__msgs.push(JSON.parse(m)));
+    session.onMessage(m => {
+      const message: Json = JSON.parse(m);
+      w.__msgs.push(message);
+      // As the frontend does: a worker started while auto-attach waits for the debugger is held till then.
+      if (message['method'] === 'Target.attachedToTarget' && !message['sessionId'])
+        void session.dispatch(
+          JSON.stringify({
+            id: `run-${String((message['params'] as Json)['sessionId'])}`,
+            method: 'Runtime.runIfWaitingForDebugger',
+            sessionId: (message['params'] as Json)['sessionId'],
+          })
+        );
+    });
     w['__session'] = session;
   });
   let seq = 0;
@@ -536,4 +548,80 @@ describe('dedicated workers', () => {
     });
     assert.deepEqual(b, a);
   });
+});
+
+test('a worker started while a client waits for it is held till told to run', async () => {
+  assert.ok(env);
+  const results = [];
+  for (const ours of [false, true]) {
+    const page = await env.browser.newPage();
+    await page.goto(pageUrl(env, ours ? '' : '?chrome'));
+    let send: (method: string, params?: object, sessionId?: string) => Promise<unknown>;
+    let attached: () => Promise<Json | undefined>;
+    if (ours) {
+      await page.addScriptTag({ path: CDP_BUNDLE });
+      await page.evaluate(() => {
+        const w = window as unknown as Json & { __msgs: Json[] };
+        const session = window.DevtoolsAnywhere.createCdpSession();
+        w.__msgs = [];
+        session.onMessage(m => w.__msgs.push(JSON.parse(m)));
+        w['__session'] = session;
+      });
+      let seq = 0;
+      send = (method, params = {}, sessionId) =>
+        page.evaluate(
+          message =>
+            (window as unknown as { __session: { dispatch(m: string): Promise<void> } }).__session.dispatch(
+              JSON.stringify(message)
+            ),
+          { id: ++seq, method, params, ...(sessionId && { sessionId }) }
+        );
+      attached = () =>
+        page
+          .evaluate(() =>
+            (window as unknown as { __msgs: Json[] }).__msgs.find(
+              m =>
+                m['method'] === 'Target.attachedToTarget' &&
+                ((m['params'] as Json)['targetInfo'] as Json)['title'] !== 'test'
+            )
+          )
+          .then(m => m?.['params'] as Json | undefined);
+    } else {
+      const root = await page.createCDPSession();
+      let event: Json | undefined;
+      root.on('Target.attachedToTarget', params => {
+        // The new worker, not the fixture's own (named).
+        if (params.targetInfo.title !== WORKER_NAME) event = params as unknown as Json;
+      });
+      send = (method, params = {}, sessionId) =>
+        (sessionId ? root.connection()?.session(sessionId) : root)?.send(method as never, params as never) ??
+        Promise.resolve();
+      attached = async () => event;
+    }
+    await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+    // A worker that answers each message, started now.
+    await page.evaluate(() => {
+      const held = new Worker('assets/worker-pong.js');
+      const got: string[] = [];
+      held.onmessage = e => got.push(String(e.data));
+      held.postMessage('ping');
+      (window as unknown as { got: string[] }).got = got;
+    });
+    const event = await until(attached, 'the held worker');
+    await new Promise(r => setTimeout(r, 300));
+    const before = await page.evaluate(() => [...(window as unknown as { got: string[] }).got]);
+    await send('Runtime.runIfWaitingForDebugger', {}, String(event['sessionId']));
+    const after = await until(
+      () =>
+        page.evaluate(() =>
+          (window as unknown as { got: string[] }).got.length
+            ? [...(window as unknown as { got: string[] }).got]
+            : undefined
+        ),
+      'the answer'
+    );
+    results.push({ waitingForDebugger: event['waitingForDebugger'], before, after });
+    await page.close();
+  }
+  assert.deepEqual(results[1], results[0]);
 });

@@ -3,7 +3,7 @@
 // without it (its location, the base of its relative URLs), captures its console, errors and
 // requests from the start, runs the page's script, and answers CDP over the port the page hands it,
 // one session per client that attaches the worker's target.
-import { CLASSIC, HELLO, MODULE, type PortMessage, UP, WORKER_SCRIPT } from './protocol';
+import { CLASSIC, HELLO, MODULE, type PortMessage, UP, WAIT, WORKER_SCRIPT } from './protocol';
 import { parseStack } from '../core/stack';
 import { hookConsole } from './console';
 import { noSettings, type Wg, WorkerNetwork } from './network';
@@ -25,7 +25,9 @@ const nativeError = console.error.bind(console);
 
 const hash = w.location.hash.slice(1);
 const kind = hash[0];
-const script = decodeURIComponent(hash.slice(1));
+/** Whether the page's client asked to hold the worker till it is told to run (Target.setAutoAttach). */
+const waiting = hash[1] === WAIT;
+const script = decodeURIComponent(hash.slice(waiting ? 2 : 1));
 
 function start(url: string, module: boolean) {
   // The worker runs: the page's probe, which takes this before the page's listeners, stops waiting
@@ -64,7 +66,7 @@ function start(url: string, module: boolean) {
 
   // The page's messages: the hello is the agent's; a module worker's wait till its script ran, as
   // they would before its first listener.
-  let ready = !module;
+  let ready = !module && !waiting;
   const held: MessageEvent[] = [];
   let control: MessagePort | undefined;
   let loaded = false;
@@ -127,19 +129,11 @@ function start(url: string, module: boolean) {
     report(missing ? {} : { message, filename: url, lineno: event.lineno, colno: event.colno }, missing);
   });
   hookErrors(state);
+  const tellResumed = () => control?.postMessage({ resumed: 1 } satisfies PortMessage);
   const done = () => {
     loaded = true;
     control?.postMessage({ loaded: 1 } satisfies PortMessage);
   };
-  if (!module) {
-    try {
-      nativeImportScripts.call(w, url);
-      ran = true;
-    } finally {
-      done();
-    }
-    return;
-  }
   /** The page's messages held so far, to the module's listeners now, in their order. */
   const release = () => {
     if (ready) return;
@@ -154,6 +148,26 @@ function start(url: string, module: boolean) {
         })
       );
   };
+  /** Runs the page's classic script, then gives it the messages held while the worker waited. */
+  const runClassic = () => {
+    try {
+      nativeImportScripts.call(w, url);
+      ran = true;
+    } finally {
+      done();
+      release();
+    }
+  };
+  if (!module) {
+    // Held, a task of its own once told to run: what it throws is the worker's uncaught error.
+    if (waiting)
+      state.resume = () => {
+        tellResumed();
+        setTimeout(runClassic);
+      };
+    else runClassic();
+    return;
+  }
   // The browser delivers a module worker's messages once its module ran up to its first await:
   // here, after the task where it adds its first message listener, or once it is done.
   const proto = Object.getPrototypeOf(w) as object;
@@ -188,31 +202,38 @@ function start(url: string, module: boolean) {
       },
     });
   // Dynamic import: the module's own imports resolve against its URL, as they would.
-  import(/* @vite-ignore */ url).then(
-    () => {
-      done();
-      release();
-    },
-    (error: unknown) => {
-      done();
-      // A module that failed to load or to parse: a plain error event, as the browser's, and no
-      // worker. One that threw: an ErrorEvent at the throw, and the worker goes on.
-      const frame = parseStack(error instanceof Error ? error.stack : undefined, () => '').find(
-        f => f.url && !f.url.includes(WORKER_SCRIPT)
-      );
-      if (!frame) return report({}, true);
-      report(
-        {
-          message: `Uncaught ${String(error)}`,
-          filename: frame.url,
-          lineno: frame.lineNumber + 1,
-          colno: frame.columnNumber + 1,
-        },
-        false
-      );
-      release();
-    }
-  );
+  const runModule = () =>
+    import(/* @vite-ignore */ url).then(
+      () => {
+        done();
+        release();
+      },
+      (error: unknown) => {
+        done();
+        // A module that failed to load or to parse: a plain error event, as the browser's, and no
+        // worker. One that threw: an ErrorEvent at the throw, and the worker goes on.
+        const frame = parseStack(error instanceof Error ? error.stack : undefined, () => '').find(
+          f => f.url && !f.url.includes(WORKER_SCRIPT)
+        );
+        if (!frame) return report({}, true);
+        report(
+          {
+            message: `Uncaught ${String(error)}`,
+            filename: frame.url,
+            lineno: frame.lineNumber + 1,
+            colno: frame.columnNumber + 1,
+          },
+          false
+        );
+        release();
+      }
+    );
+  if (waiting)
+    state.resume = () => {
+      tellResumed();
+      void runModule();
+    };
+  else void runModule();
 }
 
 /** What importScripts() puts before the message of an error of the script it ran. */

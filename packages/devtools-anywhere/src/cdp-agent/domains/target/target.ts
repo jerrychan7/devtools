@@ -433,7 +433,7 @@ export function registerTarget(
         throw new CdpError('Not supported in the page: only flatten sessions are supported');
       }
       autoAttach = params.autoAttach === true;
-      workers.setAutoAttach(autoAttach);
+      workers.setAutoAttach(autoAttach, params.waitForDebuggerOnStart === true);
       if (autoAttach) for (const link of targets.children()) void attach(link);
       // Like Chrome, turning it off detaches the targets it attached.
       else for (const entry of attached.values()) detach(entry, true);

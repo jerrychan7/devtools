@@ -1,4 +1,4 @@
-import { CLASSIC, HELLO, MODULE, type PortMessage, UP, WORKER_SCRIPT } from '../worker/protocol';
+import { CLASSIC, HELLO, MODULE, type PortMessage, UP, WAIT, WORKER_SCRIPT } from '../worker/protocol';
 import { allowsWorker } from './csp';
 import { hide } from './natives';
 
@@ -14,10 +14,17 @@ export interface WorkerRecord {
   ended: boolean;
   /** The probe's own port to the worker's agent. */
   readonly control?: MessagePort;
+  /** Whether the worker is held till a client tells it to run (WorkerRegistry.waitForDebugger). */
+  waiting?: boolean;
 }
 
 export interface WorkerRegistry {
   readonly list: WorkerRecord[];
+  /**
+   * Whether new workers are held till a client tells them to run, as Chrome holds them while a
+   * client auto-attaches with waitForDebuggerOnStart; set by the Target domain.
+   */
+  waitForDebugger: boolean;
   /** Listens to new workers; returns its removal. */
   onWorker(listener: (record: WorkerRecord) => void): () => void;
   /** Listens to workers ending; returns its removal. */
@@ -79,6 +86,18 @@ export function hookWorkers(
   const revoked = new Set<string>();
   const byWorker = new WeakMap<Worker, WorkerRecord>();
   const starting = new WeakMap<Worker, Starting>();
+  const registry: WorkerRegistry = {
+    list,
+    waitForDebugger: false,
+    onWorker(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    onEnd(listener) {
+      endListeners.add(listener);
+      return () => endListeners.delete(listener);
+    },
+  };
   const trusted: unknown = Reflect.get(w, 'trustedTypes');
   const isTrustedUrl = (value: unknown) =>
     typeof trusted === 'object' &&
@@ -157,7 +176,7 @@ export function hookWorkers(
       const options: unknown = args[1];
       const type = typeof options === 'object' && options !== null ? Reflect.get(options, 'type') : undefined;
       const href = url.href;
-      const kind = type === 'module' ? MODULE : CLASSIC;
+      const kind = (type === 'module' ? MODULE : CLASSIC) + (registry.waitForDebugger ? WAIT : '');
       let worker: Worker;
       try {
         worker = Reflect.construct(
@@ -184,6 +203,7 @@ export function hookWorkers(
         port: channel.port1,
         control: control.port1,
         ended: false,
+        waiting: registry.waitForDebugger,
       };
       // Before the page's own listeners: the agent's first message says it runs; an error before
       // it, that it did not start.
@@ -205,6 +225,7 @@ export function hookWorkers(
       control.port1.onmessage = (event: MessageEvent<PortMessage>) => {
         if (event.data.loaded && blob) done(blob);
         if (event.data.closed) end(record);
+        if (event.data.resumed) record.waiting = false;
         // The page's script failed to load or to run: the worker's error as the browser fires it.
         const failed = event.data.failed;
         if (failed)
@@ -243,15 +264,5 @@ export function hookWorkers(
   Object.defineProperty(Native.prototype, 'constructor', { value: proxy });
   w.Worker = proxy;
 
-  return {
-    list,
-    onWorker(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    onEnd(listener) {
-      endListeners.add(listener);
-      return () => endListeners.delete(listener);
-    },
-  };
+  return registry;
 }

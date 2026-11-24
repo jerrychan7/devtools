@@ -50,12 +50,15 @@ interface Attached {
 
 /** How many clients have each worker attached: its info's `attached`. */
 const attachments = new WeakMap<WorkerRecord, number>();
+/** The clients that auto-attach with waitForDebuggerOnStart: new workers are held while there is one. */
+const waitingClients = new Set<object>();
+
 const count = (record: WorkerRecord, by: number) => attachments.set(record, (attachments.get(record) ?? 0) + by);
 
 /** One client's worker targets: what the Target domain (target.ts) does with them. */
 export interface WorkerTargets {
-  /** Auto-attach turned on or off. */
-  setAutoAttach(on: boolean): void;
+  /** Auto-attach turned on or off; `wait`, holding new workers till the client tells them to run. */
+  setAutoAttach(on: boolean, wait: boolean): void;
   /** Discovery turned on or off: on, each worker is announced, as Chrome does. */
   setDiscover(on: boolean): void;
   /** The workers' infos, as Target.getTargets lists them. */
@@ -127,7 +130,8 @@ export function workerTargets(
     session.emit('Target.attachedToTarget', {
       sessionId,
       targetInfo: infoOf(record),
-      waitingForDebugger: false,
+      // Held till told to run, as Chrome holds a worker started while a client waits for it.
+      waitingForDebugger: record.waiting === true,
     } satisfies Protocol.Target.AttachedToTargetEvent);
   }
 
@@ -184,8 +188,11 @@ export function workerTargets(
   const live = () => registry?.list ?? [];
 
   return {
-    setAutoAttach(on) {
+    setAutoAttach(on, wait) {
       autoAttach = on;
+      if (on && wait) waitingClients.add(session);
+      else waitingClients.delete(session);
+      if (registry) registry.waitForDebugger = waitingClients.size > 0;
       listen();
       if (on) live().forEach(attach);
       else for (const record of Array.from(attached.keys())) detach(record, true);
@@ -215,6 +222,8 @@ export function workerTargets(
     },
     reset() {
       autoAttach = false;
+      waitingClients.delete(session);
+      if (registry) registry.waitForDebugger = waitingClients.size > 0;
       discover = false;
       listen();
       for (const record of Array.from(attached.keys())) detach(record, false);
