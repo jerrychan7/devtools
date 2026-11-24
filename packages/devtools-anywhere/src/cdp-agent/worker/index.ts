@@ -209,6 +209,8 @@ function start(url: string, module: boolean) {
   });
   hookErrors(state);
   const tellResumed = () => control?.postMessage({ resumed: 1 } satisfies PortMessage);
+  // Loaded (a blob's text read already, scripts.ts): the page's revocation of it, which the probe
+  // holds back till then, takes effect.
   const done = () => {
     loaded = true;
     control?.postMessage({ loaded: 1 } satisfies PortMessage);

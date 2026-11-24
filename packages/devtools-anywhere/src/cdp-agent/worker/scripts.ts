@@ -20,7 +20,8 @@ export class WorkerScripts {
   add(url: string, isModule: boolean) {
     if (this.list.some(script => script.url === url)) return;
     const script: WorkerScript = { url, isModule };
-    if (url.startsWith('blob:')) script.source = this.#read(url);
+    // A blob's at once, and synchronously: the page may revoke it as soon as the worker loaded it.
+    if (url.startsWith('blob:')) script.source = readNow(url) ?? this.#read(url);
     this.list.push(script);
     this.#listeners.forEach(listener => listener(script));
     if (isModule) void this.#follow(script);
@@ -73,5 +74,22 @@ export class WorkerScripts {
       if (script?.source === text) script.source = undefined;
     });
     return text;
+  }
+}
+
+/** XHR's own, taken before the agent hooks it (network.ts): reading a script is no request of the page's. */
+const xhrOpen = typeof XMLHttpRequest === 'function' ? XMLHttpRequest.prototype.open : undefined;
+const xhrSend = typeof XMLHttpRequest === 'function' ? XMLHttpRequest.prototype.send : undefined;
+
+/** A blob's text, read synchronously (an XHR, which a worker may make so): undefined if it cannot be. */
+function readNow(url: string): Promise<string> | undefined {
+  if (!xhrOpen || !xhrSend) return undefined;
+  try {
+    const xhr = new XMLHttpRequest();
+    Reflect.apply(xhrOpen, xhr, ['GET', url, false]);
+    Reflect.apply(xhrSend, xhr, []);
+    return Promise.resolve(xhr.responseText);
+  } catch {
+    return undefined;
   }
 }
