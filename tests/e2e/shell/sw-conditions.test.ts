@@ -27,12 +27,12 @@ interface NetworkParams {
 type Command = [method: Parameters<CDPSession['send']>[0], params: object];
 const chromeEvents: NetworkEvent[] = [];
 
-async function waitFor<T>(predicate: () => Promise<T> | T, timeout = 10000): Promise<T> {
+async function waitFor<T>(predicate: () => Promise<T> | T, timeout = 10000): Promise<NonNullable<T>> {
   const start = Date.now();
   for (;;) {
     try {
       const value = await predicate();
-      if (value) return value;
+      if (value) return value as NonNullable<T>;
     } catch {
       // Navigation in progress.
     }
@@ -63,6 +63,26 @@ async function ours(method: Command[0], params: object = {}) {
   const answer = await waitFor(() => frontendFrame().evaluate(id => window.received?.find(m => m.id === id), id));
   if (answer && 'error' in answer) throw new Error(JSON.stringify(answer.error));
   return answer;
+}
+
+/** Reloads the shell's page and waits for its new document's agent to answer. */
+async function reloadPage() {
+  await (
+    await pageFrame()
+  ).evaluate(() => {
+    Reflect.set(window, '__beforeReload', true);
+    location.reload();
+  });
+  await waitFor(async () =>
+    (await pageFrame()).evaluate(
+      () =>
+        !Reflect.get(window, '__beforeReload') &&
+        typeof window.DevtoolsAnywhere === 'object' &&
+        document.readyState === 'complete'
+    )
+  );
+  // Answered once the new document's agent has the session.
+  await waitFor(() => ours('Runtime.evaluate', { expression: '1' }).then(() => true));
 }
 
 const oursEvents = () => frontendFrame().evaluate(() => (window.received ?? []).filter(m => m.method));
@@ -113,20 +133,33 @@ const REQUESTS = `(async marker => {
   });
   const beacon = navigator.sendBeacon('/api/echo?' + marker + '-beacon', 'x');
   const events = new EventSource('/api/echo?' + marker + '-es');
+  // Its first attempt has failed (closed, or waiting to reconnect) once it reports an error.
+  const esFailed = new Promise(resolve => (events.onerror = resolve));
   const [imgSeen, scriptSeen, linkSeen, frameSeen, workerSeen] = await Promise.all([
     load(img),
     load(script),
     load(link),
     load(frame, () => (frame.contentDocument ? 'document' : 'error page')),
     fromWorker,
+    esFailed,
   ]);
-  await new Promise(r => setTimeout(r, 300));
   const es = events.readyState;
   events.close();
   worker.terminate();
-  frame.remove();
   return { img: imgSeen, script: scriptSeen, css: linkSeen, frame: frameSeen, worker: workerSeen, beacon, es };
 })`;
+
+/** The requests of REQUESTS whose end the cases compare (the worker's script is left out: see below). */
+const COMPARED = ['-img', '-script', '-css', '-frame', '-beacon', '-es'];
+
+/** Waits until each compared request to `marker` has ended, then tells how they all did. */
+const ended = (events: () => Promise<NetworkEvent[]> | NetworkEvent[], marker: string) =>
+  waitFor(async () => {
+    const out = outcomes(await events(), marker);
+    return COMPARED.every(key => key in out) ? out : undefined;
+  }).catch(async e => {
+    throw new Error(`${e}: ${JSON.stringify(outcomes(await events(), marker))}`);
+  });
 
 /** Runs the requests in Chrome's plain page under `set` (then `unset`): what it saw, and how they ended. */
 async function inChrome(set: Command, unset: Command, marker: string) {
@@ -134,8 +167,7 @@ async function inChrome(set: Command, unset: Command, marker: string) {
   await chrome.send(set[0], set[1] as never);
   const seen = await chromePage.evaluate(`${REQUESTS}(${JSON.stringify(marker)})`);
   await chrome.send(unset[0], unset[1] as never);
-  await new Promise(r => setTimeout(r, 200));
-  return { seen, ended: outcomes(chromeEvents, marker) };
+  return { seen, ended: await ended(() => chromeEvents, marker) };
 }
 
 /** The same in the shell's page under ours. */
@@ -144,8 +176,7 @@ async function inShell(set: Command, unset: Command, marker: string) {
   await ours(...set);
   const seen = await (await pageFrame()).evaluate(`${REQUESTS}(${JSON.stringify(marker)})`);
   await ours(...unset);
-  await new Promise(r => setTimeout(r, 200));
-  return { seen, ended: outcomes(await oursEvents(), marker) };
+  return { seen, ended: await ended(oursEvents, marker) };
 }
 
 setUpAndTearDown(
@@ -163,9 +194,9 @@ setUpAndTearDown(
     await waitFor(() => page.evaluate(() => !!document.querySelector('devtools-anywhere[data-shell]')));
     await waitFor(() => page.evaluate(() => !!navigator.serviceWorker.controller));
     // The page iframe loaded before the worker took over: once more, under it.
-    await (await pageFrame()).evaluate(() => location.reload());
-    await waitFor(async () => (await pageFrame()).evaluate(() => !!navigator.serviceWorker.controller));
     await waitFor(() => frontendFrame().evaluate(() => window.received?.some(m => m.id === 3)));
+    await reloadPage();
+    assert.ok(await (await pageFrame()).evaluate(() => !!navigator.serviceWorker.controller));
     await ours('Network.enable');
   },
   () => env?.close()
@@ -291,10 +322,7 @@ const loadImage = async (src: string) =>
 
 test('blocked URLs hold while the page reloads', async () => {
   await ours('Network.setBlockedURLs', { urls: ['*kept-*'] });
-  await (await pageFrame()).evaluate(() => location.reload());
-  await waitFor(async () =>
-    (await pageFrame()).evaluate(() => !!window.__devtoolsAnywhereProbe__ && document.readyState === 'complete')
-  );
+  await reloadPage();
   assert.equal(await loadImage('/playground/icon.svg?kept-1'), 'error');
   await ours('Network.setBlockedURLs', { urls: [] });
   assert.equal(await loadImage('/playground/icon.svg?kept-2'), 'load');
@@ -324,3 +352,112 @@ test('a request failed by the worker does not take the report of the next one to
     ]
   );
 });
+
+test("blocking leaves devtools-anywhere's own scripts alone", async () => {
+  // A pattern matching every script, the probe's and the bundle's included: in Chrome, DevTools is not in the page.
+  await ours('Network.setBlockedURLs', { urls: ['*.js*'] });
+  try {
+    await reloadPage();
+    // The page's own scripts are still blocked.
+    const seen = await (
+      await pageFrame()
+    ).evaluate(
+      () =>
+        new Promise(resolve => {
+          const script = document.createElement('script');
+          script.onload = () => resolve('load');
+          script.onerror = () => resolve('error');
+          script.src = '/tests/e2e/pages/assets/real-frontend.js?own';
+          document.body.append(script);
+        })
+    );
+    assert.equal(seen, 'error');
+  } finally {
+    await waitFor(() => frontendFrame());
+    await ours('Network.setBlockedURLs', { urls: [] });
+  }
+});
+
+test('the blocks of several DevTools sessions add up', async () => {
+  const second = async (method: string, params: object) =>
+    (await pageFrame()).evaluate(
+      async (method, params) => {
+        window.__sessions ??= [window.DevtoolsAnywhere.createCdpSession()];
+        const session = window.__sessions[0];
+        if (!session) throw new Error('no session');
+        await session.call(method, params);
+      },
+      method,
+      params
+    );
+  await second('Network.setBlockedURLs', { urls: ['*sessions-*'] });
+  await ours('Network.setBlockedURLs', { urls: [] });
+  assert.equal(await loadImage('/playground/icon.svg?sessions-1'), 'error');
+  await second('Network.setBlockedURLs', { urls: [] });
+  assert.equal(await loadImage('/playground/icon.svg?sessions-2'), 'load');
+});
+
+test('blocked URLs hold when the shell comes back from the back/forward cache', async () => {
+  await ours('Network.setBlockedURLs', { urls: ['*bfcache-*'] });
+  // A mark on the shell's window survives only if the window itself comes back.
+  await page.evaluate(() => Reflect.set(window, '__beforeBfcache', true));
+  await page.goto(env?.baseUrl + '/tests/e2e/pages/no-probe.html');
+  await page.goBack();
+  assert.equal(await page.evaluate(() => Reflect.get(window, '__beforeBfcache')), true, 'restored from the cache');
+  // Puppeteer loses the restored page's child frames: they are reached from the shell's window.
+  // The last case: the block is left on.
+  const seen = await page.evaluate(src => {
+    const pageWindow = document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow;
+    if (!pageWindow) throw new Error('no page frame');
+    return new Promise(resolve => {
+      const img = new (pageWindow as typeof window).Image();
+      img.onload = () => resolve('load');
+      img.onerror = () => resolve('error');
+      img.src = src;
+    });
+  }, '/playground/icon.svg?bfcache-1');
+  assert.equal(seen, 'error');
+});
+
+test(
+  "one shell's blocks leave another tab's shell alone",
+  { todo: "the worker keeps one set of conditions for every shell of the origin: the other tab's image is blocked" },
+  async () => {
+    if (!env) throw new Error('no browser');
+    const other = await env.browser.newPage();
+    try {
+      await other.goto(env?.baseUrl + '/tests/e2e/pages/sw-conditions.html');
+      const otherFrame = async () => {
+        const frame = await (await other.$('#devtools-anywhere-page'))?.contentFrame();
+        if (!frame) throw new Error('no page frame');
+        return frame;
+      };
+      await waitFor(async () => (await otherFrame()).evaluate(() => !!navigator.serviceWorker.controller));
+      const seen = await (
+        await otherFrame()
+      ).evaluate(
+        () =>
+          new Promise(resolve => {
+            const img = new Image();
+            img.onload = () => resolve('load');
+            img.onerror = () => resolve('error');
+            img.src = '/playground/icon.svg?bfcache-other';
+          })
+      );
+      // The first tab's block (left on by the case before) is that tab's only, in Chrome, and stays.
+      const first = await page.evaluate(src => {
+        const pageWindow = document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow;
+        if (!pageWindow) throw new Error('no page frame');
+        return new Promise(resolve => {
+          const img = new (pageWindow as typeof window).Image();
+          img.onload = () => resolve('load');
+          img.onerror = () => resolve('error');
+          img.src = src;
+        });
+      }, '/playground/icon.svg?bfcache-first');
+      assert.deepEqual({ other: seen, first }, { other: 'load', first: 'error' });
+    } finally {
+      await other.close();
+    }
+  }
+);
