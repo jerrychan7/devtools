@@ -4,7 +4,7 @@
 // remote server, as a remote DevTools would.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { Page } from 'puppeteer-core';
+import type { Frame, Page } from 'puppeteer-core';
 import { startRemoteServer, type RemoteServer } from '@devtools-anywhere/remote-server';
 import { startServer } from '../../playground/server.ts';
 import { launch, setUpAndTearDown } from '../support/browser.ts';
@@ -135,7 +135,7 @@ async function drive(ours: boolean, base: string, tag: string): Promise<Driven> 
   };
 }
 
-const zone = (page: Page) => page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+const zone = (page: Page | Frame) => page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
 const seesKey = (page: Page) =>
   page.evaluate(k => Object.keys(sessionStorage).includes(k) || sessionStorage.getItem(k) !== null, KEY);
 
@@ -262,4 +262,70 @@ test('a tab of another site does not', async () => {
   const chrome = await openedOn(false, target, 'cross-chrome');
   assert.notEqual((chrome[0] as string[])[0], 'Asia/Tokyo');
   assert.deepEqual(await openedOn(true, target, 'cross-ours'), chrome);
+});
+
+/** The page's frame: in shell mode, the shell's page iframe (the frontend's is elsewhere); else the main frame. */
+const pageFrame = (page: Page): Frame =>
+  page.frames().find(f => f !== page.mainFrame() && f.url().includes('/tests/e2e/pages/')) ?? page.mainFrame();
+
+/** What a tab of the same origin the page opens sees of its time zone: at once (its first script), then live. */
+async function openedInShell(ours: boolean, tag: string) {
+  assert.ok(env && remote);
+  const at = new URL(remote.url).origin;
+  const base = env.baseUrl;
+  const url = (t: string) =>
+    ours
+      ? `${base}/tests/e2e/pages/remote-page.html?local&panel&reload-settings&${t}&remote=${encodeURIComponent(at + '/')}`
+      : `${base}/tests/e2e/pages/first-script.html?reload-settings&${t}`;
+  const page = await env.browser.newPage();
+  await page.goto(url(tag));
+  let send: (method: string, params: object) => Promise<unknown>;
+  let close: () => unknown;
+  if (ours) {
+    await page.waitForFunction(() => !!document.querySelector('#devtools-anywhere-page'));
+    const listed = await waitFor(async () => {
+      const list: { url: string; webSocketDebuggerUrl: string }[] = await (await fetch(`${at}/json/list`)).json();
+      return list.find(t => t.url.includes(tag));
+    });
+    const client = await Client.connect(listed.webSocketDebuggerUrl);
+    await waitFor(
+      async () => !JSON.stringify(await client.call('Runtime.evaluate', { expression: '1' })).includes('"error"')
+    );
+    send = (method, params) => client.call(method, params);
+    close = () => client.socket.close();
+  } else {
+    const session = await page.createCDPSession();
+    send = (method, params) => session.send(method as 'Network.enable', params);
+    close = () => session.detach();
+  }
+  await send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' });
+  const created = new Promise<Page | null>(resolve => env?.browser.once('targetcreated', t => resolve(t.page())));
+  // Opened by the page: in shell mode, from the shell's page iframe.
+  await waitFor(() => pageFrame(page).evaluate(() => document.readyState === 'complete'));
+  await pageFrame(page).evaluate(u => void window.open(u), url(tag + '-opened'));
+  const tab = await created;
+  assert.ok(tab);
+  const frame = () =>
+    waitFor(async () => {
+      const f = pageFrame(tab);
+      const ready = await f.evaluate(() => !!Reflect.get(window, '__first') && document.readyState === 'complete');
+      return ready && (!ours || f !== tab.mainFrame()) ? f : null;
+    });
+  const first = await (
+    await frame()
+  ).evaluate(() => (window as unknown as { __first: { timeZone: string } }).__first.timeZone);
+  await send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Berlin' });
+  await waitFor(async () => (await zone(await frame())) === 'Europe/Berlin' || null, 5000).catch(() => {});
+  const live = await zone(await frame());
+  await send('Emulation.setTimezoneOverride', { timezoneId: '' });
+  await tab.close();
+  await close();
+  await page.close();
+  return [first, live];
+}
+
+test('in shell mode, a tab the page opens of its origin has its time zone at once and live, as in Chrome', async () => {
+  const chrome = await openedInShell(false, 'shell-chrome');
+  assert.deepEqual(chrome, ['Asia/Tokyo', 'Europe/Berlin']);
+  assert.deepEqual(await openedInShell(true, 'shell-ours'), chrome);
 });

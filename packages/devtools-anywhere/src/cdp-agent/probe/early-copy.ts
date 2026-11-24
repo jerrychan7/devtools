@@ -39,9 +39,12 @@ export function takeCopy(w: Window, holder: CopyHolder): void {
     return;
   }
   // A tab the page opened has none of its own: its opener's, kept in memory there (same origin only).
+  // In shell mode the page lives in the shell's iframe, which has no opener: the tab's top window has
+  // it (the opener's page iframe, when the opener is in shell mode too: window.open() was called there).
   if (!holder.emulation)
     try {
-      const theirs = (Reflect.get(w.opener as object, PROBE_KEY) as CopyHolder | undefined)?.emulation;
+      const opener = (w.opener ?? (w.top === w ? null : w.top?.opener)) as object;
+      const theirs = (Reflect.get(opener, PROBE_KEY) as CopyHolder | undefined)?.emulation;
       if (theirs) {
         holder.emulation = theirs;
         holder.emulationOfOpener = true;
