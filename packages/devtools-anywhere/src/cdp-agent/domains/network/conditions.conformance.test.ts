@@ -53,9 +53,19 @@ async function on(
   await setUp(side);
   const seen: unknown = await t.page.evaluate(`${PAGE_REQUESTS}(${JSON.stringify(marker)})`);
   await tearDown(side);
-  // Our events are emitted as the requests settle; let the last ones arrive.
-  await new Promise(r => setTimeout(r, 100));
-  const sent = (await side.events('Network.requestWillBeSent')).filter(e => e.request.url.includes(marker));
+  // Our events are emitted as the requests settle: until the three have ended.
+  const ended = async () => {
+    const ids = [...(await side.events('Network.loadingFailed')), ...(await side.events('Network.loadingFinished'))];
+    return ids.map(e => e.requestId);
+  };
+  let sent = (await side.events('Network.requestWillBeSent')).filter(e => e.request.url.includes(marker));
+  for (const start = Date.now(); ;) {
+    sent = (await side.events('Network.requestWillBeSent')).filter(e => e.request.url.includes(marker));
+    const done = await ended();
+    if (sent.length === 3 && sent.every(s => done.includes(s.requestId))) break;
+    assert.ok(Date.now() - start < 5000, `requests to ${marker} did not end`);
+    await new Promise(r => setTimeout(r, 20));
+  }
   const failed = await side.events('Network.loadingFailed');
   const failures = sent.map(s => {
     const f = failed.find(e => e.requestId === s.requestId);
@@ -141,7 +151,9 @@ describe('Network conditions', () => {
       await side.send('Network.emulateNetworkConditions', offline);
       const during = await t.page.evaluate(() => navigator.onLine);
       await side.send('Network.emulateNetworkConditions', ONLINE);
-      await new Promise(r => setTimeout(r, 50));
+      await t.page.waitForFunction(() => document.documentElement.dataset['events']?.endsWith('online '), {
+        timeout: 5000,
+      });
       return {
         during,
         after: await t.page.evaluate(() => navigator.onLine),
@@ -334,11 +346,16 @@ describe('User agent override', () => {
         };
       };
       const loaded = f => new Promise(r => f.addEventListener('load', r, { once: true }));
-      const tick = () => new Promise(r => setTimeout(r, 50));
+      // Until the window has the override (both sides should give it), for at most 2 s.
+      const overridden = async w => {
+        for (const start = performance.now(); performance.now() - start < 2000; )
+          if (w.navigator.userAgent === 'Frame/1.0 (Y)') return;
+          else await new Promise(r => setTimeout(r, 10));
+      };
       const blank = document.createElement('iframe');
       document.body.append(blank);
       const sync = blank.contentWindow.navigator.userAgent;
-      await tick();
+      await overridden(blank.contentWindow);
       const created = await seen(blank.contentWindow);
       const page = document.createElement('iframe');
       page.src = '/packages/devtools-anywhere/test-support/fixture.html?ua-frame';
@@ -347,7 +364,7 @@ describe('User agent override', () => {
       const loadedPage = await seen(page.contentWindow);
       page.contentWindow.location.href = '/api/echo?ua-frame-next';
       await loaded(page);
-      await tick();
+      await overridden(page.contentWindow);
       const navigated = await seen(page.contentWindow);
       blank.remove();
       page.remove();
