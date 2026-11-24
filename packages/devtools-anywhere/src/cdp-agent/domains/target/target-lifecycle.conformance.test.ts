@@ -122,9 +122,9 @@ test('and one the parent points at another site, whose own iframe is then same-o
   // The grandchild, on the same site as its parent now, is a frame of the child's target, not a
   // target of its own: its console is on the child's session.
   assert.deepEqual(chrome, [...RELOADED.slice(0, 5), 's1 console']);
-  // Ours misses what a same-origin iframe logs before its load event (docs/usage.md, same-origin
-  // iframes), in an iframe target's page as in a top one.
-  assert.deepEqual(ours, chrome.slice(0, -1));
+  // The grandchild loads the probe itself: what it logged before its load event is kept by that
+  // probe and taken over by the child's, so none of it is missed.
+  assert.deepEqual(ours, chrome);
 });
 
 test('an iframe back on its parent origin is detached and a frame of the parent again, with the same id', async () => {
