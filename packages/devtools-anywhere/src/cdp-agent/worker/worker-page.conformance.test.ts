@@ -193,3 +193,32 @@ test("Worker, postMessage and terminate read as the browser's", async () => {
   const { native, ours } = await both('', source);
   assert.deepEqual(ours.seen, native.seen);
 });
+
+test("a worker's global, location and functions read as without the agent, classic and module", async () => {
+  const describe = `onmessage = () => {
+    const where = name => {
+      let o = self;
+      while (o && !Object.getOwnPropertyDescriptor(o, name)) o = Object.getPrototypeOf(o);
+      const d = o && Object.getOwnPropertyDescriptor(o, name);
+      return d && [o === self ? 'own' : o.constructor.name, d.enumerable, d.configurable, 'value' in d ? d.writable : !!d.set];
+    };
+    const names = ['location', 'importScripts', 'fetch', 'close', 'Request', 'Worker', 'XMLHttpRequest', 'onmessage', 'addEventListener'];
+    postMessage(JSON.stringify({
+      keys: Object.keys(self).sort(),
+      own: Object.getOwnPropertyNames(self).sort(),
+      where: names.map(where),
+      location: [Object.getOwnPropertyNames(location), Object.keys(location), location instanceof WorkerLocation, String(location).slice(0, 5)],
+      text: [fetch, importScripts, close, Request, XMLHttpRequest.prototype.open, console.log, Object.getOwnPropertyDescriptor(WorkerLocation.prototype, 'href').get, WorkerLocation.prototype.toString].map(String),
+    }));
+  };`;
+  const source = (options: string) => `new Promise(resolve => {
+    const worker = new Worker(URL.createObjectURL(new Blob([${JSON.stringify(describe)}], { type: 'text/javascript' })), ${options});
+    worker.onmessage = e => resolve(JSON.parse(e.data));
+    worker.postMessage(1);
+  })`;
+  for (const options of ['{}', "{ type: 'module' }"]) {
+    const { native, ours } = await both('', source(options));
+    assert.deepEqual(ours.seen, native.seen, options);
+    assert.equal(ours.agent, true);
+  }
+});

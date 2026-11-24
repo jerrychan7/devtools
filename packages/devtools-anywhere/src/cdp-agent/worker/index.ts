@@ -18,6 +18,7 @@ import {
 } from './protocol';
 import { parseStack } from '../core/stack';
 import { hookConsole } from './console';
+import { hideIn, replaceMethod } from './hide';
 import { type TimeLocale, wrapTimeLocale } from '../domains/emulation/page-api/time-locale-realm';
 import { WorkerScripts } from './scripts';
 import { noSettings, type Wg, WorkerNetwork } from './network';
@@ -167,13 +168,12 @@ function start(url: string, module: boolean) {
       held.push(event);
     }
   });
-  const close = w.close;
-  w.close = new Proxy(close, {
+  replaceMethod<() => void>(w, 'close', () => ({
     apply(target, self, args) {
       control?.postMessage({ closed: 1 } satisfies PortMessage);
       return Reflect.apply(target, self, args);
     },
-  });
+  }));
   /** How the page's script failed, for the page to fire on the Worker; kept till the port comes. */
   let failure: [NonNullable<PortMessage['failed']>, boolean] | undefined;
   /** Whether the classic script ran to its end. */
@@ -249,36 +249,35 @@ function start(url: string, module: boolean) {
   }
   // The browser delivers a module worker's messages once its module ran up to its first await:
   // here, after the task where it adds its first message listener, or once it is done.
-  const proto = Object.getPrototypeOf(w) as object;
   const add = w.addEventListener;
-  const onmessage = Object.getOwnPropertyDescriptor(proto, 'onmessage');
-  // Kept, forwarding, once the module started: deleting a global's property in V8 leaves the
-  // module's own `onmessage = …` unresolved.
+  const onmessage = Object.getOwnPropertyDescriptor(w, 'onmessage');
+  // Kept, forwarding, once the module started.
   let starting = false;
   const started = () => {
     if (starting) return;
     starting = true;
     setTimeout(release);
   };
-  Object.defineProperty(w, 'addEventListener', {
-    configurable: true,
-    writable: true,
-    value: new Proxy(add, {
-      apply(target, self, args: unknown[]) {
-        const result = Reflect.apply(target, self, args);
-        if (args[0] === 'message') started();
-        return result;
-      },
-    }),
-  });
-  if (onmessage?.set)
+  // Where the browser's are, with their attributes: EventTarget.prototype's method, the global's
+  // own onmessage.
+  replaceMethod<typeof add>(w, 'addEventListener', () => ({
+    apply(target, self, args: unknown[]) {
+      const result = Reflect.apply(target, self, args);
+      if (self === w && args[0] === 'message') started();
+      return result;
+    },
+  }));
+  const { get, set } = onmessage ?? {};
+  if (onmessage && get && set)
     Object.defineProperty(w, 'onmessage', {
-      configurable: true,
-      get: () => onmessage.get?.call(w),
-      set(value: unknown) {
-        started();
-        onmessage.set?.call(w, value);
-      },
+      ...onmessage,
+      get,
+      set: hideIn(set, {
+        apply(target, self, args) {
+          if (self === w) started();
+          return Reflect.apply(target, self, args);
+        },
+      }),
     });
   // Dynamic import: the module's own imports resolve against its URL, as they would.
   const runModule = () =>
@@ -331,14 +330,27 @@ const IMPORT_SCRIPTS = /^Failed to execute 'importScripts' on 'WorkerGlobalScope
 
 let nativeImportScripts: (...urls: string[]) => void = () => {};
 
-/** `self.location` as it would be: the page's script's URL, not the agent's. */
+/**
+ * `self.location` as it would be: the page's script's URL, not the agent's. The worker's own
+ * WorkerLocation stays; its prototype's getters and toString give the page's script's parts for it.
+ */
 function patchLocation(url: URL) {
+  const location: unknown = w.location;
   const proto = w.WorkerLocation?.prototype;
-  const location: object = Object.create(proto ?? Object.prototype);
-  for (const key of ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'] as const)
-    Object.defineProperty(location, key, { get: () => url[key], enumerable: true });
-  Object.defineProperty(location, 'toString', { value: () => url.href });
-  Object.defineProperty(w, 'location', { get: () => location, configurable: true, enumerable: true });
+  if (!proto) return;
+  for (const key of ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'] as const) {
+    const descriptor = Object.getOwnPropertyDescriptor(proto, key);
+    if (!descriptor?.get) continue;
+    Object.defineProperty(proto, key, {
+      ...descriptor,
+      get: hideIn(descriptor.get, {
+        apply: (target, self, args) => (self === location ? url[key] : Reflect.apply(target, self, args)),
+      }),
+    });
+  }
+  replaceMethod<() => string>(proto, 'toString', () => ({
+    apply: (target, self, args) => (self === location ? url.href : Reflect.apply(target, self, args)),
+  }));
 }
 
 /** The APIs that take a URL resolve it against the page's script's URL, as they would. */
@@ -351,22 +363,21 @@ function rebaseUrls(resolve: (url: string) => string, imported: (url: string) =>
       return value;
     }
   };
-  const native = w.importScripts;
+  // Where the browser's is: WorkerGlobalScope.prototype.
+  const native = replaceMethod<(...urls: string[]) => void>(w, 'importScripts', () => ({
+    apply(target, self, args: unknown[]) {
+      const urls = args.map(rebase);
+      const result = Reflect.apply(target, self, urls);
+      // Each loaded and run: the Debugger's scripts.
+      for (const url of urls) if (typeof url === 'string') imported(url);
+      return result;
+    },
+  }));
   if (native) nativeImportScripts = native;
-  if (native)
-    w.importScripts = new Proxy(native, {
-      apply(target, self, args: unknown[]) {
-        const urls = args.map(rebase);
-        const result = Reflect.apply(target, self, urls);
-        // Each loaded and run: the Debugger's scripts.
-        for (const url of urls) if (typeof url === 'string') imported(url);
-        return result;
-      },
-    });
   for (const name of ['Request', 'WebSocket', 'EventSource', 'Worker', 'SharedWorker'] as const) {
     const ctor: unknown = Reflect.get(w, name);
     if (typeof ctor !== 'function') continue;
-    const proxy = new Proxy(ctor, {
+    const proxy = hideIn(ctor, {
       construct: (target, args: unknown[], newTarget) =>
         Reflect.construct(target, args.length ? [rebase(args[0]), ...args.slice(1)] : args, newTarget),
     });

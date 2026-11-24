@@ -1,6 +1,7 @@
 // The worker's console calls, as V8 reports them in a worker's session: the same rules as the
 // page's probe (probe/index.ts, hookConsole; core/probe-view.ts, consoleEntry), in the worker.
 import type { ConsoleCall } from './session';
+import { hideIn } from './hide';
 
 const TYPES: Record<string, ConsoleCall['type']> = {
   warn: 'warning',
@@ -25,7 +26,7 @@ export function hookConsole(console: Console, add: (call: ConsoleCall) => void, 
     Reflect.set(
       console,
       name,
-      new Proxy(native, {
+      hideIn(native, {
         apply(target, self, args: unknown[]) {
           guard(() => {
             const call = entry(name, args, counts, timers);

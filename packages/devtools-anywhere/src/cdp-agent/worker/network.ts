@@ -6,6 +6,7 @@ import type { Protocol } from 'devtools-protocol';
 import { parseStack } from '../core/stack';
 import { CdpError } from '../core/session';
 import { type PortMessage, WORKER_SCRIPT } from './protocol';
+import { hideIn, replaceMethod } from './hide';
 import { blocks as blocksUrl, offlineFor } from '../probe/sw-conditions';
 
 /** A worker's global scope, as far as the agent uses it (the page's types are the DOM's). */
@@ -170,12 +171,12 @@ export class WorkerNetwork {
 
   #hookFetch() {
     const { w } = this;
-    const native = w.fetch;
-    if (!native) return;
+    if (!w.fetch) return;
     const NativeRequest = w.Request;
     // oxlint-disable-next-line typescript/no-this-alias -- the proxies' traps have their own `this`
     const net = this;
-    w.fetch = new Proxy(native, {
+    // Where the browser's is: WorkerGlobalScope.prototype.
+    replaceMethod<typeof fetch>(w, 'fetch', () => ({
       apply(target, self, args: unknown[]) {
         let input = args[0];
         const init: RequestInit =
@@ -235,7 +236,7 @@ export class WorkerNetwork {
           }
         );
       },
-    });
+    }));
   }
 
   #responded(rec: WorkerRequest, status: number, statusText: string, headers: Headers | Record<string, string>) {
@@ -284,21 +285,21 @@ export class WorkerNetwork {
       { method: string; url: string; async: boolean; headers: Record<string, string> }
     >();
     const open = proto.open;
-    proto.open = new Proxy(open, {
+    proto.open = hideIn(open, {
       apply(target, self: XMLHttpRequest, args: unknown[]) {
         const url = net.resolve(String(args[1]));
         state.set(self, { method: String(args[0]), url, async: args[2] !== false, headers: {} });
         return Reflect.apply(target, self, [args[0], url, ...args.slice(2)]);
       },
     });
-    proto.setRequestHeader = new Proxy(proto.setRequestHeader, {
+    proto.setRequestHeader = hideIn(proto.setRequestHeader, {
       apply(target, self: XMLHttpRequest, args: unknown[]) {
         const s = state.get(self);
         Reflect.apply(target, self, args);
         if (s) s.headers[String(args[0])] = String(args[1]);
       },
     });
-    proto.send = new Proxy(proto.send, {
+    proto.send = hideIn(proto.send, {
       apply(target, self: XMLHttpRequest, args: unknown[]) {
         const s = state.get(self);
         if (!s) return Reflect.apply(target, self, args);
