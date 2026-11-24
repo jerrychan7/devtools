@@ -1,6 +1,7 @@
 import type { Protocol } from 'devtools-protocol';
 import { registerInterventions } from './interventions';
 import { registerViolations } from './violations';
+import { refetch } from '../network/network';
 import type { Context } from '../../core/context';
 import type { Frame } from '../../core/frames/frames';
 import { returnOutsideFunction } from '../../core/lexer-queries';
@@ -269,7 +270,8 @@ mergedFrames.registerRoutes('Log', { fanOut: ['Log.clear'] });
 
 export function registerRuntime({ session, objects, nodes, probe, frames, worlds }: Context) {
   const topFrame = frames.top;
-  registerViolations(session, topFrame.window);
+  // Re-read from the HTTP cache with the probe's unhooked fetch: not shown on Network.
+  registerViolations(session, topFrame.window, url => refetch(probe, url).then(res => res.text()));
   registerInterventions(session, frames);
   /** Per document: a navigated frame's new document is a new realm, with bindings of its own. */
   const scopes = new WeakMap<Document, Scope>();

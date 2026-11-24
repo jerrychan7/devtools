@@ -31,6 +31,8 @@ async function violations(side: Side, count: number) {
         .map(e => ({
           level: e.level,
           url: e.url,
+          lineNumber: e.lineNumber,
+          stackTrace: e.stackTrace,
           text: e.text.replace(/\d+ms$/, ms => `${Math.round(parseInt(ms) / 10) * 10}ms`),
         }))
         .sort((a, b) => a.text.localeCompare(b.text));
@@ -62,9 +64,33 @@ describe('Log.startViolationsReport', () => {
       \`;
       document.body.append(script);
     })()`);
+    // An added inline script has no URL: Chrome places the handler in its text, the page cannot.
+    const unplaced = (entries: Awaited<ReturnType<typeof violations>>) =>
+      entries.map(e => ({ ...e, lineNumber: undefined }));
+    const chrome = await violations(t.chrome, 2);
+    const ours = await violations(t.ours, 2);
+    assert.deepEqual(ours, unplaced(chrome));
+    assert.ok(chrome.every(e => typeof e.lineNumber === 'number'));
+  });
+
+  test("a script file's handlers are placed on their function's line", async () => {
+    // The previous test's last timer (400ms) has run and been reported before the slate is cleared.
+    await new Promise(r => setTimeout(r, 600));
+    for (const side of [t.chrome, t.ours]) await side.clear();
+    await t.page.evaluate(`new Promise(r => {
+      const script = document.createElement('script');
+      script.src = '/packages/devtools-anywhere/test-support/assets/violation-busy.js';
+      script.onload = r;
+      document.body.append(script);
+    })`);
+    await t.page.click('body');
     const chrome = await violations(t.chrome, 2);
     const ours = await violations(t.ours, 2);
     assert.deepEqual(ours, chrome);
+    assert.deepEqual(
+      chrome.map(e => e.lineNumber),
+      [10, 5]
+    );
   });
 
   test('stopping ends the reports', async () => {

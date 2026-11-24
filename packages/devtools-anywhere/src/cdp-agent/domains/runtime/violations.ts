@@ -9,6 +9,8 @@ interface ScriptTiming {
   startTime: number;
   forcedStyleAndLayoutDuration: number;
   sourceURL: string;
+  /** Where the invoked function starts in its script, in characters; -1 when unknown. */
+  sourceCharPosition?: number;
 }
 
 function isScriptTiming(value: unknown): value is ScriptTiming {
@@ -46,30 +48,78 @@ function handlerName({ invokerType, invoker }: ScriptTiming): string | undefined
   return undefined;
 }
 
+/** Loads a script's text again, without showing on Network; rejects when it cannot. */
+export type SourceLoader = (url: string) => Promise<string>;
+
+/** Where each line starts in a source, in characters. */
+function lineStarts(text: string): number[] {
+  const starts = [0];
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
+  return starts;
+}
+
+/** The 0-based line holding character `offset`. */
+function lineAt(starts: number[], offset: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if ((starts[mid] ?? Infinity) <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
 /**
  * `Log.startViolationsReport`: Chrome's `[Violation]` console messages for slow handlers and forced
  * reflows, from the scripts `long-animation-frame` entries attribute their time to. Like Chrome, a
  * handler over its threshold is `'<name>' handler took <n>ms`, a reflow `Forced reflow while
- * executing JavaScript took <n>ms`; unlike it, with the script's URL but no line (an entry gives a
- * character offset into a source the page may not be able to read again).
+ * executing JavaScript took <n>ms`. A handler's entry carries, as in Chrome, its script's URL and the
+ * 0-based line its function starts on: the entry's character offset mapped through the script's text,
+ * loaded once per URL with `loadSource`. Without it (no loader, the load fails, an inline script
+ * whose text the page cannot place, an offset of -1) the entry has the URL alone, or nothing. Chrome
+ * puts no location on a forced reflow, nor a stack trace on either.
  */
-export function registerViolations(session: CdpSession, win: Window) {
+export function registerViolations(session: CdpSession, win: Window, loadSource?: SourceLoader) {
   let observer: PerformanceObserver | null = null;
   session.onReset(() => {
     observer?.disconnect();
     observer = null;
   });
 
-  function report(text: string, script: ScriptTiming, end: number) {
-    session.emit('Log.entryAdded', {
-      entry: {
-        source: 'violation',
-        level: 'verbose',
-        text,
-        timestamp: win.performance.timeOrigin + end,
-        ...(script.sourceURL ? { url: script.sourceURL } : {}),
-      },
-    } satisfies Protocol.Log.EntryAddedEvent);
+  /** Line starts per script URL; null when the source cannot be read. Kept for the page's lifetime. */
+  const lines = new Map<string, Promise<number[] | null>>();
+  /** Entries go out in the order they were seen, whether or not a source had to be loaded first. */
+  let queue: Promise<unknown> = Promise.resolve();
+
+  async function lineOf(script: ScriptTiming): Promise<number | undefined> {
+    const { sourceURL: url, sourceCharPosition: offset } = script;
+    // An inline script's URL is its document's: its offset is into a text the page cannot place.
+    if (!url || !loadSource || typeof offset !== 'number' || offset < 0 || url === win.location.href) return undefined;
+    let starts = lines.get(url);
+    if (!starts) {
+      starts = loadSource(url).then(lineStarts, () => null);
+      lines.set(url, starts);
+    }
+    const table = await starts;
+    return table ? lineAt(table, offset) : undefined;
+  }
+
+  /** Emits a `[Violation]` entry; with `script`, at that script's handler, as Chrome does. */
+  function report(text: string, end: number, script?: ScriptTiming) {
+    const emit = (lineNumber?: number) =>
+      session.emit('Log.entryAdded', {
+        entry: {
+          source: 'violation',
+          level: 'verbose',
+          text,
+          timestamp: win.performance.timeOrigin + end,
+          ...(script?.sourceURL ? { url: script.sourceURL } : {}),
+          ...(lineNumber !== undefined ? { lineNumber } : {}),
+        },
+      } satisfies Protocol.Log.EntryAddedEvent);
+    const line = script ? lineOf(script) : Promise.resolve(undefined);
+    queue = queue.then(() => line).then(emit, () => emit());
   }
 
   session.register('Log', {
@@ -94,11 +144,11 @@ export function registerViolations(session: CdpSession, win: Window) {
             const name = handlerName(script);
             const limit = name && RECURRING.has(name) ? recurring : handler;
             if (name && limit > 0 && script.duration >= limit) {
-              report(`'${name}' handler took ${Math.round(script.duration)}ms`, script, end);
+              report(`'${name}' handler took ${Math.round(script.duration)}ms`, end, script);
             }
             const reflow = script.forcedStyleAndLayoutDuration;
             if (layout > 0 && reflow >= layout) {
-              report(`Forced reflow while executing JavaScript took ${Math.round(reflow)}ms`, script, end);
+              report(`Forced reflow while executing JavaScript took ${Math.round(reflow)}ms`, end);
             }
           }
         }
