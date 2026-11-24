@@ -309,4 +309,83 @@ describe('Audits form issues', () => {
       ],
     ]);
   });
+
+  test('a shadow root attached in a same-origin iframe is checked, as in Chrome', async () => {
+    await expectSteps([
+      [
+        `(() => {
+          const frame = document.createElement('iframe');
+          frame.id = 'fr';
+          document.body.append(frame);
+          frame.contentDocument.body.innerHTML = '<form><input data-k="fbase"></form><div id="h1"></div><div id="h2"></div>';
+        })()`,
+        ['FormEmptyIdAndNameAttributesForInputError fbase '],
+      ],
+      [
+        `(() => {
+          const doc = document.getElementById('fr').contentDocument;
+          doc.getElementById('h1').attachShadow({ mode: 'open' }).innerHTML = '<input data-k="f-open">';
+          doc.getElementById('h2').attachShadow({ mode: 'closed' }).innerHTML = '<input data-k="f-closed">';
+        })()`,
+        [
+          'FormEmptyIdAndNameAttributesForInputError f-closed ',
+          'FormEmptyIdAndNameAttributesForInputError f-open ',
+          'FormEmptyIdAndNameAttributesForInputError fbase ',
+        ],
+      ],
+    ]);
+  });
+
+  test('shadow roots attached before enabling are reported on enable, as in Chrome', async () => {
+    assert.ok(env);
+    const t = await openPage(env, ['Audits.issueAdded']);
+    try {
+      await t.page.evaluate(`(() => {
+        document.body.insertAdjacentHTML('beforeend', '<div id="h1"></div><div id="h2"></div>');
+        document.getElementById('h1').attachShadow({ mode: 'open' }).innerHTML = '<input data-k="d-open">';
+        document.getElementById('h2').attachShadow({ mode: 'closed' }).innerHTML = '<input data-k="d-closed">';
+      })()`);
+      await t.chrome.send('Audits.enable');
+      await t.ours.send('Audits.enable');
+      const want = [
+        'FormEmptyIdAndNameAttributesForInputError d-closed ',
+        'FormEmptyIdAndNameAttributesForInputError d-open ',
+      ];
+      let chrome: string[] = [];
+      let ours: string[] = [];
+      for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
+        chrome = await formIssues(t.chrome);
+        ours = await formIssues(t.ours);
+        if (JSON.stringify([chrome, ours]) === JSON.stringify([want, want])) break;
+      }
+      assert.deepEqual(chrome, want, 'Chrome');
+      assert.deepEqual(ours, want, 'ours');
+    } finally {
+      await t.page.close();
+    }
+  });
+
+  test('a scan pending when the session resets sends nothing', async () => {
+    assert.ok(env);
+    const t = await openPage(env, ['Audits.issueAdded']);
+    try {
+      await t.ours.send('Audits.enable');
+      const before = await t.page.evaluate(() => window.__ours.length);
+      // The change schedules a scan; the reset comes before it runs.
+      await t.page.evaluate(() => {
+        document.body.insertAdjacentHTML('beforeend', '<input data-k="r1">');
+        window.__session.reset();
+      });
+      await new Promise(r => setTimeout(r, 500));
+      assert.deepEqual(await t.page.evaluate(n => window.__ours.slice(n).map(m => m.method), before), []);
+      // Enabling again finds it, as a first enable would.
+      await t.ours.send('Audits.enable');
+      for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
+        if ((await formIssues(t.ours)).length) break;
+      }
+      assert.deepEqual(await formIssues(t.ours), ['FormEmptyIdAndNameAttributesForInputError r1 ']);
+    } finally {
+      await t.page.close();
+    }
+  });
 });
