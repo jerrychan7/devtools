@@ -60,7 +60,7 @@ import {
   type ResponseDetails,
 } from './cdp-agent/probe/messages';
 import { blocks, offlineFor } from './cdp-agent/probe/sw-conditions';
-import type { WorkerPolicy } from './cdp-agent/probe/workers';
+import type { WorkerPolicy } from './cdp-agent/probe/worker-policy';
 import type { ProbeScriptAttributes } from './probe-script';
 import { REWRITE_CACHE, SHELL_HANDSHAKE, SHELL_QUERY } from './shell-messages';
 

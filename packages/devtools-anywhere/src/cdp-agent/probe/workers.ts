@@ -15,6 +15,7 @@ import { allowsWorker } from './csp';
 import { earlyHandle, openerTimeLocale } from '../domains/emulation/page-api/early-handle';
 import { PROBE_KEY } from './types';
 import { hide } from './natives';
+import type { WorkerPolicy } from './worker-policy';
 
 /** A dedicated worker the page started, with the port to its agent. */
 export interface WorkerRecord {
@@ -57,14 +58,6 @@ export interface WorkerRegistry {
 
 /** How long, in ms, a blob URL the page revoked stays usable for a worker that has not loaded it. */
 const REVOKE_DELAY = 10_000;
-
-/** What the shell's Service Worker saw of the page's response (`data-worker-policy`). */
-export interface WorkerPolicy {
-  /** Its Content-Security-Policy and Content-Security-Policy-Report-Only headers. */
-  csp: string[];
-  /** Its Cross-Origin-Embedder-Policy header, if any. */
-  coep: string | null;
-}
 
 /** A worker started with the agent, till the agent says it runs, or the start fails. */
 interface Starting {

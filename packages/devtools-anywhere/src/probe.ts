@@ -51,7 +51,8 @@ import {
   setShellScriptUrl,
   storeShellConfig,
 } from './cdp-agent/probe';
-import { hookWorkers, type WorkerPolicy } from './cdp-agent/probe/workers';
+import { hookWorkers } from './cdp-agent/probe/workers';
+import type { WorkerPolicy } from './cdp-agent/probe/worker-policy';
 import { WORKER_SCRIPT } from './cdp-agent/worker/protocol';
 import type { DevtoolsAnywhereApi } from './api';
 import { BUNDLE_SCRIPT, EARLY_SCRIPT, PROBE_SCRIPT } from './embedder';
