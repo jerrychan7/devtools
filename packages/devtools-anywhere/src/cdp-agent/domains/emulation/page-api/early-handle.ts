@@ -35,7 +35,8 @@ export interface EmulationCopy {
 
 /** The early bundle's states, on its window. */
 export interface EarlyHandle {
-  timeLocale?: { state: TimeLocale; undo: () => void };
+  /** The time zone and locale the wrappers read, and the early bundle's undo of its wrapping. */
+  timeLocale?: { state: TimeLocale; undo?: (() => void) | undefined };
   geolocation?: GeoState;
   idle?: IdleState;
 }
@@ -91,4 +92,26 @@ export function readCopy(): EmulationCopy | null {
 export function maskOf(w: object): Mask {
   const probe = Reflect.get(w, PROBE_KEY) as { mask?: Mask } | undefined;
   return probe?.mask ?? ((_w, target, handler) => new Proxy(target, handler));
+}
+
+/**
+ * The time zone and locale of the page that opened this tab with an opener (window.open()), when it is
+ * of this origin and has them: Chrome gives the two pages the same ones, live, whichever sets them
+ * (measured on 159: they are its renderer's), so this tab's wrappers read the same object.
+ */
+export function openerTimeLocale(w: object): TimeLocale | undefined {
+  try {
+    const opener = Reflect.get(w, 'opener') as object | null;
+    return opener ? earlyHandle(opener)?.timeLocale?.state : undefined;
+  } catch {
+    // Another origin's.
+    return undefined;
+  }
+}
+
+/** Leaves the state the wrappers of `w` read on its handle, for the tabs it opens (openerTimeLocale). */
+export function publishTimeLocale(w: object, state: TimeLocale): void {
+  const handle = earlyHandle(w) ?? {};
+  handle.timeLocale = { state, undo: handle.timeLocale?.undo };
+  leaveHandle(w, handle);
 }

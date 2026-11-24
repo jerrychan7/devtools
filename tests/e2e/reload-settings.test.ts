@@ -455,15 +455,33 @@ async function openedTab(ours: boolean) {
       return f && f['latitude'] !== undefined ? f : null;
     })
   );
+  // Then the opener's later changes, which Chrome gives the tab at once.
+  const zone = () =>
+    popup.evaluate(() => [
+      Intl.DateTimeFormat().resolvedOptions().timeZone,
+      Intl.DateTimeFormat().resolvedOptions().locale,
+    ]);
+  const live: unknown[] = [];
+  await send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Berlin' });
+  await send('Emulation.setLocaleOverride', { locale: 'fr' });
+  live.push(await zone());
+  await send('Emulation.setTimezoneOverride', { timezoneId: '' });
+  await send('Emulation.setLocaleOverride', {});
+  live.push(await zone());
+  await send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' });
+  await popup.reload();
+  live.push(await zone());
+  await send('Emulation.setTimezoneOverride', { timezoneId: '' });
   await popup.close();
   await close();
   await page.close();
-  return first;
+  return { ...first, live } as Record<string, unknown>;
 }
 
-test('a tab the page opens gets the time zone and locale only, as in Chrome', async () => {
+test("a tab the page opens gets the time zone and locale only, and follows the opener's changes, as in Chrome", async () => {
   const chrome = await openedTab(false);
   assert.equal(chrome['timeZone'], 'Asia/Tokyo');
+  assert.deepEqual((chrome['live'] as unknown[])[0], ['Europe/Berlin', 'fr']);
   assert.equal(chrome['cookieEnabled'], true);
   assert.deepEqual(await openedTab(true), chrome);
 });

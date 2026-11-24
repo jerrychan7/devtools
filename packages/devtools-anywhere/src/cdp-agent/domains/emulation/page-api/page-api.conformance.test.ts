@@ -438,6 +438,79 @@ test('setDefaultBackgroundColorOverride on screen: behind a page without a backg
   }
 });
 
+test("setDefaultBackgroundColorOverride on screen leaves the root's pseudo-elements the page styles as they are", async () => {
+  assert.ok(env);
+  const s = await openPage(env, []);
+  try {
+    const color = { r: 0, g: 128, b: 255, a: 1 };
+    const pixel = async () => {
+      await s.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const shot = await s.chrome.send('Page.captureScreenshot', {
+        clip: { x: 0, y: 0, width: 10, height: 10, scale: 1 },
+      });
+      return s.page.evaluate(async d => {
+        const img = new Image();
+        img.src = 'data:image;base64,' + d;
+        await img.decode();
+        const canvas = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
+        const g = canvas.getContext('2d');
+        if (!g) throw new Error('no 2d context');
+        g.drawImage(img, 0, 0);
+        return [...g.getImageData(5, 5, 1, 1).data].slice(0, 3);
+      }, shot.data);
+    };
+    /** The page's own ::before (and with `after`, ::after) of the root: small, in the bottom right corner. */
+    const style = (pseudos: string[]) =>
+      s.page.evaluate(list => {
+        document.getElementById('page-pseudo')?.remove();
+        document.body.innerHTML = '';
+        document.body.style.cssText = 'margin:0';
+        const el = Object.assign(document.createElement('style'), {
+          id: 'page-pseudo',
+          textContent: list
+            .map(
+              p =>
+                `html${p} { content: "${p}"; position: fixed; right: 0; bottom: 0; width: 4px; height: 4px; background: rgb(9, 9, 9) }`
+            )
+            .join('\n'),
+        });
+        document.head.append(el);
+      }, pseudos);
+    const read = () =>
+      s.page.evaluate(() => [
+        getComputedStyle(document.documentElement, '::before').content,
+        getComputedStyle(document.documentElement, '::before').zIndex,
+        getComputedStyle(document.documentElement, '::after').content,
+        getComputedStyle(document.documentElement, '::after').zIndex,
+        getComputedStyle(document.documentElement).backgroundColor,
+      ]);
+    const results: unknown[][] = [];
+    for (const side of [s.chrome, s.ours]) {
+      const out: unknown[] = [];
+      await side.send('Emulation.setDefaultBackgroundColorOverride', { color });
+      for (const pseudos of [['::before'], ['::after'], ['::before', '::after']]) {
+        await style(pseudos);
+        out.push([pseudos.join(), await pixel(), await read()]);
+      }
+      await side.send('Emulation.setDefaultBackgroundColorOverride', {});
+      results.push(out);
+    }
+    const [chrome, ours] = results as [unknown[][], unknown[][]];
+    // Each painted as Chrome does; the page's styles kept, as Chrome keeps them, while one is left free.
+    for (let i = 0; i < 3; i++) assert.deepEqual(ours[i]?.[1], chrome[i]?.[1], String(chrome[i]?.[0]));
+    // The pseudo-element the page styles, and the root's background, as in Chrome; the other one, free, is ours.
+    const kept = (row: unknown[] | undefined, at: number) => {
+      const seen = (row?.[2] ?? []) as unknown[];
+      return [seen[at], seen[at + 1], seen[4]];
+    };
+    assert.deepEqual(kept(ours[0], 0), kept(chrome[0], 0));
+    assert.deepEqual(kept(ours[1], 2), kept(chrome[1], 2));
+    assert.deepEqual((chrome[0]?.[1] as unknown[]) ?? [], [0, 128, 255]);
+  } finally {
+    await s.page.close();
+  }
+});
+
 test('setTouchEmulationEnabled', async () => {
   await evaluate(`(() => { const s = document.createElement('style'); s.textContent = '@media (pointer: coarse) { #touched { order: 1 } } @media (hover: hover) { #touched { z-index: 2 } }';
       document.head.append(s); const el = document.createElement('div'); el.id = 'touched'; document.body.append(el); })()`);

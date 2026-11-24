@@ -9,25 +9,30 @@
 // Done by wrapping, in each of the page's windows, the Intl constructors and Date (proxies, so that
 // instanceof and the prototypes stay) and the prototype methods that use the defaults; the wrappers read
 // the overrides when called, and the browser's are put back once neither is set (time-locale-realm.ts).
-// Dedicated workers get them through timeLocaleListeners, from the workers' agent.
+// Dedicated workers get them through timeLocaleListeners, from the workers' agent. A tab the page opens
+// shares them, live, as Chrome's do (early-handle.ts's openerTimeLocale).
 import { CdpError } from '../../../core/session';
 import { EARLY, onWindows, type PageWindow } from './windows';
-import { earlyHandle, maskOf } from './early-handle';
+import { earlyHandle, maskOf, openerTimeLocale, publishTimeLocale } from './early-handle';
 import { knownLocale, knownTimeZone, wrapTimeLocale, type TimeLocale } from './time-locale-realm';
 
 /** The early bundle's wrapping of the top window, taken over (early-handle.ts). */
 const early = earlyHandle(globalThis)?.timeLocale;
-/** The overrides in effect, which the wrappers read: the early bundle's, when it wrapped first. */
-const state: TimeLocale = early?.state ?? {};
+/** The opener's overrides, which this tab shares (early-handle.ts), if any. */
+const shared = openerTimeLocale(globalThis);
+/** The overrides in effect, which the wrappers read: the opener's, else the early bundle's, when it wrapped first. */
+const state: TimeLocale = shared ?? early?.state ?? {};
+publishTimeLocale(globalThis, state);
 const owners: { timeZone?: object | undefined; locale?: object | undefined } = {};
 
 /** The function unwrapping each window wrapped. */
 const unwrap = new WeakMap<PageWindow, () => void>();
 // The agent's own window is the top page's, which the early bundle wrapped.
-if (early) unwrap.set(globalThis as PageWindow, early.undo);
+if (early?.undo) unwrap.set(globalThis as PageWindow, early.undo);
 
 function apply(w: PageWindow) {
-  const on = state.timeZone !== undefined || state.locale !== undefined;
+  // Sharing the opener's, the windows stay wrapped: its changes apply at once.
+  const on = shared !== undefined || state.timeZone !== undefined || state.locale !== undefined;
   const undo = unwrap.get(w);
   if (on && !undo) unwrap.set(w, wrapTimeLocale(w, state, maskOf(globalThis)));
   else if (!on && undo) {
