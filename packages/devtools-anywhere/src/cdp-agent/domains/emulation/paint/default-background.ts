@@ -3,7 +3,9 @@
 // Here, an element of ours below everything else of the top document (fixed, the lowest z-index of
 // the root's stacking context), shown while neither the root nor the body has a background: one the
 // body has is the canvas's then, which ours would cover. Checked on each frame while set.
+import { frames } from '../../../core/frames/frames';
 import { markOwn } from '../../../core/nodes/nodes';
+import { styleOf } from '../../../core/realm';
 
 let color: string | undefined;
 let layer: HTMLElement | undefined;
@@ -14,17 +16,20 @@ let written = '';
 /** Whether an element's background shows nothing: no color, no image. */
 function bare(el: Element | null): boolean {
   if (!el) return true;
-  const style = getComputedStyle(el);
+  const style = styleOf(el);
   return /^(transparent|rgba\(.*,\s*0\))$/.test(style.backgroundColor) && style.backgroundImage === 'none';
 }
 
 function check() {
   frame = 0;
   if (color === undefined) return;
-  const root = document.documentElement;
-  const show = bare(root) && bare(document.body);
-  if (!layer) {
-    layer = document.createElement('div');
+  // The page's own document, which Chrome's override paints behind: the top frame's.
+  const doc = frames.top.document;
+  const root = doc.documentElement;
+  const show = bare(root) && bare(doc.body);
+  if (!layer || layer.ownerDocument !== doc) {
+    layer?.remove();
+    layer = doc.createElement('div');
     markOwn(layer);
     written = '';
   }
