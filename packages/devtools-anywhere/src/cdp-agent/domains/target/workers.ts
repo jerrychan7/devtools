@@ -48,10 +48,20 @@ interface Attached {
   readonly off: () => void;
 }
 
+/** How many clients have each worker attached: its info's `attached`. */
+const attachments = new WeakMap<WorkerRecord, number>();
+const count = (record: WorkerRecord, by: number) => attachments.set(record, (attachments.get(record) ?? 0) + by);
+
 /** One client's worker targets: what the Target domain (target.ts) does with them. */
 export interface WorkerTargets {
   /** Auto-attach turned on or off. */
   setAutoAttach(on: boolean): void;
+  /** Discovery turned on or off: on, each worker is announced, as Chrome does. */
+  setDiscover(on: boolean): void;
+  /** The workers' infos, as Target.getTargets lists them. */
+  infos(): Protocol.Target.TargetInfo[];
+  /** The info of the worker of that target id, if one is. */
+  info(targetId: string | undefined): Protocol.Target.TargetInfo | undefined;
   /** Detaches the target of that session or target id; false if none is a worker's. */
   detach(params: Protocol.Target.DetachFromTargetRequest): boolean;
   /** The client left: no one to tell. */
@@ -70,6 +80,9 @@ export function workerTargets(
 ): WorkerTargets {
   const attached = new Map<WorkerRecord, Attached>();
   let autoAttach = false;
+  let discover = false;
+  /** The registry is listened to only while auto-attach or discovery is on: a client gone leaves nothing behind. */
+  let offs: (() => void)[] = [];
 
   const infoOf = (record: WorkerRecord): Protocol.Target.TargetInfo => {
     const { targetId, frameId } = parent();
@@ -79,7 +92,7 @@ export function workerTargets(
       // Chrome's title for a worker is its name, else its URL.
       title: record.name || record.url,
       url: record.url,
-      attached: true,
+      attached: (attachments.get(record) ?? 0) > 0,
       parentId: targetId,
       canAccessOpener: false,
       parentFrameId: frameId,
@@ -101,12 +114,14 @@ export function workerTargets(
       const { sessionId: _, ...rest } = message;
       record.port.postMessage({ s: key, m: JSON.stringify(rest) } satisfies PortMessage);
     });
+    count(record, 1);
     attached.set(record, {
       sessionId,
       key,
       off: () => {
         offRoute();
         link.sessions.delete(key);
+        count(record, -1);
       },
     });
     session.emit('Target.attachedToTarget', {
@@ -130,14 +145,65 @@ export function workerTargets(
       } satisfies Protocol.Target.DetachedFromTargetEvent);
   }
 
-  registry?.onWorker(record => autoAttach && attach(record));
-  registry?.onEnd(record => detach(record, true));
+  /** A new worker: as in Chrome, announced first without its URL, then with it, then attached. */
+  function added(record: WorkerRecord) {
+    if (discover) {
+      const info = infoOf(record);
+      session.emit('Target.targetCreated', {
+        targetInfo: { ...info, title: '', url: '', attached: false },
+      } satisfies Protocol.Target.TargetCreatedEvent);
+      session.emit('Target.targetInfoChanged', {
+        targetInfo: { ...info, attached: info.attached || autoAttach },
+      } satisfies Protocol.Target.TargetInfoChangedEvent);
+    }
+    if (autoAttach) attach(record);
+  }
+
+  /** A worker ended: as in Chrome, no longer attached, detached, then destroyed. */
+  function ended(record: WorkerRecord) {
+    if (discover && attached.has(record))
+      session.emit('Target.targetInfoChanged', {
+        targetInfo: { ...infoOf(record), attached: false },
+      } satisfies Protocol.Target.TargetInfoChangedEvent);
+    detach(record, true);
+    if (discover)
+      session.emit('Target.targetDestroyed', {
+        targetId: linkOf(record).targetId,
+      } satisfies Protocol.Target.TargetDestroyedEvent);
+  }
+
+  function listen() {
+    const on = autoAttach || discover;
+    if (on && !offs.length && registry) offs = [registry.onWorker(added), registry.onEnd(ended)];
+    if (!on) {
+      offs.forEach(off => off());
+      offs = [];
+    }
+  }
+
+  const live = () => registry?.list ?? [];
 
   return {
     setAutoAttach(on) {
       autoAttach = on;
-      if (on) registry?.list.forEach(attach);
+      listen();
+      if (on) live().forEach(attach);
       else for (const record of Array.from(attached.keys())) detach(record, true);
+    },
+    setDiscover(on) {
+      const was = discover;
+      discover = on;
+      listen();
+      if (on && !was)
+        for (const record of live())
+          session.emit('Target.targetCreated', {
+            targetInfo: infoOf(record),
+          } satisfies Protocol.Target.TargetCreatedEvent);
+    },
+    infos: () => live().map(infoOf),
+    info(targetId) {
+      const record = live().find(r => linkOf(r).targetId === targetId);
+      return record && infoOf(record);
     },
     detach(params) {
       for (const [record, entry] of attached)
@@ -149,6 +215,8 @@ export function workerTargets(
     },
     reset() {
       autoAttach = false;
+      discover = false;
+      listen();
       for (const record of Array.from(attached.keys())) detach(record, false);
     },
   };

@@ -443,6 +443,7 @@ export function registerTarget(
       const was = discover;
       discover = params.discover === true;
       if (!discover) announced.clear();
+      workers.setDiscover(discover);
       if (!discover || was) return;
       // Like Chrome, every target there is, this page's own included.
       session.emit('Target.targetCreated', { targetInfo: ownInfo() } satisfies Protocol.Target.TargetCreatedEvent);
@@ -451,13 +452,15 @@ export function registerTarget(
 
     async getTargets(): Promise<Protocol.Target.GetTargetsResponse> {
       const children = await Promise.all([...targets.children()].map(infoOf));
-      return { targetInfos: [ownInfo(), ...children] };
+      return { targetInfos: [ownInfo(), ...children, ...workers.infos()] };
     },
 
     async getTargetInfo(params: Protocol.Target.GetTargetInfoRequest): Promise<Protocol.Target.GetTargetInfoResponse> {
       const own = ownInfo();
       if (params.targetId === undefined || params.targetId === own.targetId) return { targetInfo: own };
       const link = [...targets.children()].find(child => child.frameId === params.targetId);
+      const worker = link ? undefined : workers.info(params.targetId);
+      if (worker) return { targetInfo: worker };
       if (!link) throw new CdpError('No target with given id found', -32602);
       return { targetInfo: await infoOf(link) };
     },
