@@ -1,0 +1,422 @@
+// The page's dedicated workers as targets of their own, ours against Chrome's: the same page
+// (test-support/worker.html, whose worker is assets/worker-test.js), with the probe on our side only,
+// driven as the frontend drives a worker target (auto-attached, then its own Runtime and Network).
+import { before, describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { CDPSession, Page } from 'puppeteer-core';
+import { CDP_BUNDLE, launch, setUpAndTearDown } from '../../../../test-support/conformance.ts';
+import type { Env } from '../../../../test-support/conformance.ts';
+
+type Json = Record<string, unknown>;
+interface Event {
+  method: string;
+  params: Json;
+  /** On the worker's session, not the page's. */
+  worker: boolean;
+}
+
+/** One implementation, on its own page. */
+interface WSide {
+  page: Page;
+  send(method: string, params?: object, onWorker?: boolean): Promise<Json>;
+  events(method: string, onWorker?: boolean): Promise<Json[]>;
+  clear(): Promise<void>;
+  /** Runs a task of the worker's (assets/worker-test.js), from the page. */
+  ask(name: string, arg?: unknown): Promise<unknown>;
+}
+
+/** The events of a worker's session both sides record. */
+const WORKER_EVENTS = [
+  'Runtime.executionContextCreated',
+  'Runtime.consoleAPICalled',
+  'Runtime.exceptionThrown',
+  'Network.requestWillBeSent',
+  'Network.responseReceived',
+  'Network.loadingFinished',
+  'Network.loadingFailed',
+];
+
+let env: Env | undefined;
+let chrome: WSide;
+let ours: WSide;
+
+const pageUrl = (env: Env, query = '') => `${env.baseUrl}/packages/devtools-anywhere/test-support/worker.html${query}`;
+const ask = (page: Page) => (name: string, arg?: unknown) =>
+  page.evaluate(
+    (name, arg) => (window as unknown as { ask(t: unknown): Promise<unknown> }).ask([name, arg]),
+    name,
+    arg
+  );
+
+async function chromeSide(env: Env): Promise<WSide> {
+  const page = await env.browser.newPage();
+  await page.goto(pageUrl(env, '?chrome'));
+  const root = await page.createCDPSession();
+  const events: Event[] = [];
+  let worker: CDPSession | undefined;
+  for (const method of ['Target.attachedToTarget', 'Target.detachedFromTarget'])
+    root.on(method, (params: unknown) => events.push({ method, params: params as Json, worker: false }));
+  root.on('Target.attachedToTarget', params => {
+    const child = root.connection()?.session(String(params['sessionId']));
+    if (!child) return;
+    worker = child;
+    // As the frontend does: a worker started while auto-attach waits for the debugger is paused till then.
+    void child.send('Runtime.runIfWaitingForDebugger').catch(() => {});
+    for (const method of WORKER_EVENTS)
+      child.on(method, (p: unknown) => events.push({ method, params: p as Json, worker: true }));
+  });
+  return {
+    page,
+    async send(method, params = {}, onWorker = false) {
+      const session = onWorker ? worker : root;
+      assert.ok(session, 'no worker session');
+      return (await session.send(method as never, params as never)) as Json;
+    },
+    events: async (method, onWorker = false) =>
+      events.filter(e => e.method === method && e.worker === onWorker).map(e => e.params),
+    clear: async () => {
+      events.length = 0;
+    },
+    ask: ask(page),
+  };
+}
+
+async function oursSide(env: Env): Promise<WSide> {
+  const page = await env.browser.newPage();
+  await page.goto(pageUrl(env));
+  await page.addScriptTag({ path: CDP_BUNDLE });
+  await page.evaluate(() => {
+    const w = window as unknown as Json & { __msgs: Json[] };
+    const session = window.DevtoolsAnywhere.createCdpSession();
+    w.__msgs = [];
+    session.onMessage(m => w.__msgs.push(JSON.parse(m)));
+    w['__session'] = session;
+  });
+  let seq = 0;
+  /** The worker's session id, from the last attachedToTarget. */
+  const workerSession = () =>
+    page.evaluate(() => {
+      const msgs = (window as unknown as { __msgs: Json[] }).__msgs;
+      const attached = msgs.filter(m => m['method'] === 'Target.attachedToTarget' && !m['sessionId']).at(-1);
+      return attached ? String((attached['params'] as Json)['sessionId']) : undefined;
+    });
+  const all = () => page.evaluate(() => (window as unknown as { __msgs: Json[] }).__msgs);
+  return {
+    page,
+    async send(method, params = {}, onWorker = false) {
+      const id = ++seq;
+      const sessionId = onWorker ? await workerSession() : undefined;
+      if (onWorker) assert.ok(sessionId, 'no worker session');
+      const reply = await page.evaluate(
+        async (message: Json) => {
+          const w = window as unknown as { __msgs: Json[]; __session: { dispatch(m: string): Promise<void> } };
+          await w.__session.dispatch(JSON.stringify(message));
+          for (let i = 0; i < 200; i++) {
+            const found = w.__msgs.find(m => m['id'] === message['id'] && m['sessionId'] === message['sessionId']);
+            if (found) return found;
+            await new Promise(r => setTimeout(r, 25));
+          }
+          return { error: { message: 'no reply' } };
+        },
+        { id, method, params, ...(sessionId && { sessionId }) }
+      );
+      const error = reply['error'] as Json | undefined;
+      if (error) throw new Error(`Protocol error (${method}): ${String(error['message'])}`);
+      return (reply['result'] ?? {}) as Json;
+    },
+    async events(method, onWorker = false) {
+      const sessionId = await workerSession();
+      return (await all())
+        .filter(m => m['method'] === method && (onWorker ? m['sessionId'] === sessionId : !m['sessionId']))
+        .map(m => m['params'] as Json);
+    },
+    clear: () =>
+      page.evaluate(() => {
+        (window as unknown as { __msgs: Json[] }).__msgs.length = 0;
+      }),
+    ask: ask(page),
+  };
+}
+
+setUpAndTearDown(
+  async () => {
+    env = await launch();
+    chrome = await chromeSide(env);
+    ours = await oursSide(env);
+  },
+  () => env?.close()
+);
+
+const sides = () => [chrome, ours];
+
+/** Polls until `get` gives something truthy, or fails after `timeout` ms. */
+async function until<T>(get: () => Promise<T>, what: string, timeout = 5000): Promise<NonNullable<T>> {
+  const start = Date.now();
+  for (;;) {
+    const value = await get();
+    if (value) return value as NonNullable<T>;
+    if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${what}`);
+    await new Promise(r => setTimeout(r, 50));
+  }
+}
+
+/** The same `run` on both sides; returns [chrome, ours]. */
+async function both<T>(run: (side: WSide) => Promise<T>): Promise<[T, T]> {
+  return [await run(chrome), await run(ours)];
+}
+
+const header = (headers: unknown, name: string) =>
+  Object.entries((headers ?? {}) as Json).find(([key]) => key.toLowerCase() === name)?.[1];
+
+describe('dedicated workers', () => {
+  before(async () => {
+    for (const side of sides()) {
+      await side.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+      await until(async () => (await side.events('Target.attachedToTarget')).length, 'the worker target');
+    }
+  });
+
+  test('the worker is auto-attached as a target of type worker', async () => {
+    const [a, b] = await both(async side => {
+      const [event] = await side.events('Target.attachedToTarget');
+      const info = event?.['targetInfo'] as Json;
+      return {
+        type: info['type'],
+        url: info['url'],
+        title: info['title'],
+        attached: info['attached'],
+        canAccessOpener: info['canAccessOpener'],
+        parentIsFrame: info['parentId'] === info['parentFrameId'],
+        waitingForDebugger: event?.['waitingForDebugger'],
+      };
+    });
+    assert.deepEqual(b, a);
+  });
+
+  test('Runtime: its execution context, its console from the start, evaluate', async () => {
+    const [a, b] = await both(async side => {
+      await side.send('Runtime.enable', {}, true);
+      const [created] = await until(async () => {
+        const all = await side.events('Runtime.executionContextCreated', true);
+        return all.length ? all : undefined;
+      }, 'the context');
+      const context = (created as Json)['context'] as Json;
+      const calls = await until(async () => {
+        const all = await side.events('Runtime.consoleAPICalled', true);
+        return all.length ? all : undefined;
+      }, 'the console');
+      const first = calls[0] as Json;
+      const args = (first['args'] as Json[]).map(({ type, value, description, preview }) => ({
+        type,
+        value,
+        description,
+        preview,
+      }));
+      const evaluate = async (expression: string) =>
+        ((await side.send('Runtime.evaluate', { expression, returnByValue: true }, true))['result'] as Json)['value'];
+      return {
+        context: { id: context['id'], origin: context['origin'], name: context['name'] },
+        console: { type: first['type'], args, executionContextId: first['executionContextId'] },
+        sum: await evaluate('1 + 1'),
+        href: await evaluate('location.href'),
+        name: await evaluate('self.name'),
+        awaited: (
+          (
+            await side.send(
+              'Runtime.evaluate',
+              { expression: 'await Promise.resolve(3)', replMode: true, awaitPromise: true },
+              true
+            )
+          )['result'] as Json
+        )['value'],
+      };
+    });
+    assert.deepEqual(b, a);
+  });
+
+  test("Network: the worker's fetch() and XHR on its own session", async () => {
+    const [a, b] = await both(async side => {
+      await side.send('Network.enable', {}, true);
+      const seen = await side.ask('requests', 'plain');
+      const sent = await until(async () => {
+        const all = (await side.events('Network.requestWillBeSent', true)).filter(e =>
+          String((e['request'] as Json)['url']).includes('plain')
+        );
+        return all.length === 3 ? all : undefined;
+      }, 'the requests');
+      return {
+        seen,
+        sent: sent.map(e => ({
+          url: (e['request'] as Json)['url'],
+          method: (e['request'] as Json)['method'],
+          type: e['type'],
+          loaderId: e['loaderId'],
+          documentURL: e['documentURL'],
+          frameId: e['frameId'],
+        })),
+      };
+    });
+    assert.deepEqual(b, a);
+  });
+
+  test("setBlockedURLs on the worker's session blocks its requests", async () => {
+    const [a, b] = await both(async side => {
+      await side.send(
+        'Network.setBlockedURLs',
+        { urlPatterns: [{ urlPattern: '*://*/api/echo?blocked*', block: true }] },
+        true
+      );
+      const seen = await side.ask('requests', 'blocked');
+      await side.send('Network.setBlockedURLs', { urlPatterns: [] }, true);
+      await new Promise(r => setTimeout(r, 200));
+      const failed = (await side.events('Network.loadingFailed', true)).map(e => ({
+        errorText: e['errorText'],
+        blockedReason: e['blockedReason'],
+      }));
+      return { seen, failed: failed.slice(-3) };
+    });
+    assert.deepEqual(b, a);
+  });
+
+  test("offline, set as the frontend does, fails the worker's requests", async () => {
+    const [a, b] = await both(async side => {
+      // As the frontend does: on the page's session and on the worker's.
+      const offline = (on: boolean) => ({
+        offline: on,
+        matchedNetworkConditions: on
+          ? [{ urlPattern: '', offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]
+          : [],
+      });
+      await side.send('Network.emulateNetworkConditionsByRule', offline(true));
+      await side.send('Network.emulateNetworkConditionsByRule', offline(true), true);
+      const seen = await side.ask('requests', 'offline');
+      await side.send('Network.emulateNetworkConditionsByRule', offline(false));
+      await side.send('Network.emulateNetworkConditionsByRule', offline(false), true);
+      await new Promise(r => setTimeout(r, 200));
+      const failed = (await side.events('Network.loadingFailed', true)).map(e => e['errorText']);
+      return { seen, failed: failed.slice(-3) };
+    });
+    assert.deepEqual(b, a);
+  });
+
+  test("setExtraHTTPHeaders on the worker's session", async () => {
+    const [a, b] = await both(async side => {
+      await side.send('Network.setExtraHTTPHeaders', { headers: { 'X-Extra': 'devtools' } }, true);
+      await side.ask('requests', 'extra');
+      await side.send('Network.setExtraHTTPHeaders', { headers: {} }, true);
+      const sent = await until(async () => {
+        const all = (await side.events('Network.requestWillBeSent', true)).filter(e =>
+          String((e['request'] as Json)['url']).includes('extra')
+        );
+        return all.length === 3 ? all : undefined;
+      }, 'the requests');
+      return sent.map(e => header((e['request'] as Json)['headers'], 'x-extra'));
+    });
+    assert.deepEqual(b, a);
+  });
+
+  test("setCacheDisabled on the worker's session lets requests through", async () => {
+    const [a, b] = await both(async side => {
+      await side.send('Network.setCacheDisabled', { cacheDisabled: true }, true);
+      const seen = await side.ask('requests', 'nocache');
+      await side.send('Network.setCacheDisabled', { cacheDisabled: false }, true);
+      return seen;
+    });
+    assert.deepEqual(b, a);
+  });
+
+  test("the user agent override: the worker's navigator and request headers", async () => {
+    const [a, b] = await both(async side => {
+      const before = await side.ask('navigator');
+      await side.send(
+        'Network.setUserAgentOverride',
+        {
+          userAgent: 'Test/1.0 (Worker)',
+          acceptLanguage: 'fr-FR',
+          platform: 'TestOS',
+          userAgentMetadata: {
+            brands: [{ brand: 'Test', version: '1' }],
+            platform: 'TestOS',
+            platformVersion: '1',
+            architecture: 'x',
+            model: '',
+            mobile: true,
+          },
+        },
+        true
+      );
+      const during = await side.ask('navigator');
+      await side.ask('requests', 'ua');
+      await side.send('Network.setUserAgentOverride', { userAgent: '' }, true);
+      const after = await side.ask('navigator');
+      const sent = (await side.events('Network.requestWillBeSent', true)).find(e =>
+        String((e['request'] as Json)['url']).includes('ua-fetch')
+      );
+      return {
+        changed: Object.fromEntries(
+          Object.entries(during as Json).map(([key, value]) => [
+            key,
+            JSON.stringify(value) !== JSON.stringify((before as Json)[key]),
+          ])
+        ),
+        during: {
+          userAgent: (during as Json)['userAgent'],
+          uaPlatform: (during as Json)['uaPlatform'],
+          language: (during as Json)['language'],
+          languages: (during as Json)['languages'],
+        },
+        after: { language: (after as Json)['language'], uaPlatform: (after as Json)['uaPlatform'] },
+        restored: JSON.stringify(after) === JSON.stringify(before),
+        header: header((sent?.['request'] as Json | undefined)?.['headers'], 'user-agent'),
+      };
+    });
+    assert.deepEqual(b, a);
+  });
+
+  test("the worker's script sees itself as without the agent", async () => {
+    const [a, b] = await both(async side => ({
+      where: await side.ask('where'),
+      relative: await side.ask('relative'),
+      worker: await side.page.evaluate(() => {
+        const w = (window as unknown as { worker: Worker }).worker;
+        return {
+          instance: w instanceof Worker,
+          constructor: w.constructor === Worker,
+          name: Worker.name,
+          length: Worker.length,
+          prototype: Object.getPrototypeOf(w) === Worker.prototype,
+        };
+      }),
+    }));
+    assert.deepEqual(b, a);
+  });
+
+  test('a module worker, and a blob worker whose URL is revoked at once', async () => {
+    const [a, b] = await both(side =>
+      side.page.evaluate(async () => {
+        const { ask } = window as unknown as { ask(t: unknown, w: Worker): Promise<unknown> };
+        const source = `self.onmessage = e => e.ports[0].postMessage([self.location.href.slice(0, 5), typeof importScripts, e.data[1]]);`;
+        const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+        const blob = new Worker(url);
+        URL.revokeObjectURL(url);
+        const module = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })), {
+          type: 'module',
+        });
+        // Posted before the module ran: it still gets it.
+        const early = ask(['', 'early'], module);
+        return { blob: await ask(['', 'x'], blob), module: await early };
+      })
+    );
+    assert.deepEqual(b, a);
+  });
+
+  test('a worker that closes itself is detached', async () => {
+    const [a, b] = await both(async side => {
+      await side.clear();
+      await side.ask('close');
+      const detached = await until(async () => (await side.events('Target.detachedFromTarget')).length, 'the detach');
+      return detached;
+    });
+    assert.deepEqual(b, a);
+  });
+});
