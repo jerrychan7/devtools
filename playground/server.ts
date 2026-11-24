@@ -159,7 +159,8 @@ export function startServer(port = 0): Promise<PlaygroundServer> {
       const data = await fs.readFile(target);
       res.writeHead(200, {
         'content-type': types[path.extname(target)] || 'application/octet-stream',
-        'cache-control': 'no-store',
+        // ?cacheable lets the HTTP cache keep it, for readers of cached copies.
+        'cache-control': url.searchParams.has('cacheable') ? 'max-age=3600' : 'no-store',
         // Lets devtools-anywhere-service-worker.js control the whole site from its dist directory.
         ...(target.endsWith('-service-worker.js') ? { 'service-worker-allowed': '/' } : {}),
         // Style sheets are readable from other origins (the tests load them cross-origin).
