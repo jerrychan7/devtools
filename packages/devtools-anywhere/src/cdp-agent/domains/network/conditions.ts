@@ -8,6 +8,7 @@ import type { Intercept, Probe, RequestType } from '../../probe/types';
 import { CdpError, type CdpSession } from '../../core/session';
 import { frames } from '../../core/frames/frames';
 import { mergedFrames } from '../../core/frames/merged-frames';
+import { blocks as blocksUrl, offlineFor as offlineForUrl } from '../../probe/sw-conditions';
 
 // The user agent applies to the merged sandboxed iframes as well, as Chrome's to every frame of
 // the target; Network's commands go to them already (network.ts).
@@ -45,15 +46,6 @@ const sessions = new Map<CdpSession, Settings>();
 /** Told every session's settings each time they change (sw-conditions.ts). */
 export const settingsListeners = new Set<(all: Settings[]) => void>();
 
-/** Whether a URLPattern string matches `url`; one that does not parse matches nothing. */
-function matches(pattern: string, url: string): boolean {
-  try {
-    return new URLPattern(pattern).test(url);
-  } catch {
-    return false;
-  }
-}
-
 /** A wildcard pattern of setBlockedURLs' `urls` ('*' for anything) as a regular expression. */
 const wildcard = (pattern: string) =>
   new RegExp(
@@ -65,18 +57,9 @@ const wildcard = (pattern: string) =>
       '$'
   );
 
-/** Whether the session blocks `url`: the first URL pattern matching it decides, then the wildcards. */
-function blocks(s: Settings, url: string): boolean {
-  for (const { urlPattern, block } of s.patterns) if (matches(urlPattern, url)) return block;
-  return s.wildcards.some(re => re.test(url));
-}
-
-/** Whether the session has the page offline for `url`: the first rule matching it decides. */
-function offlineFor(s: Settings, url: string): boolean {
-  if (typeof s.offline === 'boolean') return s.offline;
-  const rule = s.offline.find(c => !c.urlPattern || matches(c.urlPattern, url));
-  return !!rule?.offline;
-}
+/** Whether the session blocks `url`, and whether it fails it as offline (probe/sw-conditions.ts). */
+const blocks = (s: Settings, url: string) => blocksUrl(s.patterns, s.wildcards, url);
+const offlineFor = (s: Settings, url: string) => offlineForUrl(s.offline, url);
 
 /**
  * What every session asks of a request or WebSocket, merged; nothing when none changes it. Only

@@ -58,7 +58,7 @@ import {
   type NetworkConditions,
   type ResponseDetails,
 } from './cdp-agent/probe/messages';
-import { conditionsFor } from './cdp-agent/probe/sw-conditions';
+import { blocks, offlineFor } from './cdp-agent/probe/sw-conditions';
 import { REWRITE_CACHE, SHELL_HANDSHAKE, SHELL_QUERY } from './shell-messages';
 
 const params = new URL(self.location.href).searchParams;
@@ -229,10 +229,6 @@ async function handle(event: FetchEvent, probeUrl: string): Promise<Response> {
         } satisfies ResponseDetails);
         await new Promise(resolve => setTimeout(resolve, FAILURE_DELAY));
       }
-      // A network error has EventSource reconnect (readyState 0); Chrome's block closes it (2), as a response
-      // other than 200 does.
-      if (failure.blockedReason && request.headers.get('accept') === 'text/event-stream')
-        return new Response(null, { status: 204 });
       return Response.error();
     }
   }
@@ -247,20 +243,33 @@ const WORKER_SCRIPTS = new Set(['worker', 'sharedworker']);
 const FAILURE_DELAY = 10;
 
 /**
- * How Chrome fails a request DevTools blocks (Network.setBlockedURLs) or has offline, if it does. Blocking holds
- * for a page's subresources, fetch(), beacons and EventSource, not for navigations, workers' scripts or what
- * workers request; offline for all of them.
+ * How Chrome fails a request DevTools blocks (Network.setBlockedURLs) or has offline, if the worker is the one to
+ * fail it. Requests without a destination (fetch(), XHR, beacons, EventSource) are the page's hooks' and the
+ * worker agent's to fail and report, before they go out (probe/network.ts, cdp-agent/worker/): what reaches the
+ * worker is what they let through. Blocking holds for a page's subresources, not for navigations, workers'
+ * scripts or what workers load; offline for all of them.
  */
 function failureOf(
   conditions: NetworkConditions,
   request: Request,
   client: Client | undefined
 ): Pick<ResponseDetails, 'errorText' | 'blockedReason'> | undefined {
-  const { blocked, offline } = conditionsFor(conditions.sessions, request.url);
+  if (request.destination === '') return undefined;
+  const url = request.url;
   const blockable =
     request.mode !== 'navigate' && !WORKER_SCRIPTS.has(request.destination) && client?.type === 'window';
-  if (blocked && blockable) return { errorText: '', blockedReason: 'inspector' };
-  if (offline) return { errorText: 'net::ERR_INTERNET_DISCONNECTED' };
+  if (
+    blockable &&
+    conditions.sessions.some(s =>
+      blocks(
+        s.patterns,
+        s.wildcards.map(source => new RegExp(source)),
+        url
+      )
+    )
+  )
+    return { errorText: '', blockedReason: 'inspector' };
+  if (conditions.sessions.some(s => offlineFor(s.offline, url))) return { errorText: 'net::ERR_INTERNET_DISCONNECTED' };
   return undefined;
 }
 
