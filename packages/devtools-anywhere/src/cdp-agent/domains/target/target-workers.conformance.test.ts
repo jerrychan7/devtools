@@ -762,6 +762,7 @@ async function attachClient(page: Page, ours: boolean, waitForDebuggerOnStart: b
   } else {
     const root = await page.createCDPSession();
     root.on('Target.attachedToTarget', params => {
+      received.push({ method: 'Target.attachedToTarget', params: params as unknown as Json });
       const child = root.connection()?.session(params.sessionId);
       if (!child) return;
       child.on('Runtime.exceptionThrown', (p: unknown) =>
@@ -851,6 +852,86 @@ test("Debugger: a module worker's imports, static and dynamic", async () => {
       return urls.length >= 3 ? urls : undefined;
     }, 'the modules').catch(() => 'timed out');
     results.push({ answer, scripts });
+    await page.close();
+  }
+  assert.deepEqual(results[1], results[0]);
+});
+
+test("an iframe with the probe of its own: its earliest worker, a target of the page's, of its frame", async () => {
+  assert.ok(env);
+  const results = [];
+  for (const ours of [false, true]) {
+    const page = await env.browser.newPage();
+    await page.goto(pageUrl(env, ours ? '' : '?chrome'));
+    const received = await attachClient(page, ours, false);
+    await page.evaluate(
+      query =>
+        new Promise<void>(resolve => {
+          const frame = document.createElement('iframe');
+          frame.src = `worker-frame.html${query}`;
+          frame.onload = () => resolve();
+          document.body.append(frame);
+        }),
+      ours ? '' : '?chrome'
+    );
+    const answer = await page.evaluate(
+      () =>
+        ((document.querySelector('iframe') as HTMLIFrameElement).contentWindow as unknown as { answer: unknown }).answer
+    );
+    const event = await until(
+      async () =>
+        received.find(
+          m =>
+            m['method'] === 'Target.attachedToTarget' &&
+            ((m['params'] as Json)['targetInfo'] as Json)['title'] === 'early in iframe'
+        ),
+      "the iframe's worker"
+    ).catch(() => undefined);
+    const info = (event?.['params'] as Json | undefined)?.['targetInfo'] as Json | undefined;
+    const frameId = info?.['parentFrameId'];
+    results.push({ answer, attached: !!info, ofIframe: !!frameId && frameId !== info?.['parentId'] });
+    await page.close();
+  }
+  assert.deepEqual(results[1], results[0]);
+});
+
+test("the page's offline by rule: a new worker's very first request fails", async () => {
+  assert.ok(env);
+  const results = [];
+  for (const ours of [false, true]) {
+    const page = await env.browser.newPage();
+    await page.goto(pageUrl(env, ours ? '' : '?chrome'));
+    // Only the echo is offline, so that the worker's own script loads (Chrome fails a request by
+    // rule only with the top-level offline set too).
+    const rule = {
+      urlPattern: '*://*:*/api/echo?*',
+      offline: true,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    };
+    const params = { offline: true, matchedNetworkConditions: [rule] };
+    if (ours) {
+      await page.addScriptTag({ path: CDP_BUNDLE });
+      await page.evaluate(async params => {
+        const session = window.DevtoolsAnywhere.createCdpSession();
+        await session.dispatch(JSON.stringify({ id: 1, method: 'Network.enable' }));
+        await session.dispatch(JSON.stringify({ id: 2, method: 'Network.emulateNetworkConditionsByRule', params }));
+      }, params);
+    } else {
+      const root = await page.createCDPSession();
+      await root.send('Network.enable');
+      await root.send('Network.emulateNetworkConditionsByRule', params);
+    }
+    const seen = await page.evaluate(
+      () =>
+        new Promise(resolve => {
+          const worker = new Worker('assets/worker-fetch-top.js');
+          worker.onmessage = e => resolve(e.data);
+          worker.postMessage('how');
+        })
+    );
+    results.push(seen);
     await page.close();
   }
   assert.deepEqual(results[1], results[0]);

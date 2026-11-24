@@ -9,6 +9,7 @@ import {
   MODULE,
   type PageUserAgent,
   type PortMessage,
+  OFFLINE_PARAM,
   UA_PARAM,
   UP,
   WAIT,
@@ -38,7 +39,16 @@ const hash = w.location.hash.slice(1);
 const kind = hash[0];
 /** Whether the page's client asked to hold the worker till it is told to run (Target.setAutoAttach). */
 const waiting = hash[1] === WAIT;
-const [encoded = '', pageUa] = hash.slice(waiting ? 2 : 1).split(UA_PARAM);
+const [rest = '', pageOffline] = hash.slice(waiting ? 2 : 1).split(OFFLINE_PARAM);
+const [encoded = '', pageUa] = rest.split(UA_PARAM);
+/** What the page's sessions had offline when the worker started (domains/network/worker-conditions.ts). */
+const startOffline = ((): PortMessage['pageOffline'] => {
+  try {
+    return pageOffline ? (JSON.parse(decodeURIComponent(pageOffline)) as PortMessage['pageOffline']) : undefined;
+  } catch {
+    return undefined;
+  }
+})();
 const script = decodeURIComponent(encoded);
 /** The page's user agent override this worker was started under, as Chrome gives it the worker's navigator. */
 const startUserAgent = ((): PageUserAgent | undefined => {
@@ -99,6 +109,8 @@ function start(url: string, module: boolean) {
   scripts.watchDynamicImports(w.PerformanceObserver);
   // The page's clock is told with the hello; until then the worker's own.
   const network = new WorkerNetwork(w, resolve, w.performance.timeOrigin);
+  // From its first request: the page's offline as it was when the worker started.
+  if (startOffline) network.pageOffline = startOffline;
   state.network = network;
 
   // The page's messages: the hello is the agent's; a module worker's wait till its script ran, as

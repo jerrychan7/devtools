@@ -33,6 +33,12 @@ export const WAIT = 'w';
  */
 export const UA_PARAM = '&ua=';
 
+/**
+ * After the page's script's URL in the hash: `&offline=` and what the page's sessions have offline
+ * (PortMessage.pageOffline) as JSON, so that the worker's first requests fail as Chrome's would.
+ */
+export const OFFLINE_PARAM = '&offline=';
+
 /** The page's user agent override, as a worker started under it sees it. */
 export interface PageUserAgent {
   userAgent: string;

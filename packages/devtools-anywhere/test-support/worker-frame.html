@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>worker iframe fixture</title>
+    <script>
+      // An iframe with the probe of its own (but for Chrome's side, `?chrome`), which starts a worker
+      // from its first script, before its parent's agent can find it.
+      if (!location.search.includes('chrome')) document.write('<script src="../dist/probe.iife.js"><\/script>');
+    </script>
+    <script>
+      window.early = new Worker('assets/worker-pong.js', { name: 'early in iframe' });
+      window.answer = new Promise(resolve => {
+        window.early.onmessage = e => resolve(e.data);
+        window.early.postMessage('ping');
+      });
+    </script>
+  </head>
+  <body></body>
+</html>

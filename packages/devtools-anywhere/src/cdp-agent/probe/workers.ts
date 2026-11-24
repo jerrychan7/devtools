@@ -4,12 +4,14 @@ import {
   MODULE,
   type PageUserAgent,
   type PortMessage,
+  OFFLINE_PARAM,
   UA_PARAM,
   UP,
   WAIT,
   WORKER_SCRIPT,
 } from '../worker/protocol';
 import { allowsWorker } from './csp';
+import { PROBE_KEY } from './types';
 import { hide } from './natives';
 
 /** A dedicated worker the page started, with the port to its agent. */
@@ -23,7 +25,7 @@ export interface WorkerRecord {
   /** Whether the worker is gone: terminated by the page, or closed by itself. */
   ended: boolean;
   /** The id of the frame that started it: a same-origin iframe's; undefined for the top one. */
-  readonly frameId?: (() => string) | undefined;
+  frameId?: (() => string) | undefined;
   /** The probe's own port to the worker's agent. */
   readonly control?: MessagePort;
   /** Whether the worker is held till a client tells it to run (WorkerRegistry.waitForDebugger). */
@@ -112,7 +114,32 @@ export function hookWorkers(
       return () => endListeners.delete(listener);
     },
     hookWindow(win, frameId) {
-      if (!hooked.has(win)) install(win, undefined, frameId);
+      if (hooked.has(win)) return;
+      // An iframe that loaded the probe itself (its own, or the one the shell's Service Worker adds)
+      // hooked its workers from its first script: they are taken over, with those it starts next.
+      const own: unknown = Reflect.get(win, PROBE_KEY);
+      const theirs = typeof own === 'object' && own !== null ? Reflect.get(own, 'workers') : undefined;
+      if (theirs && theirs !== registry) {
+        hooked.add(win);
+        const adopt = (record: WorkerRecord) => {
+          record.frameId = frameId;
+          if (!list.includes(record)) list.push(record);
+          listeners.forEach(listener => listener(record));
+        };
+        const child = theirs as WorkerRegistry;
+        // What the page's agent sets on this registry holds for the iframe's workers too.
+        for (const key of ['waitForDebugger', 'pageUserAgent', 'pageOffline'] as const)
+          Object.defineProperty(child, key, { get: () => registry[key], configurable: true });
+        child.list.forEach(adopt);
+        child.onWorker(adopt);
+        child.onEnd(record => {
+          const at = list.indexOf(record);
+          if (at >= 0) list.splice(at, 1);
+          endListeners.forEach(listener => listener(record));
+        });
+        return;
+      }
+      install(win, undefined, frameId);
     },
   };
   install(top, policy, undefined);
@@ -142,7 +169,8 @@ export function hookWorkers(
       trusted !== null &&
       Reflect.apply(Reflect.get(trusted, 'isScriptURL'), trusted, [value]) === true;
     const pageUserAgent = () =>
-      registry.pageUserAgent ? UA_PARAM + encodeURIComponent(JSON.stringify(registry.pageUserAgent)) : '';
+      (registry.pageUserAgent ? UA_PARAM + encodeURIComponent(JSON.stringify(registry.pageUserAgent)) : '') +
+      (registry.pageOffline.length ? OFFLINE_PARAM + encodeURIComponent(JSON.stringify(registry.pageOffline)) : '');
     /** Whether the page's policies, as far as known, let the agent's script be a worker. */
     const allowed = () => {
       if (policy?.coep && !/^\s*unsafe-none\b/.test(policy.coep)) return false;
