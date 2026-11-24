@@ -20,8 +20,8 @@ type Violation = Pick<
 const fullUrl = (url: string, documentUrl: string) =>
   url && !url.includes(':') && documentUrl.startsWith(`${url}:`) ? documentUrl : url;
 
-const keyOf = (v: Violation) =>
-  JSON.stringify([v.blockedURI, v.effectiveDirective, v.disposition, v.sourceFile, v.lineNumber, v.columnNumber]);
+/** How many issues Chrome keeps for a client enabling the domain later. */
+const LIMIT = 1000;
 
 /** Doctypes that put a document in limited-quirks mode (HTML's "limited-quirks mode" doctypes). */
 const LIMITED_QUIRKS = [/^-\/\/W3C\/\/DTD XHTML 1\.0 (Frameset|Transitional)\/\//i];
@@ -45,28 +45,35 @@ function isLimitedQuirks(doc: Document): boolean {
 export function registerAudits({ session, nodes, frames }: Context) {
   const top = frames.top;
   const win = top.window;
-  /** Every issue found, so a client enabling the domain later gets them, as in Chrome. */
+  /**
+   * The issues found, so a client enabling the domain later gets them, as in Chrome: each one,
+   * repeats included, up to Chrome's 1000, the oldest going first.
+   */
   const found: Issue[] = [];
   const keys = new Set<string>();
   let enabled = false;
   let mutations: MutationObserver | null = null;
   let scan = 0;
 
-  function add(key: string, issue: Issue) {
-    if (keys.has(key)) return;
-    keys.add(key);
+  /** Adds an issue; one with a key only once. */
+  function add(key: string | null, issue: Issue) {
+    if (key !== null) {
+      if (keys.has(key)) return;
+      keys.add(key);
+    }
     found.push(issue);
+    if (found.length > LIMIT) found.shift();
     if (enabled) session.emit('Audits.issueAdded', { issue } satisfies Protocol.Audits.IssueAddedEvent);
   }
 
   /** The documents already watched: each document a frame loads has its own events. */
   const watched = new WeakSet<Document>();
   /**
-   * The windows already observed, with the violations their buffered reports gave, by key, for
-   * the event to be skipped. A frame's initial `about:blank` hands its window to the same-origin
-   * document that replaces it, reports and all: a window is observed once.
+   * The windows already observed, with how many of their violations are accounted for: a window
+   * keeps a report of each, in order. A frame's initial `about:blank` hands its window to the
+   * same-origin document that replaces it, reports and all.
    */
-  const observed = new WeakMap<Window, Map<string, number>>();
+  const observed = new WeakMap<Window, { taken: number }>();
 
   // Like Chrome, issues are found from the start, not only while a client listens, in every
   // frame the agent reaches (same-origin iframes included).
@@ -76,54 +83,50 @@ export function registerAudits({ session, nodes, frames }: Context) {
     const view = doc.defaultView;
     if (!view || watched.has(doc)) return;
     watched.add(doc);
-    const reported = observed.get(view) ?? new Map<string, number>();
+    const state = observed.get(view) ?? { taken: 0 };
     doc.addEventListener('securitypolicyviolation', event => {
-      const key = keyOf(event);
-      const left = reported.get(key) ?? 0;
-      if (left > 1) reported.set(key, left - 1);
-      else if (left) reported.delete(key);
-      else violation(event, isNode(event.target) && isElement(event.target) ? event.target : null);
+      state.taken++;
+      violation(event, isNode(event.target) && isElement(event.target) ? event.target : null);
     });
-    if (observed.has(view)) return;
-    observed.set(view, reported);
     const Observer = Reflect.get(view, 'ReportingObserver') as typeof ReportingObserver | undefined;
     if (typeof Observer !== 'function') return;
-    new Observer(reports => deprecations(frame, view, reports), { types: ['deprecation'], buffered: true }).observe();
+    if (!observed.has(view)) {
+      observed.set(view, state);
+      new Observer(reports => deprecations(frame, view, reports), { types: ['deprecation'], buffered: true }).observe();
+    }
     // A frame's document is found when it loads, after the violations of its parsing, whose events
-    // are gone: their reports are kept for an observer created later. Only that first batch is
-    // taken; a violation's report comes before its event, which is then skipped.
-    const buffered = new Observer(
-      reports => {
-        buffered.disconnect();
-        for (const { body } of reports) {
-          if (!body) continue;
-          const text = (name: string) => {
-            const value: unknown = Reflect.get(body, name);
-            return typeof value === 'string' ? value : '';
-          };
-          const number = (name: string) => {
-            const value: unknown = Reflect.get(body, name);
-            return typeof value === 'number' ? value : 0;
-          };
-          const fields: Violation = {
-            blockedURI: text('blockedURL'),
-            effectiveDirective: text('effectiveDirective'),
-            disposition: text('disposition') === 'report' ? 'report' : 'enforce',
-            sourceFile: fullUrl(text('sourceFile'), view.document.URL),
-            lineNumber: number('lineNumber'),
-            columnNumber: number('columnNumber'),
-          };
-          const key = violation(fields, null);
-          reported.set(key, (reported.get(key) ?? 0) + 1);
-        }
-      },
-      { types: ['csp-violation'], buffered: true }
-    );
+    // are gone. Their reports are kept: those not accounted for yet are taken now, at once (a
+    // buffered observer has them before its callback), so that no later event is mistaken for one.
+    const buffered = new Observer(() => {}, { types: ['csp-violation'], buffered: true });
     buffered.observe();
+    const reports = buffered.takeRecords();
+    buffered.disconnect();
+    for (const { body } of reports.slice(state.taken)) {
+      if (!body) continue;
+      const text = (name: string) => {
+        const value: unknown = Reflect.get(body, name);
+        return typeof value === 'string' ? value : '';
+      };
+      const number = (name: string) => {
+        const value: unknown = Reflect.get(body, name);
+        return typeof value === 'number' ? value : 0;
+      };
+      violation(
+        {
+          blockedURI: text('blockedURL'),
+          effectiveDirective: text('effectiveDirective'),
+          disposition: text('disposition') === 'report' ? 'report' : 'enforce',
+          sourceFile: fullUrl(text('sourceFile'), view.document.URL),
+          lineNumber: number('lineNumber'),
+          columnNumber: number('columnNumber'),
+        },
+        null
+      );
+    }
+    state.taken = Math.max(state.taken, reports.length);
   }
 
-  /** Adds a violation's issue; returns its key. */
-  function violation(event: Violation, element: Element | null): string {
+  function violation(event: Violation, element: Element | null) {
     const inline = event.blockedURI === 'inline' || event.blockedURI === 'eval';
     const issue: Protocol.Audits.ContentSecurityPolicyIssueDetails = {
       ...(inline ? {} : { blockedURL: event.blockedURI }),
@@ -143,11 +146,10 @@ export function registerAudits({ session, nodes, frames }: Context) {
         : {}),
       ...(element && inline ? { violatingNodeId: nodes.backendIdOf(element) } : {}),
     };
-    add(`csp ${found.length}`, {
+    add(null, {
       code: 'ContentSecurityPolicyIssue',
       details: { contentSecurityPolicyIssueDetails: issue },
     });
-    return keyOf(event);
   }
 
   function deprecations(frame: Frame, view: Window, reports: Report[]) {
@@ -158,7 +160,7 @@ export function registerAudits({ session, nodes, frames }: Context) {
       const url: unknown = Reflect.get(body, 'sourceFile');
       const line: unknown = Reflect.get(body, 'lineNumber');
       const column: unknown = Reflect.get(body, 'columnNumber');
-      add(`deprecation ${found.length}`, {
+      add(null, {
         code: 'DeprecationIssue',
         details: {
           deprecationIssueDetails: {

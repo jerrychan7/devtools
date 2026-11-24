@@ -57,11 +57,33 @@ const VOLATILE_DETAILS = (issues: unknown[]) =>
     )
   );
 
+let markers = 0;
+let markerPage: TestPage | undefined;
+
+/**
+ * Makes a new Content Security Policy violation in the page (its policy blocks other origins'
+ * images from the first CSP test on) and waits for both sides to report it: whatever was due
+ * before it has come by then.
+ */
+async function marker() {
+  assert.ok(markerPage);
+  const t = markerPage;
+  const url = `https://example.com/marker-${++markers}.png`;
+  await t.page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<img src="${url}">')`);
+  for (const side of [t.chrome, t.ours]) {
+    await until(async () => {
+      const issues = (await side.events('Audits.issueAdded')).map(e => e.issue);
+      return issues.some(i => i.details.contentSecurityPolicyIssueDetails?.blockedURL === url) ? true : undefined;
+    }, url);
+  }
+}
+
 describe('Audits', () => {
   let t: TestPage;
   before(async () => {
     assert.ok(env);
     t = await openPage(env, ['Audits.issueAdded']);
+    markerPage = t;
     await t.chrome.send('Audits.enable');
     await t.ours.send('Audits.enable');
   });
@@ -158,6 +180,27 @@ describe('Audits', () => {
     }
   });
 
+  test('a violation repeated after the parse-time one of an iframe is reported again, as in Chrome', async () => {
+    const BLOCKED = 'https://example.com/again.png';
+    await t.page.evaluate(`new Promise(resolve => {
+      const frame = document.createElement('iframe');
+      frame.srcdoc = '<meta http-equiv="Content-Security-Policy" content="img-src \\'none\\'"><img src="${BLOCKED}">';
+      frame.onload = () => {
+        frame.contentDocument.body.insertAdjacentHTML('beforeend', '<img src="${BLOCKED}">');
+        resolve();
+      };
+      document.body.append(frame);
+    })`);
+    await marker();
+    const again = async (side: Side) =>
+      (await side.events('Audits.issueAdded')).filter(
+        e => e.issue.details.contentSecurityPolicyIssueDetails?.blockedURL === BLOCKED
+      ).length;
+    // Chrome's count depends on how often the image is requested; the later one is in it.
+    assert.ok((await again(t.chrome)) > 1);
+    assert.equal(await again(t.ours), await again(t.chrome));
+  });
+
   test('synchronous XHR is a deprecation at its script, once per page, as in Chrome', async () => {
     const SYNC_XHR = "const x = new XMLHttpRequest(); x.open('GET', location.href, false); x.send();";
     await t.page.evaluate(`new Promise(resolve => {
@@ -175,7 +218,7 @@ describe('Audits', () => {
       (await issuesOf(side, 'DeprecationIssue', 1)).filter(i => i.details.deprecationIssueDetails?.type === TYPE);
     await until(async () => ((await of(t.chrome)).length ? true : undefined), 'Chrome sync XHR');
     await until(async () => ((await of(t.ours)).length ? true : undefined), 'our sync XHR');
-    await new Promise(r => setTimeout(r, 300));
+    await marker();
     assert.deepEqual(diffSubset(VOLATILE_DETAILS(await of(t.ours)), VOLATILE_DETAILS(await of(t.chrome))), []);
   });
 
