@@ -12,7 +12,7 @@
 // Dedicated workers get them through timeLocaleListeners, from the workers' agent.
 import { CdpError } from '../../../core/session';
 import { EARLY, onWindows, type PageWindow } from './windows';
-import { earlyHandle } from './early-handle';
+import { earlyHandle, maskOf } from './early-handle';
 import { knownLocale, knownTimeZone, wrapTimeLocale, type TimeLocale } from './time-locale-realm';
 
 /** The early bundle's wrapping of the top window, taken over (early-handle.ts). */
@@ -29,7 +29,7 @@ if (early) unwrap.set(globalThis as PageWindow, early.undo);
 function apply(w: PageWindow) {
   const on = state.timeZone !== undefined || state.locale !== undefined;
   const undo = unwrap.get(w);
-  if (on && !undo) unwrap.set(w, wrapTimeLocale(w, state));
+  if (on && !undo) unwrap.set(w, wrapTimeLocale(w, state, maskOf(globalThis)));
   else if (!on && undo) {
     undo();
     unwrap.delete(w);

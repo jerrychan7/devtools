@@ -2,6 +2,7 @@
   "domains/css/style.ts": 1,
   "domains/css/user-agent/user-agent.ts": 1,
   "domains/dom-debugger/dom-debugger.ts": 3,
+  "domains/emulation/page-api/early-handle.ts": 1,
   "domains/network/frames.ts": 1,
   "domains/network/network.ts": 3,
   "domains/overlay/overlay.ts": 8,

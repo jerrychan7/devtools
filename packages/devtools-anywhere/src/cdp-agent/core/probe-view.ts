@@ -266,6 +266,7 @@ export function viewProbe(probe: Probe): ProbeView {
   };
   return {
     version: probe.version,
+    mask: probe.mask,
     get logs() {
       return probe.logs.map(log);
     },

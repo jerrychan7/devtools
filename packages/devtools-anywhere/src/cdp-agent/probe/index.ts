@@ -6,7 +6,7 @@
 // probe exists, so every API is hooked exactly once either way.
 import { hookMedia, mediaState } from './media';
 import { hookNetwork, keep, now, type NetworkSink } from './network';
-import { captureNatives, captureTop } from './natives';
+import { captureNatives, captureTop, hide } from './natives';
 import {
   PROBE_KEY,
   type ListenerRecord,
@@ -67,6 +67,7 @@ export function installProbe(): Probe {
   const table = captureNatives();
   const media = mediaState(natives);
   const probe: Probe = {
+    mask: hide,
     version: 1,
     hookNetwork(win, frame) {
       // A window with its own probe keeps that probe's hooks: its records, from the start, are

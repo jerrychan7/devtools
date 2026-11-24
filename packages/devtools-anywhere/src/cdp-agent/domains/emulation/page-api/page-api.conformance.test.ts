@@ -1,7 +1,7 @@
 // What the page's scripts see under Emulation's overrides of geolocation, time zone, locale, cookies,
 // idle state and touch, and the default background in screenshots: Chrome and we act on the same page,
 // each in turn sets, measures and clears. The commands the page cannot do fail with why.
-import { describe, test } from 'node:test';
+import { afterEach, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../../test-support/conformance.ts';
@@ -12,13 +12,22 @@ let t: TestPage;
 setUpAndTearDown(
   async () => {
     env = await launch();
-    t = await openPage(env, []);
     await env.browser
       .defaultBrowserContext()
       .overridePermissions(new URL(env.baseUrl).origin, ['geolocation', 'idle-detection']);
   },
   () => env?.close()
 );
+
+// Each test on a page of its own: no global, watch, detector or session of one is left to the next.
+beforeEach(async () => {
+  assert.ok(env);
+  t = await openPage(env, []);
+});
+afterEach(() => t.page.close());
+
+/** Waits until `condition`, evaluated in the page, holds. */
+const until = (condition: string) => t.page.waitForFunction(condition, { timeout: 5000 });
 
 /** What each side gives for `read` under `set`, cleared with `clear` after; they must be the same. */
 async function both<T>(
@@ -102,7 +111,7 @@ describe('setGeolocationOverride', () => {
         await evaluate(
           `(window.__seen = [], window.__watch = navigator.geolocation.watchPosition(p => __seen.push(p.coords.latitude)))`
         );
-        await evaluate(`new Promise(r => setTimeout(r, 200))`);
+        await until(`__seen.includes(9)`);
         await side.send('Emulation.setGeolocationOverride', { latitude: 10, longitude: 9, accuracy: 1 });
       },
       async side => {
@@ -110,7 +119,7 @@ describe('setGeolocationOverride', () => {
         await clear(side);
       },
       async () => {
-        await evaluate(`new Promise(r => setTimeout(r, 300))`);
+        await until(`__seen.at(-1) === 10`);
         // The first and the last: Chrome may report the position unavailable in between.
         return evaluate(`[__seen[0], __seen.at(-1)]`);
       }
@@ -182,6 +191,97 @@ describe('setTimezoneOverride and setLocaleOverride', () => {
   });
 });
 
+describe('the time zone and locale as Chrome gives them, in detail', () => {
+  const zone = (id: string) => (side: Side) => side.send('Emulation.setTimezoneOverride', { timezoneId: id });
+  const ny = async (side: Side) => {
+    await zone('America/New_York')(side);
+    await side.send('Emulation.setLocaleOverride', { locale: 'de-DE' });
+  };
+  const clear = async (side: Side) => {
+    await zone('')(side);
+    await side.send('Emulation.setLocaleOverride', {});
+  };
+
+  test('local times the clocks skip or repeat (spring forward, fall back)', async () => {
+    const times = await both(ny, clear, () =>
+      evaluate<
+        number[]
+      >(`[new Date(2021, 2, 14, 2, 30).getTime(), Date.parse('2021-03-14T02:30'), new Date(2021, 10, 7, 1, 30).getTime(),
+        new Date(2021, 2, 14, 2, 30).getHours(), new Date(2021, 2, 14).setHours(2, 30), new Date(2021, 10, 7).setHours(1, 30)]`)
+    );
+    assert.equal(times[0], 1615707000000);
+  });
+
+  test('the wrapped functions look like the browser’s', async () => {
+    const seen = await both(ny, clear, () =>
+      evaluate<unknown[]>(`[Function.prototype.toString.call(Date), Function.prototype.toString.call(Date.parse),
+        Function.prototype.toString.call(Date.prototype.getHours), Function.prototype.toString.call(Date.prototype.toLocaleString),
+        Function.prototype.toString.call(Intl.DateTimeFormat), Function.prototype.toString.call(Intl.DateTimeFormat.prototype.resolvedOptions),
+        Function.prototype.toString.call(Number.prototype.toLocaleString), String(Temporal.Now.timeZoneId),
+        Object.getOwnPropertyDescriptor(Date, 'parse').value === Date.parse,
+        new Intl.DateTimeFormat().constructor === Intl.DateTimeFormat, Intl.DateTimeFormat.prototype.constructor === Intl.DateTimeFormat,
+        new Intl.Collator().constructor === Intl.Collator, new Date().constructor === Date,
+        Date.name, Date.length, Date.parse.name, Date.parse.length, Date.prototype.getHours.name, Date.prototype.getHours.length,
+        Date.prototype.toLocaleString.length, Intl.DateTimeFormat.length, Intl.DateTimeFormat.name]`)
+    );
+    assert.equal(seen[0], 'function Date() { [native code] }');
+  });
+
+  test('Temporal', async () => {
+    const seen = await both(ny, clear, () =>
+      evaluate<
+        Record<string, unknown>
+      >(`(() => { const r = f => { try { return f(); } catch (e) { return 'E ' + e.name; } };
+        const i = Temporal.Instant.fromEpochMilliseconds(0);
+        return { zone: Temporal.Now.timeZoneId(), zdt: Temporal.Now.zonedDateTimeISO().timeZoneId,
+          hour: Temporal.Now.plainDateTimeISO().hour === new Date().getHours(), date: Temporal.Now.plainDateISO().day === new Date().getDate(),
+          time: Temporal.Now.plainTimeISO().hour === new Date().getHours(), explicit: Temporal.Now.zonedDateTimeISO('UTC').timeZoneId,
+          instant: r(() => i.toLocaleString()), instantName: r(() => i.toLocaleString(undefined, { timeZoneName: 'short' })),
+          plainDate: r(() => Temporal.PlainDate.from('2020-07-01').toLocaleString()),
+          plainDateTime: r(() => Temporal.PlainDateTime.from('2020-07-01T12:00').toLocaleString()),
+          plainTime: r(() => Temporal.PlainTime.from('12:00').toLocaleString()),
+          zoned: r(() => Temporal.ZonedDateTime.from('2020-07-01T12:00[Europe/Paris]').toLocaleString()),
+          zonedOption: r(() => Temporal.ZonedDateTime.from('2020-07-01T12:00[Europe/Paris]').toLocaleString(undefined, { timeZone: 'UTC' })),
+          duration: r(() => Temporal.Duration.from({ hours: 1 }).toLocaleString()),
+          yearMonth: r(() => Temporal.PlainYearMonth.from('2020-07').toLocaleString()) }; })()`)
+    );
+    assert.equal(seen['zone'], 'America/New_York');
+  });
+});
+
+test('setDocumentCookieDisabled leaves cookieStore as it is', async () => {
+  await evaluate(`document.cookie = 'store=1'`);
+  await both(
+    side => side.send('Emulation.setDocumentCookieDisabled', { disabled: true }),
+    side => side.send('Emulation.setDocumentCookieDisabled', { disabled: false }),
+    () =>
+      evaluate(`(async () => { await cookieStore.set('fromstore', '1'); const all = (await cookieStore.getAll()).map(c => c.name).sort();
+        await cookieStore.delete('fromstore'); return [all.includes('store'), all.includes('fromstore'), document.cookie]; })()`)
+  );
+  await evaluate(`document.cookie = 'store=; max-age=0'`);
+});
+
+test('the default background is nothing the page’s DOM shows', async () => {
+  const shape = () =>
+    evaluate(`({ children: document.documentElement.children.length, last: document.documentElement.lastElementChild.tagName,
+      all: document.querySelectorAll('*').length, top: document.querySelectorAll('html > *').length,
+      bodyKids: document.querySelectorAll('body > *').length, lastChild: document.querySelector('html > :last-child').tagName,
+      adopted: document.adoptedStyleSheets.length, sheets: document.styleSheets.length })`);
+  await evaluate(
+    `window.__records = []; new MutationObserver(r => __records.push(...r.map(m => m.type))).observe(document, { subtree: true, childList: true, attributes: true })`
+  );
+  const before = await shape();
+  await both(
+    side => side.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 1, g: 2, b: 3, a: 1 } }),
+    side => side.send('Emulation.setDefaultBackgroundColorOverride', {}),
+    async () => {
+      await evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      return [await shape(), await evaluate(`__records.splice(0)`)];
+    }
+  );
+  assert.deepEqual(await shape(), before);
+});
+
 test('setDocumentCookieDisabled', async () => {
   await evaluate(`document.cookie = 'kept=1'`);
   const read = () =>
@@ -207,7 +307,7 @@ test('setIdleOverride', async () => {
       await side.send('Emulation.setIdleOverride', { isUserActive: false, isScreenUnlocked: true });
       await evaluate(start);
       await side.send('Emulation.setIdleOverride', { isUserActive: true, isScreenUnlocked: false });
-      await evaluate(`new Promise(r => setTimeout(r, 200))`);
+      await until(`__idle.some(([user, screen]) => user === 'active' && screen === 'locked')`);
     },
     side => side.send('Emulation.clearIdleOverride'),
     () => evaluate(`__idle.slice(-2)`)
@@ -220,7 +320,7 @@ test('setIdleOverride changes a detector started before it', async () => {
       await evaluate(`(async () => { const d = new IdleDetector(); const out = window.__early = []; d.onchange = () => out.push([d.userState, d.screenState]);
         await d.start({ threshold: 60000 }); window.__earlyDetector = d; })()`);
       await side.send('Emulation.setIdleOverride', { isUserActive: false, isScreenUnlocked: false });
-      await evaluate(`new Promise(r => setTimeout(r, 200))`);
+      await until(`__early.some(([user, screen]) => user === 'idle' && screen === 'locked')`);
     },
     side => side.send('Emulation.clearIdleOverride'),
     () => evaluate(`[__early.at(-1), __earlyDetector.userState, __earlyDetector.screenState]`)

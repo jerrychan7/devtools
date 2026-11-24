@@ -263,6 +263,11 @@ export interface TopNatives {
 /** @internal */
 export interface Probe {
   version: 1;
+  /**
+   * natives.ts's hide(): a proxy of a function of a window whose text Function.prototype.toString gives as
+   * the browser's, through the one mask of that window, which the early bundle (another script) uses too.
+   */
+  mask: <F extends Function>(w: Window & typeof globalThis, target: F, handler: ProxyHandler<F>) => F;
   /** Console calls and uncaught exceptions. */
   logs: ProbeLog[];
   /** Fetch/XHR requests and the others seen by Resource Timing; records are updated in place. */

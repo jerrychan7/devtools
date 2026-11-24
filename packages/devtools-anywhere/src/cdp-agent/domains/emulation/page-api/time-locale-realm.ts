@@ -3,6 +3,9 @@
 // dedicated worker's, which Chrome gives both overrides too. It imports nothing, so that the worker's
 // agent can take it as it is.
 
+/** probe/natives.ts's hide(), as the probe shares it (Probe.mask). */
+export type Mask = <F extends Function>(w: Window & typeof globalThis, target: F, handler: ProxyHandler<F>) => F;
+
 /** The overrides in effect: none set, the browser's. */
 export interface TimeLocale {
   timeZone?: string | undefined;
@@ -75,7 +78,14 @@ const ABSOLUTE =
  * prototype methods that use a default locale or zone, which then read `state` each time they are
  * called; with neither set, they do as the browser's. Returns the function putting the browser's back.
  */
-export function wrapTimeLocale(w: typeof globalThis, state: TimeLocale): () => void {
+export function wrapTimeLocale(
+  realm: typeof globalThis,
+  state: TimeLocale,
+  // Without the probe's (a worker), a plain proxy: its text is its own.
+  mask: Mask = (_w, target, handler) => new Proxy(target, handler)
+): () => void {
+  // A window or a worker's global scope: the mask only uses the globals both have.
+  const w = realm as Window & typeof globalThis;
   const undo: [object, PropertyKey, PropertyDescriptor][] = [];
   const replace = (target: object, key: PropertyKey, value: unknown) => {
     const d = Object.getOwnPropertyDescriptor(target, key);
@@ -83,17 +93,11 @@ export function wrapTimeLocale(w: typeof globalThis, state: TimeLocale): () => v
     undo.push([target, key, d]);
     Object.defineProperty(target, key, { ...d, value });
   };
-  /** A method calling `original` with its arguments changed by `change`, named and sized as it. */
+  /** The browser's `original` called with its arguments changed by `change`: a masked proxy of it. */
   const method = (target: object, key: string, change: (args: unknown[]) => unknown[]) => {
     const original = Reflect.get(target, key) as Fn | undefined;
     if (typeof original !== 'function') return;
-    const fn = {
-      [key](this: unknown, ...args: unknown[]) {
-        return original.apply(this, change(args));
-      },
-    }[key] as Fn;
-    Object.defineProperty(fn, 'length', { value: original.length });
-    replace(target, key, fn);
+    replace(target, key, mask(w, original, { apply: (f, self, args) => Reflect.apply(f, self, change(args)) }));
   };
 
   const NativeDTF = w.Intl.DateTimeFormat;
@@ -107,7 +111,7 @@ export function wrapTimeLocale(w: typeof globalThis, state: TimeLocale): () => v
   for (const [name, zone] of Object.entries(INTL)) {
     const ctor = Reflect.get(w.Intl, name) as IntlCtor | undefined;
     if (typeof ctor !== 'function') continue;
-    const proxy: IntlCtor = new Proxy(ctor, {
+    const proxy: IntlCtor = mask(w, ctor, {
       construct: (target, args, newTarget) =>
         make(
           Reflect.construct(target, fill(state, args, 0, zone), newTarget === proxy ? target : newTarget),
@@ -116,19 +120,21 @@ export function wrapTimeLocale(w: typeof globalThis, state: TimeLocale): () => v
       apply: (target, self, args) => make(Reflect.apply(target, self, fill(state, args, 0, zone)), args),
     });
     replace(w.Intl, name, proxy);
+    // Its objects' constructor is the one the page sees, as in Chrome.
+    replace(ctor.prototype as object, 'constructor', proxy);
     const resolved = Reflect.get(ctor.prototype as object, 'resolvedOptions') as Fn | undefined;
     if (typeof resolved === 'function')
       replace(
         ctor.prototype as object,
         'resolvedOptions',
-        {
-          resolvedOptions(this: object) {
-            const options = resolved.call(this) as { locale?: string };
-            const tag = byDefault.get(this);
+        mask(w, resolved, {
+          apply(f, self: object, args) {
+            const options = Reflect.apply(f, self, args) as { locale?: string };
+            const tag = byDefault.get(self);
             if (tag !== undefined) options.locale = tag;
             return options;
           },
-        }.resolvedOptions
+        })
       );
   }
 
@@ -187,11 +193,21 @@ export function wrapTimeLocale(w: typeof globalThis, state: TimeLocale): () => v
   };
   /** The local time at `t`, as a time whose UTC fields are the local ones. */
   const local = (t: number) => t + offset(t);
-  /** The time whose local fields are the UTC fields of `wall`. */
+  /**
+   * The time whose local fields are the UTC fields of `wall`, as ECMA-262's UTC(t) disambiguates (21.4.1.26):
+   * in a repeated hour (the clocks turned back), the earlier; in a skipped one (turned forward), the
+   * offset before the transition, which moves it forward.
+   */
   const fromLocal = (wall: number) => {
     if (!Number.isFinite(wall)) return NaN;
+    const DAY = 864e5;
+    const before = offset(wall - DAY);
+    const after = offset(wall + DAY);
+    const fits = [wall - before, wall - after].filter(t => local(t) === wall);
+    if (fits.length) return Math.min(...fits);
+    // A transition less than a day away on each side is not the only one: the offset at the guess decides.
     const guess = wall - offset(wall);
-    return wall - offset(guess);
+    return local(guess) === wall ? guess : wall - before;
   };
   const clip = (t: number) => (Math.abs(t) > 8.64e15 || Number.isNaN(t) ? NaN : Math.trunc(t) + 0);
   const zoneName = (t: number) =>
@@ -281,24 +297,26 @@ export function wrapTimeLocale(w: typeof globalThis, state: TimeLocale): () => v
   for (const [key, fn] of Object.entries(dateMethods)) {
     const original = natives[key];
     if (!original) continue;
-    const named = {
-      [key](this: Date, ...args: unknown[]) {
-        return state.timeZone === undefined && state.locale === undefined
-          ? original.apply(this, args)
-          : fn.apply(this, args);
-      },
-    }[key] as Fn;
-    Object.defineProperty(named, 'length', { value: original.length });
-    replace(proto, key, named);
+    replace(
+      proto,
+      key,
+      mask(w, original, {
+        apply: (f, self: Date, args) =>
+          state.timeZone === undefined && state.locale === undefined
+            ? Reflect.apply(f, self, args)
+            : fn.apply(self, args),
+      })
+    );
   }
 
+  const nativeParse = NativeDate.parse;
   const parse = (text: string): number => {
-    const t = NativeDate.parse(text);
+    const t = nativeParse(text);
     if (Number.isNaN(t) || ABSOLUTE.test(text)) return t;
     // The browser read the fields as its own local time: they are the zone's.
     return clip(fromLocal(t - (native('getTimezoneOffset').call(new NativeDate(t)) as number) * 60000));
   };
-  const DateProxy: DateConstructor = new Proxy(NativeDate, {
+  const DateProxy: DateConstructor = mask(w, NativeDate, {
     construct(target, args: unknown[], newTarget): object {
       const nt: Function = newTarget === DateProxy ? target : newTarget;
       if (state.timeZone === undefined && state.locale === undefined) return Reflect.construct(target, args, nt);
@@ -317,19 +335,59 @@ export function wrapTimeLocale(w: typeof globalThis, state: TimeLocale): () => v
       if (state.timeZone === undefined && state.locale === undefined) return Reflect.apply(target, self, args);
       return (proto.toString as Fn).call(new NativeDate());
     },
-    get(target, key, receiver) {
-      if (key === 'parse' && (state.timeZone !== undefined || state.locale !== undefined)) return parseMethod;
-      return Reflect.get(target, key, receiver) as unknown;
-    },
   });
-  const parseMethod = {
-    parse(text: unknown) {
-      return parse(String(text));
-    },
-  }.parse;
+  // An own property of Date, as the browser's: the proxy gives the target's.
+  replace(
+    NativeDate,
+    'parse',
+    mask(w, NativeDate.parse, {
+      apply: (f, self, args) =>
+        state.timeZone === undefined && state.locale === undefined
+          ? Reflect.apply(f, self, args)
+          : parse(String(args[0])),
+    })
+  );
+  wrapTemporal(w, state, mask, replace, method);
   replace(w, 'Date', DateProxy);
   replace(proto, 'constructor', DateProxy);
   return () => {
     for (const [target, key, d] of undo.reverse()) Object.defineProperty(target, key, d);
   };
+}
+
+/**
+ * Temporal, as Chrome 159 has it with the overrides (measured): Temporal.Now's time zone is the overridden
+ * one (timeZoneId(), and the default of zonedDateTimeISO(), plainDateTimeISO(), plainDateISO() and
+ * plainTimeISO()), and toLocaleString() of each type takes the locale by default, and of an Instant the
+ * time zone too (the plain types have none to show, a ZonedDateTime its own).
+ */
+function wrapTemporal(
+  w: Window & typeof globalThis,
+  state: TimeLocale,
+  mask: Mask,
+  replace: (target: object, key: PropertyKey, value: unknown) => void,
+  method: (target: object, key: string, change: (args: unknown[]) => unknown[]) => void
+) {
+  const temporal = Reflect.get(w, 'Temporal') as Record<string, { prototype?: object } | undefined> | undefined;
+  if (!temporal) return;
+  const now = temporal['Now'] as unknown as Record<string, Fn> | undefined;
+  if (now) {
+    const id = now['timeZoneId'];
+    if (typeof id === 'function')
+      replace(
+        now,
+        'timeZoneId',
+        mask(w, id, { apply: (f, self, args) => state.timeZone ?? Reflect.apply(f, self, args) })
+      );
+    for (const key of ['zonedDateTimeISO', 'plainDateTimeISO', 'plainDateISO', 'plainTimeISO'])
+      method(now, key, args =>
+        args[0] === undefined && state.timeZone !== undefined ? [state.timeZone, ...args.slice(1)] : args
+      );
+  }
+  // Temporal's properties are not enumerable.
+  for (const name of Object.getOwnPropertyNames(temporal)) {
+    const proto = temporal[name]?.prototype;
+    if (!proto || typeof Reflect.get(proto, 'toLocaleString') !== 'function') continue;
+    method(proto, 'toLocaleString', args => fill(state, args, 0, name === 'Instant'));
+  }
 }

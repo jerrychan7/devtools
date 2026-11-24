@@ -20,6 +20,7 @@ if (location.search.includes('reload-settings')) {
     latitude: undefined,
   };
   window.__first = first;
+  window.__firstGetHours = Date.prototype.getHours;
   navigator.geolocation.getCurrentPosition(
     p => (first.latitude = p.coords.latitude),
     () => (first.latitude = null),
