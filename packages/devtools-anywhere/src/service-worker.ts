@@ -125,9 +125,30 @@ const shellOpen = async () => (await openTabs()).size > 0;
 
 /**
  * The tab of each document under shell mode, by client id (CLIENT_TAB): a request's conditions are those of the
- * tab of the document that made it. Not kept: after a restart, documents are found by the only shell open.
+ * tab of the document that made it. Kept in the Cache API, as the worker may be restarted at any time while the
+ * documents stay; those gone are dropped as it is written.
  */
 const clientTabs = new Map<string, string>();
+const clientTabsKey = new URL('/__devtools-anywhere-client-tabs', self.location.href).href;
+const clientTabsLoaded = caches
+  .open(SHELL_CACHE)
+  .then(cache => cache.match(clientTabsKey))
+  .then(response => response?.json() as Promise<[string, string][]> | undefined)
+  .catch(() => undefined)
+  .then(stored => {
+    // Those told since the worker started are newer.
+    for (const [id, tab] of Array.isArray(stored) ? stored : []) if (!clientTabs.has(id)) clientTabs.set(id, tab);
+  });
+
+/** Notes the tab of a document, and keeps the documents' tabs. */
+async function rememberTab(id: string, tab: string) {
+  clientTabs.set(id, tab);
+  await clientTabsLoaded;
+  const alive = new Set((await self.clients.matchAll({ includeUncontrolled: true })).map(c => c.id));
+  for (const known of clientTabs.keys()) if (!alive.has(known)) clientTabs.delete(known);
+  const cache = await caches.open(SHELL_CACHE);
+  await cache.put(clientTabsKey, new Response(JSON.stringify([...clientTabs])));
+}
 
 /** No conditions, for `tab`. */
 const none = (tab: string): NetworkConditions => ({
@@ -150,7 +171,7 @@ self.addEventListener('message', event => {
   if (!(source instanceof Client)) return;
   const tab = String(event.data?.tab ?? '');
   if (event.data?.type === CLIENT_TAB) {
-    clientTabs.set(source.id, tab);
+    event.waitUntil(rememberTab(source.id, tab));
     return;
   }
   if (event.data?.type === NETWORK_CONDITIONS) {
@@ -158,16 +179,19 @@ self.addEventListener('message', event => {
     return;
   }
   if (event.data?.type !== SHELL_HANDSHAKE) return;
-  clientTabs.set(source.id, tab);
   event.waitUntil(
     loadShells().then(async ids => {
+      // A new shell is a new DevTools, which sends its own conditions: those of the tab's shell before are
+      // dropped. A shell makes the handshake twice as it starts (before and after registering the worker), by
+      // which time its DevTools may have sent them: only the first drops them. One back from the back/forward
+      // cache keeps its DevTools and theirs (its id may have been dropped meanwhile: a cached client is not found).
+      const known = ids.has(source.id);
       ids.set(source.id, tab);
       const cache = await caches.open(SHELL_CACHE);
       await Promise.all([
+        rememberTab(source.id, tab),
         cache.put(shellKey(source.id), new Response(tab)),
-        // A new shell is a new DevTools, which sends its own conditions: those of the tab's shell before are
-        // dropped. One back from the back/forward cache keeps its DevTools and theirs.
-        event.data.restored || storeConditions(none(tab)),
+        known || event.data.restored || storeConditions(none(tab)),
       ]);
     })
   );
@@ -207,11 +231,22 @@ async function storeConditions(conditions: NetworkConditions) {
 
 /**
  * The tab a request is made in: that of its document (for a navigation, the document the frame has before it, if
- * any), or, when the worker does not know it, that of the only shell open.
+ * any); else that of the documents at its referrer (a new iframe's parent, for its first navigation), when they are
+ * all of one tab; else that of the only shell open.
  */
-function tabOf(event: FetchEvent, tabs: Set<string>): string | undefined {
+async function tabOf(event: FetchEvent, tabs: Set<string>): Promise<string | undefined> {
+  await clientTabsLoaded;
   const known = clientTabs.get(event.clientId);
   if (known !== undefined) return known;
+  const referrer = event.request.referrer;
+  if (referrer) {
+    const found = new Set<string>();
+    for (const c of await self.clients.matchAll({ type: 'window' })) {
+      const tab = c.url === referrer ? clientTabs.get(c.id) : undefined;
+      if (tab !== undefined) found.add(tab);
+    }
+    if (found.size === 1) return [...found][0];
+  }
   return tabs.size === 1 ? [...tabs][0] : undefined;
 }
 
@@ -259,7 +294,7 @@ async function handle(event: FetchEvent, probeUrl: string): Promise<Response> {
   ]);
   // A navigation's clientId is the frame's document before it, if any: it is checked against the shells alone.
   if (!tabs.size || client?.frameType === 'top-level') return fetch(request);
-  const tab = tabOf(event, tabs);
+  const tab = await tabOf(event, tabs);
   const found = tab === undefined || !tabs.has(tab) ? undefined : current?.get(tab);
   const conditions = active(found) ? found : undefined;
   if (conditions) {
