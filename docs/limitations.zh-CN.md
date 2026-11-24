@@ -39,7 +39,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 | 模拟安全区 | 部分支持 | [在页面的样式表和 style 属性里，通过自定义属性读取](#safe-area-insets) `env(safe-area-inset-*)` |
 | 色觉缺陷模拟 | 完整支持 | 和 Chrome 相同的 SVG 滤镜，作为顶层（top layer）里一个透明遮罩的 backdrop-filter：页面自己在 `<html>` 上的 `filter` 保留，`getComputedStyle` 看不到；页面之后打开的 dialog、popover、全屏元素会立即被压回遮罩之下，内嵌面板保持在遮罩之上（页面先打开 modal dialog 时，面板显示在遮罩之上但随页面一起 inert，鼠标点不到；不开滤镜时面板本来就被 modal 盖住）。滤不到：浏览器自己的弹层（`<select>` 下拉、日期选择器、customizable select 的 `::picker`）和 closed 声明式 shadow root 里的顶层元素（页面和我们都拿不到）。与 Chrome 的差异：同源 iframe 和页面一起滤一次，而不是各滤各的；模糊在视口边缘不向外淡出（约 4px：backdrop-filter 会重复边缘像素，把遮罩外扩到视口之外也不变） |
 | 布局叠加层 | 部分支持 | Grid、Flex、容器查询、scroll-snap、隔离、铰链、刘海和 frame 叠加层，[按计算样式近似绘制](#layout-overlays) |
-| 网络条件 | 部分支持 | [只对探针拦截的 `fetch()`、XHR 生效](#network-conditions)，不支持限速 |
+| 网络条件 | 部分支持 | [对探针拦截的请求生效，外壳模式下还有 Service Worker 经手的请求](#network-conditions)；不支持限速，改不了 `User-Agent` 请求头 |
 | 无障碍树 | 部分支持 | Accessibility 窗格和 `Accessibility` 命令，由 `accessibility.js` [在页面里算出](#accessibility) |
 | Application 面板 | 部分支持 | IndexedDB、Cache Storage 和 Service Worker，[有缺口](#application-panel) |
 | 问题面板 | 部分支持 | CSP 违规、弃用、怪异模式和表单问题，[没有 Cookie、CORS、混合内容](#issues-panel) |
@@ -217,7 +217,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 同源 iframe
 
 - **Chrome**：iframe 的导航一开始就发现。
-- **devtools-anywhere**：iframe 的导航要到 load 事件才发现，比 Chrome 晚：在此之前的日志和请求拿不到，srcdoc 和空 iframe 除外；在此之前 iframe 脚本附加的 closed shadow root 也拿不到。
+- **devtools-anywhere**：iframe 的导航要到 load 事件才发现，比 Chrome 晚：在此之前的日志和请求拿不到，srcdoc 和空 iframe 除外；在此之前 iframe 脚本附加的 closed shadow root 也拿不到。iframe 的文档自己引入了探针时例外：日志和请求由它自己的探针留着，都能拿到；但它在 agent 加载前附加的 closed shadow root 仍拿不到。原因：它的探针把它们存在别的脚本列举不了的地方。
 
 <a id="sandboxed-iframes"></a>
 
@@ -271,7 +271,11 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 网络条件
 
 - **Chrome**：作用于页面的所有请求。
-- **devtools-anywhere**：屏蔽 URL、附加请求头、禁用缓存、离线和 UA 覆盖只对探针拦截的 `fetch()`、XHR 生效，文档本身的请求和其他子资源不受影响（外壳模式下的子资源见[路线图](roadmap.zh-CN.md#其他能在页面里补上的功能)）。XHR 禁用缓存只对同源请求有效；跨源请求附加请求头会触发 CORS 预检；UA 只覆盖页面和已发现的同源 iframe。
+- **devtools-anywhere**：屏蔽 URL、离线、附加请求头和禁用缓存，对探针拦截的 `fetch()`、XHR、`sendBeacon()`、`EventSource` 和 `WebSocket` 生效（与 Chrome 一样，`WebSocket` 不会被屏蔽）。文档本身的请求和其他子资源（图片、脚本、样式表、字体、导航）由浏览器发出：外壳模式之外不受影响；外壳模式开启 Service Worker 时见下文。XHR 禁用缓存只对同源请求有效；跨源请求附加请求头会触发 CORS 预检。与 Chrome 一样，`overrideNetworkState` 只改 `navigator.onLine`，`emulateNetworkConditionsByRule` 只改哪些请求失败。刷新后这些设置会与 Chrome 一样重新生效，但不作用于刷新后文档本身的请求。
+- **UA**：页面和它的同源 iframe 里的 `navigator.userAgent`、`platform`、`language(s)`、`userAgentData` 与 Chrome 一样被覆盖。所有请求的 `User-Agent` 和 `Sec-CH-UA*` 请求头仍是浏览器原值。原因：页面设置这些头会被浏览器丢弃（禁止设置的请求头），浏览器自己发的请求页面也碰不到。
+- **`sendBeacon()` 和 `EventSource`**：跨源 beacon 显示状态码 0，beacon 没有 MIME 类型、大小取自 Resource Timing；两者都没有 `dataReceived` 和 `requestWillBeSentExtraInfo`，也不带附加请求头。`EventSource` 在打开前被浏览器拒绝时，显示状态码 0 而不是真实状态码；连接没有响应就关闭时显示 `net::ERR_FAILED` 而不是真实错误；没有 `Timing-Allow-Origin` 的跨源响应被拒绝时显示为失败，Chrome 显示为已收到。原因：这些信息页面都拿不到。
+- **`WebSocket`**：握手请求加不上附加请求头。原因：页面不能设置握手的请求头。
+- **外壳模式开启 Service Worker 时**：它按标签页对经过它的请求应用网络条件：屏蔽 URL 让页面的子资源失败（导航和 Worker 不受影响），离线让子资源、导航和 Worker 脚本都失败，禁用缓存时绕过 HTTP 缓存。覆盖不到的：从内存缓存取的请求（图片、脚本、样式表的再次加载）不经过 Service Worker，被屏蔽也照常加载；附加请求头只加在同源导航和 CORS 请求上，`no-cors` 请求（图片、经典脚本、样式表）和跨源请求加不上；没有 CORS 的跨源子资源在 Network 里最多晚 100 毫秒出现；两个标签页打开同一地址时，新 iframe 的首次导航分不清属于哪个标签页，不施加任何条件。原因：内存缓存的请求不经过 Service Worker，`no-cors` 请求的请求头不能改，首次导航不带发起方。
 - **限速**：不支持，返回错误（见路线图的[没有效果的命令](roadmap.zh-CN.md#没有效果的命令)）。
 - **Reporting API**：只有页面能看到的报告。
 
