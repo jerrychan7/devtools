@@ -29,31 +29,45 @@ async function formIssues(side: Side): Promise<string[]> {
 }
 
 /**
- * Adds `html` to a fresh page and waits until Chrome and ours each report exactly `expected`
- * as their distinct form issues. Chrome reports them in batches and again on later scans, so
- * this polls; it fails with what each side had if they do not match within 5 seconds.
+ * Runs each step's script on a fresh page, then waits until Chrome and ours each report exactly
+ * the step's list as their distinct form issues so far. Chrome reports them in batches and again
+ * on later scans, so this polls; it fails with what each side had if they do not match within 5
+ * seconds, or if either reports more within the second after.
  */
-async function expectIssues(html: string, expected: string[]) {
+async function expectSteps(steps: [script: string, expected: string[]][]) {
   assert.ok(env);
   const t = await openPage(env, ['Audits.issueAdded']);
   try {
     await t.chrome.send('Audits.enable');
     await t.ours.send('Audits.enable');
-    await t.page.evaluate((h: string) => document.body.insertAdjacentHTML('beforeend', h), html);
-    const want = [...expected].sort();
-    let chrome: string[] = [];
-    let ours: string[] = [];
-    for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
-      chrome = await formIssues(t.chrome);
-      ours = await formIssues(t.ours);
-      if (JSON.stringify(chrome) === JSON.stringify(want) && JSON.stringify(ours) === JSON.stringify(want)) break;
+    for (const [script, expected] of steps) {
+      await t.page.evaluate(script);
+      const want = [...expected].sort();
+      let chrome: string[] = [];
+      let ours: string[] = [];
+      const same = () =>
+        JSON.stringify(chrome) === JSON.stringify(want) && JSON.stringify(ours) === JSON.stringify(want);
+      for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
+        chrome = await formIssues(t.chrome);
+        ours = await formIssues(t.ours);
+        if (same()) break;
+      }
+      if (same()) {
+        await new Promise(r => setTimeout(r, 1000));
+        chrome = await formIssues(t.chrome);
+        ours = await formIssues(t.ours);
+      }
+      assert.deepEqual(chrome, want, 'Chrome');
+      assert.deepEqual(ours, want, 'ours');
     }
-    assert.deepEqual(chrome, want, 'Chrome');
-    assert.deepEqual(ours, want, 'ours');
   } finally {
     await t.page.close();
   }
 }
+
+/** {@link expectSteps} with one step that adds `html` to the page. */
+const expectIssues = (html: string, expected: string[]) =>
+  expectSteps([[`document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(html)})`, expected]]);
 
 describe('Audits form issues', () => {
   test('aria-labelledby, autocomplete values and id or name used as autocomplete match Chrome', async () => {
@@ -180,5 +194,88 @@ describe('Audits form issues', () => {
         'FormEmptyIdAndNameAttributesForInputError textarea ',
       ]
     );
+  });
+
+  test('at most 100 issues are reported per scan, the same ones on later scans, as in Chrome', async () => {
+    const first = [
+      'FormLabelHasNeitherForNorNestedInputError L0 ',
+      ...Array.from({ length: 49 }, (_, i) => [
+        `FormAriaLabelledByToNonExistingIdError i${i} aria-labelledby`,
+        `FormEmptyIdAndNameAttributesForInputError i${i} `,
+      ]).flat(),
+      'FormAriaLabelledByToNonExistingIdError i49 aria-labelledby',
+    ];
+    await expectSteps([
+      [
+        `(() => {
+          const f = document.createElement('form');
+          f.innerHTML = '<label data-k="L0">x</label>' +
+            Array.from({ length: 120 }, (_, i) => '<input data-k="i' + i + '" aria-labelledby="nope">').join('');
+          document.body.append(f);
+          document.body.insertAdjacentHTML('beforeend', '<form><input data-k="g0"></form><input data-k="out0">');
+        })()`,
+        first,
+      ],
+      // A later scan finds the same first 100: the ones after them are still not reported.
+      [`document.body.insertAdjacentHTML('beforeend', '<form><input data-k="late"></form>')`, first],
+    ]);
+  });
+
+  test('controls in shadow trees are checked, ids by tree, as in Chrome', async () => {
+    const before = [
+      'FormAriaLabelledByToNonExistingIdError a-al aria-labelledby',
+      'FormAriaLabelledByToNonExistingIdError o-al-root aria-labelledby',
+      'FormDuplicateIdForInputError a2 id',
+      'FormDuplicateIdForInputError a3 id',
+      'FormDuplicateIdForInputError c1 id',
+      'FormDuplicateIdForInputError c2 id',
+      'FormDuplicateIdForInputError n1 id',
+      'FormDuplicateIdForInputError n2 id',
+      'FormEmptyIdAndNameAttributesForInputError a-empty ',
+      'FormEmptyIdAndNameAttributesForInputError c-empty ',
+      'FormEmptyIdAndNameAttributesForInputError o-empty ',
+      'FormInputAssignedAutocompleteValueToIdOrNameAttributeError a-ac name',
+      'FormLabelForMatchesNonExistingIdError lab-shadow-name for',
+      'FormLabelForNameError lab-shadow-name for',
+    ];
+    await expectSteps([
+      [
+        `(() => {
+          document.body.insertAdjacentHTML('beforeend',
+            '<form><input data-k="light" id="sid" name="l"><div data-k="hostA"></div><div data-k="hostB"></div>' +
+            '<div data-k="hostC"></div></form><div data-k="hostOut"></div>' +
+            '<label data-k="lab-shadow-name" for="b1">t</label>');
+          const attach = (k, mode, html) =>
+            (document.querySelector('[data-k=' + k + ']').attachShadow({ mode }).innerHTML = html);
+          // Ids: the same id in the document and in a shadow tree, or in two shadow trees, is no
+          // duplicate. aria-labelledby is looked up in the document. Labels in shadow trees are
+          // not checked, but a label's for finds a control in a shadow tree by name.
+          attach('hostA', 'open',
+            '<input data-k="a1" id="sid" name="a1"><input data-k="a2" id="dupA" name="a2">' +
+            '<input data-k="a3" id="dupA" name="a3"><input data-k="a-empty">' +
+            '<input data-k="a-al" name="aal" aria-labelledby="nope"><input data-k="a-ac" name="email">' +
+            '<label data-k="a-lab">t</label><input data-k="x1" id="cross" name="x1">');
+          attach('hostB', 'open', '<input data-k="b1" id="dupA" name="b1"><input data-k="x2" id="cross" name="x2">');
+          attach('hostC', 'closed',
+            '<input data-k="c-empty"><input data-k="c1" id="dupC" name="c1"><input data-k="c2" id="dupC" name="c2">');
+          attach('hostOut', 'open',
+            '<input data-k="o1" id="sid" name="o1"><input data-k="o-empty"><span id="inroot"></span>' +
+            '<input data-k="o-al-root" name="oal" aria-labelledby="inroot"><div data-k="nested"></div>');
+          document.querySelector('[data-k=hostOut]').shadowRoot.querySelector('[data-k=nested]')
+            .attachShadow({ mode: 'open' }).innerHTML =
+              '<input data-k="n1" id="sid" name="n1"><input data-k="n2" id="sid" name="n2">';
+        })()`,
+        before,
+      ],
+      // A change inside a shadow tree is scanned too.
+      [
+        `(() => {
+          const input = document.createElement('input');
+          input.dataset.k = 'o-late';
+          document.querySelector('[data-k=hostOut]').shadowRoot.append(input);
+        })()`,
+        [...before, 'FormEmptyIdAndNameAttributesForInputError o-late '],
+      ],
+    ]);
   });
 });
