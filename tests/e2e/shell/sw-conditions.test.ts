@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { CDPSession, Frame, Page } from 'puppeteer-core';
+import type { Protocol } from 'devtools-protocol';
 import { launch, setUpAndTearDown } from '../../support/browser.ts';
 import type { Env } from '../../support/browser.ts';
 
@@ -445,7 +446,7 @@ const SELF_NAVIGATION = `(async marker => {
     frame.contentWindow.eval('location.href = "/tests/e2e/pages/no-probe.html?' + marker + '-self"');
   });
   const seen = frame.contentDocument ? 'document' : 'error page';
-  // Left in, with its error page, the shell then came back from the back/forward cache in only some runs.
+  // Removed, so that the cases after find the page as before.
   frame.remove();
   return seen;
 })`;
@@ -481,13 +482,30 @@ test('offline fails an iframe navigating itself, and Network says so', async () 
   assert.deepEqual(shellEnded['-self'], chromeEnded['-self']);
 });
 
-test('blocked URLs hold when the shell comes back from the back/forward cache', async () => {
+test('blocked URLs hold when the shell comes back from the back/forward cache', async t => {
   await ours('Network.setBlockedURLs', { urls: ['*bfcache-*'] });
   // A mark on the shell's window survives only if the window itself comes back.
   await page.evaluate(() => Reflect.set(window, '__beforeBfcache', true));
+  // Chrome says why when it does not use the cache.
+  const session = await page.createCDPSession();
+  await session.send('Page.enable');
+  const notUsed: unknown[] = [];
+  session.on('Page.backForwardCacheNotUsed', event => notUsed.push(event));
   await page.goto(env?.baseUrl + '/tests/e2e/pages/no-probe.html');
   await page.goBack();
-  assert.equal(await page.evaluate(() => Reflect.get(window, '__beforeBfcache')), true, 'restored from the cache');
+  await session.detach();
+  // Chrome may drop a page from the cache for reasons of its own, such as memory pressure on a busy machine
+  // (measured: CacheLimitPrunedOnCriticalMemoryPressure): then there is nothing to check.
+  const reasons = (notUsed as Protocol.Page.BackForwardCacheNotUsedEvent[]).flatMap(e => e.notRestoredExplanations);
+  if (reasons.length && reasons.every(r => r.type === 'Circumstantial')) {
+    t.skip(`not cached by Chrome: ${reasons.map(r => r.reason).join(', ')}`);
+    return;
+  }
+  assert.equal(
+    await page.evaluate(() => Reflect.get(window, '__beforeBfcache')),
+    true,
+    `restored from the cache: ${JSON.stringify(notUsed)}`
+  );
   // Puppeteer loses the restored page's child frames: they are reached from the shell's window.
   // The last case: the block is left on.
   const seen = await page.evaluate(src => {
@@ -501,45 +519,6 @@ test('blocked URLs hold when the shell comes back from the back/forward cache', 
     });
   }, '/playground/icon.svg?bfcache-1');
   assert.equal(seen, 'error');
-});
-
-test("one shell's blocks leave another tab's shell alone", async () => {
-  if (!env) throw new Error('no browser');
-  const other = await env.browser.newPage();
-  try {
-    await other.goto(env?.baseUrl + '/tests/e2e/pages/sw-conditions.html');
-    const otherFrame = async () => {
-      const frame = await (await other.$('#devtools-anywhere-page'))?.contentFrame();
-      if (!frame) throw new Error('no page frame');
-      return frame;
-    };
-    await waitFor(async () => (await otherFrame()).evaluate(() => !!navigator.serviceWorker.controller));
-    const seen = await (
-      await otherFrame()
-    ).evaluate(
-      () =>
-        new Promise(resolve => {
-          const img = new Image();
-          img.onload = () => resolve('load');
-          img.onerror = () => resolve('error');
-          img.src = '/playground/icon.svg?bfcache-other';
-        })
-    );
-    // The first tab's block (left on by the case before) is that tab's only, in Chrome, and stays.
-    const first = await page.evaluate(src => {
-      const pageWindow = document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow;
-      if (!pageWindow) throw new Error('no page frame');
-      return new Promise(resolve => {
-        const img = new (pageWindow as typeof window).Image();
-        img.onload = () => resolve('load');
-        img.onerror = () => resolve('error');
-        img.src = src;
-      });
-    }, '/playground/icon.svg?bfcache-first');
-    assert.deepEqual({ other: seen, first }, { other: 'load', first: 'error' });
-  } finally {
-    await other.close();
-  }
 });
 
 test('a tab the page opens, with its sessionStorage copied, keeps its own conditions', async () => {
@@ -584,5 +563,119 @@ test('a tab the page opens, with its sessionStorage copied, keeps its own condit
     await opened.close();
   } finally {
     await opener.close();
+  }
+});
+
+test('with two shells open, a new iframe and a restarted worker keep to their tab', async () => {
+  if (!env) throw new Error('no browser');
+  const tabs = [await env.browser.newPage(), await env.browser.newPage()] as const;
+  const shellFrame = async (on: Page) => {
+    const frame = await (await on.$('#devtools-anywhere-page'))?.contentFrame();
+    if (!frame) throw new Error('no page frame');
+    return frame;
+  };
+  const image = async (on: Page, src: string) =>
+    (await shellFrame(on)).evaluate(
+      src =>
+        new Promise(resolve => {
+          const img = new Image();
+          img.onload = () => resolve('load');
+          img.onerror = () => resolve('error');
+          img.src = src;
+        }),
+      src
+    );
+  const iframe = async (on: Page, src: string) =>
+    (await shellFrame(on)).evaluate(
+      src =>
+        new Promise(resolve => {
+          const frame = document.createElement('iframe');
+          frame.onload = () => {
+            resolve(frame.contentDocument ? 'document' : 'error page');
+            frame.remove();
+          };
+          frame.src = src;
+          document.body.append(frame);
+        }),
+      src
+    );
+  try {
+    // At different URLs: the parent of a new iframe is found by its URL, the iframe's referrer.
+    for (const [i, tab] of tabs.entries()) {
+      await tab.goto(env.baseUrl + '/tests/e2e/pages/sw-conditions.html?two-' + i);
+
+      await waitFor(async () => (await shellFrame(tab)).evaluate(() => !!navigator.serviceWorker.controller));
+      await waitFor(() => frontendFrame(tab).evaluate(() => window.received?.some(m => m.id === 3)));
+    }
+    const [first, second] = tabs;
+    await ours('Network.setBlockedURLs', { urls: ['*two-img*'] }, first);
+    await ours(
+      'Network.emulateNetworkConditionsByRule',
+      { matchedNetworkConditions: [{ urlPattern: '*://*:*/tests/e2e/pages/no-probe.html?*two-frame*', ...OFFLINE }] },
+      first
+    );
+    // A new iframe's first navigation has no client: its tab is its parent's, the document at its referrer.
+    assert.deepEqual(
+      [
+        await iframe(first, '/tests/e2e/pages/no-probe.html?two-frame-1'),
+        await iframe(second, '/tests/e2e/pages/no-probe.html?two-frame-2'),
+      ],
+      ['error page', 'document']
+    );
+    // The worker stopped, it starts again for the next request: it still knows each document's tab.
+    const session = await first.createCDPSession();
+    await session.send('ServiceWorker.enable');
+    await session.send('ServiceWorker.stopAllWorkers');
+    await session.detach();
+    assert.deepEqual(
+      [await image(first, '/playground/icon.svg?two-img-1'), await image(second, '/playground/icon.svg?two-img-2')],
+      ['error', 'load']
+    );
+  } finally {
+    for (const tab of tabs) await tab.close();
+  }
+});
+
+test('offline fails the page reloading itself, and Network says so', async () => {
+  if (!env) throw new Error('no browser');
+  const pageUrl = chromePage.url();
+  // The latest request to the URL: the reload's, not the first load's.
+  const sentTo = (events: NetworkEvent[], url: string) =>
+    (
+      events.findLast(e => e.method === 'Network.requestWillBeSent' && (e.params as NetworkParams).request?.url === url)
+        ?.params as NetworkParams | undefined
+    )?.requestId;
+  const failedOf = (events: NetworkEvent[], url: string) => {
+    const id = sentTo(events, url);
+    return events.find(e => e.method === 'Network.loadingFailed' && (e.params as NetworkParams).requestId === id)
+      ?.params as NetworkParams | undefined;
+  };
+  chromeEvents.length = 0;
+  await chrome.send('Network.emulateNetworkConditions', OFFLINE);
+  await chromePage.reload().catch(() => {});
+  const chromeFailed = await waitFor(() => failedOf(chromeEvents, pageUrl));
+  await chrome.send('Network.emulateNetworkConditions', ONLINE);
+  await chromePage.goto(pageUrl);
+  // A shell of its own: its page is left on its error page, with no agent to bring it back.
+  const tab = await env.browser.newPage();
+  try {
+    await tab.goto(env.baseUrl + '/tests/e2e/pages/sw-conditions.html?reload');
+    const shellFrame = async () => {
+      const frame = await (await tab.$('#devtools-anywhere-page'))?.contentFrame();
+      if (!frame) throw new Error('no page frame');
+      return frame;
+    };
+    await waitFor(async () => (await shellFrame()).evaluate(() => !!navigator.serviceWorker.controller));
+    await waitFor(() => frontendFrame(tab).evaluate(() => window.received?.some(m => m.id === 3)));
+    await ours('Network.enable', {}, tab);
+    await ours('Network.emulateNetworkConditions', OFFLINE, tab);
+    const shellUrl = await (await shellFrame()).evaluate(() => location.href);
+    await (await shellFrame()).evaluate(() => location.reload());
+    const events = () => frontendFrame(tab).evaluate(() => (window.received ?? []).filter(m => m.method));
+    const failed = await waitFor(async () => failedOf(await events(), shellUrl), 5000).catch(() => undefined);
+    assert.equal(chromeFailed.errorText, 'net::ERR_INTERNET_DISCONNECTED');
+    assert.equal(failed?.errorText, chromeFailed.errorText);
+  } finally {
+    await tab.close();
   }
 });
