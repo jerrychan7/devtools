@@ -73,7 +73,6 @@ export function installProbe(): Probe {
       if (!other) {
         // Its requests' failures and details come from shell mode's worker too, to its own window.
         const worker = readShellConfig()?.serviceWorker;
-        if (worker) register(win);
         return hookNetwork(probe, sink, win, listen, frame, worker);
       }
       if (adopted.has(other)) return;

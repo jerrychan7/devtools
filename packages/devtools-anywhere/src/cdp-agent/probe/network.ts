@@ -172,12 +172,23 @@ function observeResources(sink: NetworkSink, w: Realm, listen: Listen, serviceWo
     else wait();
   };
   let isOurs = (_source: unknown) => false;
-  // Reading it throws in an opaque origin (a sandbox without allow-same-origin).
   let container: ServiceWorkerContainer | undefined;
-  try {
-    container = w.navigator.serviceWorker;
-  } catch {}
-  if (container && serviceWorkerUrl) {
+  /**
+   * Reads the window's ServiceWorkerContainer and listens to our worker, once its document is not the initial
+   * about:blank: read there, the container stays that document's after the window goes on to the frame's first
+   * document (the same window), whose controller it then never shows nor whose messages it gets (Chrome 159).
+   */
+  let attached = false;
+  const attach = () => {
+    if (attached || w.location.href === 'about:blank') return;
+    attached = true;
+    // Reading it throws in an opaque origin (a sandbox without allow-same-origin).
+    try {
+      container = w.navigator.serviceWorker;
+    } catch {}
+    if (container && serviceWorkerUrl) listenToWorker(container, serviceWorkerUrl);
+  };
+  const listenToWorker = (container: ServiceWorkerContainer, serviceWorkerUrl: string) => {
     // Only reports from our own worker (its URL differs in the query only), and only the
     // fields it sends: the page's own worker must not rewrite the records.
     const ours = new URL(serviceWorkerUrl, w.location.href);
@@ -230,11 +241,13 @@ function observeResources(sink: NetworkSink, w: Realm, listen: Listen, serviceWo
     // No startMessages(): that would start delivering before the page's own listeners exist,
     // and its Service Worker's early messages would be lost. The queue starts by itself once
     // the document is parsed, and late reports still complete their records.
-  }
+  };
+  attach();
   // The navigation entry can be delivered again once the page has loaded. Only it is kept:
   // resource entries are delivered once, and keeping them all would grow without bound.
   const seen = new WeakSet<PerformanceEntry>();
   const record = (entry: PerformanceResourceTiming) => {
+    attach();
     if (seen.has(entry)) return;
     if (entry.entryType === 'navigation') {
       seen.add(entry);
