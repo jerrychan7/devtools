@@ -78,11 +78,13 @@ const KEPT = new Map<string, Record<string, (params: unknown) => boolean>>(
       [ON_LINE]: params => !offline(params),
     },
     'Network.overrideNetworkState': { [ON_LINE]: params => !offline(params) },
-    // A rule's offline fails the requests matching it, the top-level one those matching any rule.
+    // A rule's offline fails the requests matching it; a top-level offline, given, replaces
+    // every rule's (true or false).
     'Network.emulateNetworkConditionsByRule': {
       [REQUESTS]: params => {
         const rules = field(params, 'matchedNetworkConditions');
-        return !Array.isArray(rules) || !rules.some(rule => offline(rule) || offline(params));
+        const top = field(params, 'offline');
+        return !Array.isArray(rules) || !rules.some(rule => (top === undefined ? offline(rule) : top === true));
       },
     },
     'Network.setUserAgentOverride': { userAgent: params => isEmpty(field(params, 'userAgent')) },

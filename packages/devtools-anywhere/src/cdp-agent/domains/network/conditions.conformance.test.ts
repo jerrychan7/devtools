@@ -208,6 +208,12 @@ describe('Network conditions', () => {
         topLevelNoMatch: () => byRule({ offline: true, matchedNetworkConditions: [rule('*://*:*/nomatch*', false)] }),
         topLevelMatch: () => byRule({ offline: true, matchedNetworkConditions: [rule('*://*:*/api/*', false)] }),
         topLevelNoRules: () => byRule({ offline: true, matchedNetworkConditions: [] }),
+        // A top-level offline, given, replaces every rule's own, false as well as true.
+        topLevelOnlineRuleOffline: () =>
+          byRule({ offline: false, matchedNetworkConditions: [rule('*://*:*/api/*', true)] }),
+        topLevelOfflineEmptyPattern: () => byRule({ offline: true, matchedNetworkConditions: [rule('', false)] }),
+        topLevelOnlineRuleOnline: () =>
+          byRule({ offline: false, matchedNetworkConditions: [rule('*://*:*/api/*', false)] }),
         rulesAfterOffline: async () => {
           await emulate(true);
           await byRule({ matchedNetworkConditions: [] });

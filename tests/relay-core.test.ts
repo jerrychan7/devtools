@@ -220,8 +220,15 @@ test('network conditions are two settings, as in Chrome: failing requests, and n
     'Network.emulateNetworkConditionsByRule',
     { matchedNetworkConditions: offline ? [{ urlPattern: '*://*:*/api/*', offline, ...conditions }] : [] },
   ];
+  const topLevel = (offline: boolean, ruleOffline: boolean): Command => [
+    'Network.emulateNetworkConditionsByRule',
+    { offline, matchedNetworkConditions: [{ urlPattern: '*://*:*/api/*', offline: ruleOffline, ...conditions }] },
+  ];
   const cases: [Command[], Command[]][] = [
     // The rules stay when navigator.onLine is set online.
+    // A top-level offline, given, replaces every rule's own: false fails none, true fails those matching.
+    [[topLevel(false, true)], []],
+    [[topLevel(true, false)], [topLevel(true, false)]],
     [[rules(true), override(false)], [rules(true)]],
     // navigator.onLine stays offline when rules replace which requests fail.
     [

@@ -276,9 +276,9 @@ export function registerConditions(session: CdpSession, probe: Probe) {
       const rules = params.matchedNetworkConditions;
       if (rules.some(throttles)) throw new CdpError(NO_THROTTLING);
       // In Chrome, the rules replace what emulateNetworkConditions set for requests, not
-      // navigator.onLine; a request matching none goes out, and the top-level offline is only
-      // for the requests that match one.
-      set({ offline: rules.map(c => ({ ...c, offline: c.offline || !!params.offline })) });
+      // navigator.onLine; a request matching none goes out. A top-level offline, given, is every
+      // rule's, in place of the rule's own (network_handler.cc, EmulateNetworkConditionsByRule).
+      set({ offline: rules.map(c => ({ ...c, offline: params.offline ?? !!c.offline })) });
       return { ruleIds: rules.map((_, i) => `rule-${i}`) };
     },
   });
