@@ -12,6 +12,7 @@ import {
   WORKER_SCRIPT,
 } from '../worker/protocol';
 import { allowsWorker } from './csp';
+import { earlyHandle, openerTimeLocale } from '../domains/emulation/page-api/early-handle';
 import { PROBE_KEY } from './types';
 import { hide } from './natives';
 
@@ -178,7 +179,18 @@ export function hookWorkers(
     const pageUserAgent = () =>
       (registry.pageUserAgent ? UA_PARAM + encodeURIComponent(JSON.stringify(registry.pageUserAgent)) : '') +
       (registry.pageOffline.length ? OFFLINE_PARAM + encodeURIComponent(JSON.stringify(registry.pageOffline)) : '') +
-      (registry.pageTimeLocale ? TIME_LOCALE_PARAM + encodeURIComponent(JSON.stringify(registry.pageTimeLocale)) : '');
+      timeLocaleParam();
+    /**
+     * The page's time zone and locale for a worker that starts: as the agent told them, else, before
+     * it loaded, those the early bundle applies or the opener's this tab shares (early-handle.ts).
+     */
+    const timeLocaleParam = () => {
+      const early = earlyHandle(top)?.timeLocale?.state ?? openerTimeLocale(top);
+      const value =
+        registry.pageTimeLocale ??
+        (early?.timeZone || early?.locale ? { timeZone: early.timeZone, locale: early.locale } : undefined);
+      return value ? TIME_LOCALE_PARAM + encodeURIComponent(JSON.stringify(value)) : '';
+    };
     /** Whether the page's policies, as far as known, let the agent's script be a worker. */
     const allowed = () => {
       if (policy?.coep && !/^\s*unsafe-none\b/.test(policy.coep)) return false;

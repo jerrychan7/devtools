@@ -373,7 +373,8 @@ async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Promise<N
 const reloaded = (frame: Frame, before: number) =>
   frame.waitForFunction(
     before => performance.timeOrigin !== before && document.readyState === 'complete' && !!window.DevtoolsAnywhere,
-    {},
+    // Not animation frames: the opener of a tab it opened is in the background, where none come.
+    { polling: 100 },
     before
   );
 
@@ -467,11 +468,27 @@ async function openedTab(ours: boolean) {
     })
   );
   // Then the opener's later changes, which Chrome gives the tab at once.
-  const zone = () =>
+  const pageZone = () =>
     popup.evaluate(() => [
       Intl.DateTimeFormat().resolvedOptions().timeZone,
       Intl.DateTimeFormat().resolvedOptions().locale,
     ]);
+  /** The same in a dedicated worker of the tab, started once per document and kept running. */
+  const workerZone = () =>
+    popup.evaluate(
+      () =>
+        new Promise(resolve => {
+          const w = window as unknown as { zoneWorker?: Worker };
+          const source =
+            'onmessage = () => postMessage([Intl.DateTimeFormat().resolvedOptions().timeZone, Intl.DateTimeFormat().resolvedOptions().locale])';
+          w.zoneWorker ??= new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+          w.zoneWorker.onmessage = e => resolve(e.data);
+          w.zoneWorker.postMessage(0);
+        })
+    );
+  // Chrome gives the tab's workers the zone and locale it shares with the opener, live (measured on 159).
+  const zone = async () => ({ page: await pageZone(), worker: await workerZone() });
+  const startedWorker = await workerZone();
   const live: unknown[] = [];
   await send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Berlin' });
   await send('Emulation.setLocaleOverride', { locale: 'fr' });
@@ -493,13 +510,17 @@ async function openedTab(ours: boolean) {
   await popup.close();
   await close();
   await page.close();
-  return { ...first, live } as Record<string, unknown>;
+  return { ...first, startedWorker, live } as Record<string, unknown>;
 }
 
 test("a tab the page opens gets the time zone and locale only, and follows the opener's changes, as in Chrome", async () => {
   const chrome = await openedTab(false);
   assert.equal(chrome['timeZone'], 'Asia/Tokyo');
-  assert.deepEqual((chrome['live'] as unknown[])[0], ['Europe/Berlin', 'fr']);
+  assert.deepEqual((chrome['live'] as unknown[])[0], {
+    page: ['Europe/Berlin', 'fr'],
+    worker: ['Europe/Berlin', 'fr'],
+  });
+  assert.deepEqual(chrome['startedWorker'], ['Asia/Tokyo', 'de-DE']);
   assert.equal(chrome['cookieEnabled'], true);
   assert.deepEqual(await openedTab(true), chrome);
 });

@@ -42,6 +42,7 @@ import type { Probe } from './probe/types';
 
 export { CdpError, CdpSession, END_SESSION_CALLS, type Handler } from './core/session';
 export { installProbe } from './probe';
+export { registerWorkerConditions } from './domains/network/worker-conditions';
 export { OWN_ATTRIBUTE, markOwn, markOwnPopover } from './core/nodes/nodes';
 export {
   SHELL_KEY,

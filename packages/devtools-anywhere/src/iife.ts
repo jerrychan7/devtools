@@ -14,6 +14,7 @@ import {
   onMediaRewriteChange,
   scanElements,
   setShellScriptUrl,
+  registerWorkerConditions,
 } from './cdp-agent';
 import { connectFrontend, connectToShell, emulateInShell, shellClients } from './connection';
 import {
@@ -40,6 +41,9 @@ if (!('DevtoolsAnywhere' in window)) {
   const probe = installProbe();
   // A reloaded page's emulation, before its scripts when the probe loaded this bundle for it.
   applyEarly();
+  // The page's workers follow its time zone and locale (and its opener's, shared) from now on,
+  // with no DevTools session too, as Chrome's do.
+  registerWorkerConditions(probe);
   if (script?.src) {
     setBundleUrl(script.src);
     // DevTools' own code is not one of the page's requests.
