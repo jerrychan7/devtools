@@ -5,7 +5,8 @@
 import type { Protocol } from 'devtools-protocol';
 import { parseStack } from '../core/stack';
 import { CdpError } from '../core/session';
-import { WORKER_SCRIPT } from './protocol';
+import { type PortMessage, WORKER_SCRIPT } from './protocol';
+import { blocks as blocksUrl, offlineFor } from '../probe/sw-conditions';
 
 /** A worker's global scope, as far as the agent uses it (the page's types are the DOM's). */
 export type Wg = typeof globalThis & {
@@ -60,17 +61,8 @@ export interface WorkerRequest {
   body?: { body: string; base64Encoded: boolean };
 }
 
-/** Whether a URLPattern string matches `url`; one that does not parse matches nothing. */
-function matches(pattern: string, url: string): boolean {
-  try {
-    return new URLPattern(pattern).test(url);
-  } catch {
-    return false;
-  }
-}
-
 /** A wildcard pattern of setBlockedURLs' `urls` ('*' for anything) as a regular expression. */
-export const wildcard = (pattern: string) =>
+const wildcard = (pattern: string) =>
   new RegExp(
     '^' +
       pattern
@@ -81,14 +73,7 @@ export const wildcard = (pattern: string) =>
   );
 
 function blocks(s: Settings, url: string): boolean {
-  for (const { urlPattern, block } of s.patterns) if (matches(urlPattern, url)) return block;
-  return s.wildcards.some(re => re.test(url));
-}
-
-function offlineFor(s: Settings, url: string): boolean {
-  if (typeof s.offline === 'boolean') return s.offline;
-  const rule = s.offline.find(c => !c.urlPattern || matches(c.urlPattern, url));
-  return !!rule?.offline;
+  return blocksUrl(s.patterns, s.wildcards, url);
 }
 
 const NO_THROTTLING = 'Not supported in the page: requests are throttled by the browser';
@@ -104,6 +89,11 @@ const KEPT_REQUESTS = 1000;
 export class WorkerNetwork {
   readonly requests: WorkerRequest[] = [];
   readonly settings = new Map<object, Settings>();
+  /**
+   * What the page's sessions have offline: Chrome fails a worker's requests for the page's
+   * emulated offline too (domains/network/worker-conditions.ts), not for its other settings.
+   */
+  pageOffline: NonNullable<PortMessage['pageOffline']> = [];
   readonly #listeners = new Set<(rec: WorkerRequest) => void>();
   #seq = 0;
   /** Monotonic time in ms on the page's clock (its performance.now()), for timestamps the frontend compares with the page's. */
@@ -163,7 +153,7 @@ export class WorkerNetwork {
         headers: {},
         noCache: false,
       };
-    if (all.some(s => offlineFor(s, url)))
+    if (all.some(s => offlineFor(s.offline, url)) || this.pageOffline.some(offline => offlineFor(offline, url)))
       return { fail: { errorText: 'net::ERR_INTERNET_DISCONNECTED' }, headers: {}, noCache: false };
     const headers: Record<string, string> = {};
     let noCache = false;

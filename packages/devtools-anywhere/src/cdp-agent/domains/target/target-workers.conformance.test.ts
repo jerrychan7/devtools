@@ -470,6 +470,46 @@ describe('dedicated workers', () => {
     assert.deepEqual(b, a);
   });
 
+  test("the page's own session: what of its conditions its workers get", async () => {
+    const [a, b] = await both(async side => {
+      const offline = { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+      await side.send('Network.enable');
+      await side.send('Network.emulateNetworkConditions', offline);
+      const whenOffline = await side.ask('requests', 'pageoffline');
+      await side.send('Network.emulateNetworkConditions', { ...offline, offline: false });
+      await side.send('Network.setBlockedURLs', { urlPatterns: [{ urlPattern: '*://*:*/api/echo?*', block: true }] });
+      const whenBlocked = await side.ask('requests', 'pageblocked');
+      await side.send('Network.setBlockedURLs', { urlPatterns: [] });
+      await side.send('Network.setUserAgentOverride', {
+        userAgent: 'PageUA/1.0 (X)',
+        acceptLanguage: 'fr-FR',
+        platform: 'P',
+        userAgentMetadata: {
+          brands: [{ brand: 'B', version: '1' }],
+          platform: 'MP',
+          platformVersion: '1',
+          architecture: 'a',
+          model: '',
+          mobile: true,
+        },
+      });
+      const existing = await side.ask('navigator');
+      // A worker started under the override.
+      const started = await side.page.evaluate(
+        () =>
+          new Promise(resolve => {
+            const worker = new Worker('assets/worker-test.js');
+            const channel = new MessageChannel();
+            channel.port1.onmessage = e => resolve(e.data);
+            worker.postMessage(['navigator'], [channel.port2]);
+          })
+      );
+      await side.send('Network.setUserAgentOverride', { userAgent: '' });
+      return { whenOffline, whenBlocked, existing, started };
+    });
+    assert.deepEqual(b, a);
+  });
+
   test("the worker's script sees itself as without the agent", async () => {
     const [a, b] = await both(async side => ({
       where: await side.ask('where'),

@@ -3,7 +3,17 @@
 // without it (its location, the base of its relative URLs), captures its console, errors and
 // requests from the start, runs the page's script, and answers CDP over the port the page hands it,
 // one session per client that attaches the worker's target.
-import { CLASSIC, HELLO, MODULE, type PortMessage, UP, WAIT, WORKER_SCRIPT } from './protocol';
+import {
+  CLASSIC,
+  HELLO,
+  MODULE,
+  type PageUserAgent,
+  type PortMessage,
+  UA_PARAM,
+  UP,
+  WAIT,
+  WORKER_SCRIPT,
+} from './protocol';
 import { parseStack } from '../core/stack';
 import { hookConsole } from './console';
 import { WorkerScripts } from './scripts';
@@ -28,7 +38,16 @@ const hash = w.location.hash.slice(1);
 const kind = hash[0];
 /** Whether the page's client asked to hold the worker till it is told to run (Target.setAutoAttach). */
 const waiting = hash[1] === WAIT;
-const script = decodeURIComponent(hash.slice(waiting ? 2 : 1));
+const [encoded = '', pageUa] = hash.slice(waiting ? 2 : 1).split(UA_PARAM);
+const script = decodeURIComponent(encoded);
+/** The page's user agent override this worker was started under, as Chrome gives it the worker's navigator. */
+const startUserAgent = ((): PageUserAgent | undefined => {
+  try {
+    return pageUa ? (JSON.parse(decodeURIComponent(pageUa)) as PageUserAgent) : undefined;
+  } catch {
+    return undefined;
+  }
+})();
 
 function start(url: string, module: boolean) {
   // The worker runs: the page's probe, which takes this before the page's listeners, stops waiting
@@ -38,6 +57,7 @@ function start(url: string, module: boolean) {
   /** A URL the worker's code gave, against its script's URL, as without the agent. */
   const resolve = (input: string) => new URL(input, base).href;
   patchLocation(base);
+  applyStartUserAgent();
   // Before the network is hooked: reading a script's text is no request of the page's.
   const scripts = new WorkerScripts(w.fetch.bind(w));
   rebaseUrls(resolve, loaded => scripts.add(loaded, false));
@@ -87,6 +107,10 @@ function start(url: string, module: boolean) {
       event.stopImmediatePropagation();
       const [port, own] = event.ports as [MessagePort, MessagePort];
       control = own;
+      // What the page's sessions have offline, from the probe (domains/network/worker-conditions.ts).
+      own.onmessage = (message: MessageEvent<PortMessage>) => {
+        if (message.data.pageOffline) network.pageOffline = message.data.pageOffline;
+      };
       if (loaded) control.postMessage({ loaded: 1 } satisfies PortMessage);
       if (failure) report(...failure);
       const pageTimeOrigin = Reflect.get(data, 't');
@@ -319,14 +343,42 @@ function applyUserAgent(state: WorkerState) {
   const nav = w.navigator;
   // Chrome keeps the languages of the last override once it is cleared, not the language.
   for (const key of ['userAgentData', 'language']) Reflect.deleteProperty(nav, key);
-  if (!ua) return;
+  if (!ua) {
+    if (startUserAgent?.meta) setUserAgentData(startUserAgent.meta);
+    return;
+  }
   const meta = ua.userAgentMetadata;
-  const low = {
+  setUserAgentData({
     brands: (meta?.brands ?? []).map(({ brand, version }) => ({ brand, version })),
     mobile: meta?.mobile ?? false,
     platform: meta?.platform ?? '',
-  };
-  Object.defineProperty(nav, 'userAgentData', {
+  });
+  if (ua.acceptLanguage) {
+    const languages = ua.acceptLanguage.split(',').map(l => l.trim());
+    Object.defineProperty(nav, 'language', { value: (languages[0] ?? '').split(';')[0], configurable: true });
+    Object.defineProperty(nav, 'languages', { value: Object.freeze(languages), configurable: true });
+  }
+}
+
+/**
+ * Puts the page's user agent override the worker was started under on its navigator, as Chrome
+ * does: its user agent, appVersion and client hints, not its platform or languages.
+ */
+function applyStartUserAgent() {
+  if (!startUserAgent) return;
+  const { userAgent } = startUserAgent;
+  const slash = userAgent.indexOf('/');
+  const nav = w.navigator;
+  Object.defineProperty(nav, 'userAgent', { value: userAgent, configurable: true });
+  Object.defineProperty(nav, 'appVersion', {
+    value: slash < 0 ? userAgent : userAgent.slice(slash + 1),
+    configurable: true,
+  });
+  if (startUserAgent.meta) setUserAgentData(startUserAgent.meta);
+}
+
+function setUserAgentData(low: NonNullable<PageUserAgent['meta']>) {
+  Object.defineProperty(w.navigator, 'userAgentData', {
     value: Object.defineProperties(
       { ...low },
       {
@@ -336,11 +388,6 @@ function applyUserAgent(state: WorkerState) {
     ),
     configurable: true,
   });
-  if (ua.acceptLanguage) {
-    const languages = ua.acceptLanguage.split(',').map(l => l.trim());
-    Object.defineProperty(nav, 'language', { value: (languages[0] ?? '').split(';')[0], configurable: true });
-    Object.defineProperty(nav, 'languages', { value: Object.freeze(languages), configurable: true });
-  }
 }
 
 /** Serves the page's sessions over the port. */

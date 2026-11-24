@@ -27,6 +27,19 @@ export const UP = 'up';
  */
 export const WAIT = 'w';
 
+/**
+ * After the page's script's URL in the hash: `&ua=` and the page's user agent override as JSON
+ * ({@link PageUserAgent}), which Chrome gives the workers started while it is on.
+ */
+export const UA_PARAM = '&ua=';
+
+/** The page's user agent override, as a worker started under it sees it. */
+export interface PageUserAgent {
+  userAgent: string;
+  /** The override's client hints platform, brands and mobile, if it had any. */
+  meta?: { platform: string; mobile: boolean; brands: { brand: string; version: string }[] } | undefined;
+}
+
 export const CLASSIC = 'c';
 export const MODULE = 'm';
 
@@ -46,6 +59,11 @@ export interface PortMessage {
   closed?: 1;
   /** Worker → page: the worker was told to run (Runtime.runIfWaitingForDebugger). */
   resumed?: 1;
+  /**
+   * Probe → worker, on its own port: what the page's sessions have offline, each as
+   * Network.emulateNetworkConditions(ByRule) set it (probe/sw-conditions.ts, offlineFor).
+   */
+  pageOffline?: (boolean | { urlPattern?: string | undefined; offline?: boolean | undefined }[])[];
   /**
    * Worker → page: the page's script failed, as the browser tells the page with an error event on
    * the Worker: a plain Event (the script failed to load, or a module to parse), or an ErrorEvent

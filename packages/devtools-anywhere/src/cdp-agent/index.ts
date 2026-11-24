@@ -20,6 +20,7 @@ import { registerEmulation } from './domains/emulation/emulation';
 import { registerInput } from './domains/input/input';
 import { hookFrameNetwork } from './domains/network/frames';
 import { registerConditions } from './domains/network/conditions';
+import { registerWorkerConditions } from './domains/network/worker-conditions';
 import { registerServiceWorkerConditions } from './domains/network/sw-conditions';
 import { registerNetwork, setRequestIdPrefix } from './domains/network/network';
 import { registerReporting } from './domains/network/reporting';
@@ -185,6 +186,7 @@ export function createCdpSession(options: CdpSessionOptions = {}): CdpSession {
   registerRuntime(ctx);
   registerNetwork(ctx);
   registerConditions(ctx.session, probe);
+  registerWorkerConditions(probe);
   registerServiceWorkerConditions(probe);
   registerReporting(ctx.session);
   registerPage(ctx);

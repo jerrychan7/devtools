@@ -1,4 +1,14 @@
-import { CLASSIC, HELLO, MODULE, type PortMessage, UP, WAIT, WORKER_SCRIPT } from '../worker/protocol';
+import {
+  CLASSIC,
+  HELLO,
+  MODULE,
+  type PageUserAgent,
+  type PortMessage,
+  UA_PARAM,
+  UP,
+  WAIT,
+  WORKER_SCRIPT,
+} from '../worker/protocol';
 import { allowsWorker } from './csp';
 import { hide } from './natives';
 
@@ -25,6 +35,10 @@ export interface WorkerRegistry {
    * client auto-attaches with waitForDebuggerOnStart; set by the Target domain.
    */
   waitForDebugger: boolean;
+  /** The page's user agent override, which Chrome gives workers started while it is on; set by the agent. */
+  pageUserAgent?: PageUserAgent | undefined;
+  /** What the page's sessions have offline, which Chrome applies to its workers' requests; set by the agent. */
+  pageOffline: NonNullable<PortMessage['pageOffline']>;
   /** Listens to new workers; returns its removal. */
   onWorker(listener: (record: WorkerRecord) => void): () => void;
   /** Listens to workers ending; returns its removal. */
@@ -89,6 +103,7 @@ export function hookWorkers(
   const registry: WorkerRegistry = {
     list,
     waitForDebugger: false,
+    pageOffline: [],
     onWorker(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -103,6 +118,8 @@ export function hookWorkers(
     typeof trusted === 'object' &&
     trusted !== null &&
     Reflect.apply(Reflect.get(trusted, 'isScriptURL'), trusted, [value]) === true;
+  const pageUserAgent = () =>
+    registry.pageUserAgent ? UA_PARAM + encodeURIComponent(JSON.stringify(registry.pageUserAgent)) : '';
   /** Whether the page's policies, as far as known, let the agent's script be a worker. */
   const allowed = () => {
     if (policy?.coep && !/^\s*unsafe-none\b/.test(policy.coep)) return false;
@@ -181,7 +198,7 @@ export function hookWorkers(
       try {
         worker = Reflect.construct(
           target,
-          [`${agent}#${kind}${encodeURIComponent(href)}`, ...args.slice(1)],
+          [`${agent}#${kind}${encodeURIComponent(href)}${pageUserAgent()}`, ...args.slice(1)],
           newTarget
         );
       } catch {
@@ -212,6 +229,7 @@ export function hookWorkers(
         event.stopImmediatePropagation();
         state.up = true;
         byWorker.set(worker, record);
+        if (registry.pageOffline.length) control.port1.postMessage({ pageOffline: registry.pageOffline });
         for (const { data, transfer } of state.queue.splice(0)) post.call(worker, data, { transfer });
         list.push(record);
         listeners.forEach(listener => listener(record));
