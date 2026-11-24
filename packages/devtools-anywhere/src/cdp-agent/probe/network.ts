@@ -8,6 +8,11 @@ import type { FrameTag, Probe, ProbeRequest, RequestType, SocketRecord } from '.
 /** `performance.now()`, written once: it is called in many places, and the probe is kept small. */
 export const now = () => performance.now();
 
+/** The page's setTimeout before its code runs. */
+const later = setTimeout;
+/** How long after the document is parsed a status-0 entry waits for the worker's report (ms). */
+const HOLD = 100;
+
 /** Drops the oldest entries of `list` past `max`. */
 export function keep(list: unknown[], max: number): void {
   if (list.length > max) list.splice(0, list.length - max);
@@ -92,7 +97,7 @@ export function hookNetwork(
   hookXhr(track, sink.update, listen, probe, w);
   hookBeacon(track, sink.update, probe, w);
   hookEventSource(track, sink.update, listen, probe, w);
-  observeResources({ ...sink, add }, w, serviceWorkerUrl);
+  observeResources({ ...sink, add }, w, listen, serviceWorkerUrl);
 }
 
 // ---- other requests (Resource Timing) ----
@@ -135,7 +140,7 @@ function resourceType(entry: PerformanceResourceTiming, mimeType: string): Reque
  * `buffered` also delivers those from before the probe ran, such as the document itself and
  * fetch() and XHR requests made before the hooks (in an iframe, those of its first scripts).
  */
-function observeResources(sink: NetworkSink, w: Realm, serviceWorkerUrl: string | undefined) {
+function observeResources(sink: NetworkSink, w: Realm, listen: Listen, serviceWorkerUrl: string | undefined) {
   const { add, update, requests } = sink;
   if (typeof w.PerformanceObserver === 'undefined') return;
   // An iframe's entries are timed from its own time origin; records from the top one's.
@@ -148,6 +153,24 @@ function observeResources(sink: NetworkSink, w: Realm, serviceWorkerUrl: string 
   // same URL (from before the worker took over) must not take the next request's report.
   const details = new Map<string, Partial<ProbeRequest>[]>();
   const awaiting = new WeakSet<ProbeRequest>();
+  // A request the worker failed (DevTools' conditions) has an entry of status 0, which may come before the report
+  // saying so: such entries wait for it, until a little after the document is parsed (the reports are delivered
+  // from then on), then are taken as they are. Cross-origin entries without CORS have status 0 too.
+  const held: ProbeRequest[] = [];
+  const release = (rec: ProbeRequest, patch?: Partial<ProbeRequest>) => {
+    const i = held.indexOf(rec);
+    if (i < 0) return;
+    held.splice(i, 1);
+    if (patch) Object.assign(rec, patch);
+    else awaiting.add(rec);
+    add(rec);
+  };
+  const hold = (rec: ProbeRequest) => {
+    held.push(rec);
+    const wait = () => later(() => release(rec), HOLD);
+    if (w.document.readyState === 'loading') listen.call(w.document, 'DOMContentLoaded', wait, { once: true });
+    else wait();
+  };
   let isOurs = (_source: unknown) => false;
   // Reading it throws in an opaque origin (a sandbox without allow-same-origin).
   let container: ServiceWorkerContainer | undefined;
@@ -188,6 +211,8 @@ function observeResources(sink: NetworkSink, w: Realm, serviceWorkerUrl: string 
       if (typeof statusText === 'string') patch.statusText = statusText;
       const res = headers(responseHeaders);
       if (res) patch.responseHeaders = res;
+      const waiting = held.find(r => r.url === url);
+      if (waiting) return release(waiting, patch);
       let rec: ProbeRequest | undefined;
       for (let i = requests.length; i-- && !rec;) {
         const r = requests[i];
@@ -266,7 +291,10 @@ function observeResources(sink: NetworkSink, w: Realm, serviceWorkerUrl: string 
       endTime: entry.responseEnd + shift,
       ...patch,
     };
-    if (!patch && isOurs(container?.controller)) awaiting.add(rec);
+    if (!patch && isOurs(container?.controller)) {
+      if (entry.entryType === 'resource' && !status && !entry.transferSize) return hold(rec);
+      awaiting.add(rec);
+    }
     add(rec);
   };
   for (const type of ['navigation', 'resource']) {

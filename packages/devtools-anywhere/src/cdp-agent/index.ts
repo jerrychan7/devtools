@@ -184,7 +184,7 @@ export function createCdpSession(options: CdpSessionOptions = {}): CdpSession {
   registerRuntime(ctx);
   registerNetwork(ctx);
   registerConditions(ctx.session, probe);
-  registerServiceWorkerConditions();
+  registerServiceWorkerConditions(probe);
   registerReporting(ctx.session);
   registerPage(ctx);
   registerDom(ctx);

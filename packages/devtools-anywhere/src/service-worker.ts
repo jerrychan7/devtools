@@ -63,6 +63,8 @@ import { REWRITE_CACHE, SHELL_HANDSHAKE, SHELL_QUERY } from './shell-messages';
 
 const params = new URL(self.location.href).searchParams;
 const probe = params.get('probe');
+/** The probe's URL, resolved: DevTools' conditions leave it alone. */
+const probeHref = probe && new URL(probe, self.location.href).href;
 const SNIFF_LIMIT = 64 * 1024;
 /** Text re-searched before each new chunk, so a tag split across chunks is still found. */
 const SNIFF_OVERLAP = 1024;
@@ -125,15 +127,18 @@ self.addEventListener('message', event => {
   }
   if (event.data?.type !== SHELL_HANDSHAKE) return;
   event.waitUntil(
-    Promise.all([
-      loadShells().then(async ids => {
-        ids.add(source.id);
-        const cache = await caches.open(SHELL_CACHE);
-        await cache.put(shellKey(source.id), new Response(''));
-      }),
-      // A new shell is a new DevTools, which sends its own conditions.
-      storeConditions(undefined),
-    ])
+    loadShells().then(async ids => {
+      // A new shell is a new DevTools, which sends its own conditions: those of a shell gone are dropped. One back
+      // from the back/forward cache keeps its DevTools and theirs (its id may have been dropped meanwhile: a cached
+      // client is not found), and so does another shell still open (the conditions are the origin's, not a tab's).
+      const others = await shellOpen();
+      ids.add(source.id);
+      const cache = await caches.open(SHELL_CACHE);
+      await Promise.all([
+        cache.put(shellKey(source.id), new Response('')),
+        event.data.restored || others || storeConditions(undefined),
+      ]);
+    })
   );
 });
 
@@ -215,8 +220,7 @@ async function handle(event: FetchEvent, probeUrl: string): Promise<Response> {
     const failure = failureOf(conditions, request, client);
     if (failure) {
       // Resource Timing has an entry for a failed subresource of a window (status 0), not for a worker's script:
-      // the page's record of it is failed in turn (probe/network.ts), if the message comes first. Posted right
-      // before the error, it was measured to arrive after the entry: the error waits a little.
+      // the page's record of it is failed in turn (probe/network.ts), which holds such entries for the message.
       if (client?.type === 'window' && !navigation && !WORKER_SCRIPTS.has(request.destination)) {
         client.postMessage({
           type: RESPONSE_DETAILS,
@@ -227,7 +231,6 @@ async function handle(event: FetchEvent, probeUrl: string): Promise<Response> {
           responseHeaders: {},
           ...failure,
         } satisfies ResponseDetails);
-        await new Promise(resolve => setTimeout(resolve, FAILURE_DELAY));
       }
       return Response.error();
     }
@@ -239,8 +242,6 @@ async function handle(event: FetchEvent, probeUrl: string): Promise<Response> {
 }
 
 const WORKER_SCRIPTS = new Set(['worker', 'sharedworker']);
-/** How long a failed request waits for the page to get the message saying so (milliseconds). */
-const FAILURE_DELAY = 10;
 
 /**
  * How Chrome fails a request DevTools blocks (Network.setBlockedURLs) or has offline, if the worker is the one to
@@ -256,6 +257,8 @@ function failureOf(
 ): Pick<ResponseDetails, 'errorText' | 'blockedReason'> | undefined {
   if (request.destination === '') return undefined;
   const url = request.url;
+  const own = url.split('#')[0];
+  if (own === probeHref || conditions.own?.some(u => u.split('#')[0] === own)) return undefined;
   const blockable =
     request.mode !== 'navigate' && !WORKER_SCRIPTS.has(request.destination) && client?.type === 'window';
   if (

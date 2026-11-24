@@ -38,4 +38,6 @@ export interface NetworkConditions {
   sessions: SessionConditions[];
   headers: Record<string, string>;
   cacheDisabled: boolean;
+  /** devtools-anywhere's own URLs (the probe, the bundle, the worker agent): left alone, as DevTools' are in Chrome. */
+  own: string[];
 }

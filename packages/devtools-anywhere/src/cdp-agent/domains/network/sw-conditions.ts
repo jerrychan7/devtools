@@ -6,6 +6,7 @@
 import { NETWORK_CONDITIONS, type NetworkConditions } from '../../probe/messages';
 import { readShellConfig } from '../../probe/shell';
 import { type Settings, settingsListeners } from './conditions';
+import type { Probe } from '../../probe/types';
 
 /** Shell mode's worker, when it controls this page; not the site's own. */
 function ourWorker(): ServiceWorker | undefined {
@@ -23,7 +24,7 @@ function ourWorker(): ServiceWorker | undefined {
 }
 
 /** The message for the sessions' settings. */
-export function conditionsMessage(all: Settings[]): NetworkConditions {
+export function conditionsMessage(all: Settings[], own: Iterable<string>): NetworkConditions {
   const headers: Record<string, string> = {};
   for (const s of all) Object.assign(headers, s.headers);
   return {
@@ -38,13 +39,14 @@ export function conditionsMessage(all: Settings[]): NetworkConditions {
     })),
     headers,
     cacheDisabled: all.some(s => s.cacheDisabled),
+    own: [...own],
   };
 }
 
 let registered = false;
 
-export function registerServiceWorkerConditions() {
+export function registerServiceWorkerConditions(probe: Probe) {
   if (registered) return;
   registered = true;
-  settingsListeners.add(all => ourWorker()?.postMessage(conditionsMessage(all)));
+  settingsListeners.add(all => ourWorker()?.postMessage(conditionsMessage(all, probe.ownUrls)));
 }

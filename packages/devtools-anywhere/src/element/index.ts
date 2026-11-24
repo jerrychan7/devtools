@@ -421,7 +421,7 @@ export class DevtoolsAnywhereElement extends HTMLElement {
    * forgot it, and connectedCallback does not run again, so the handshake is made again.
    */
   private onShellPageshow = (event: PageTransitionEvent) => {
-    if (event.persisted) navigator.serviceWorker?.controller?.postMessage({ type: SHELL_HANDSHAKE });
+    if (event.persisted) navigator.serviceWorker?.controller?.postMessage({ type: SHELL_HANDSHAKE, restored: true });
   };
 
   /**
