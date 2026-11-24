@@ -158,6 +158,27 @@ describe('Audits', () => {
     }
   });
 
+  test('synchronous XHR is a deprecation at its script, once per page, as in Chrome', async () => {
+    const SYNC_XHR = "const x = new XMLHttpRequest(); x.open('GET', location.href, false); x.send();";
+    await t.page.evaluate(`new Promise(resolve => {
+      const script = document.createElement('script');
+      script.textContent = ${JSON.stringify(SYNC_XHR)};
+      document.body.append(script);
+      // Chrome reports a deprecation once per page: the iframe's adds nothing.
+      const frame = document.createElement('iframe');
+      frame.srcdoc = '<script>' + ${JSON.stringify(SYNC_XHR)} + '<\\/script>';
+      frame.onload = resolve;
+      document.body.append(frame);
+    })`);
+    const TYPE = 'XMLHttpRequestSynchronousInNonWorkerOutsideBeforeUnload';
+    const of = async (side: Side) =>
+      (await issuesOf(side, 'DeprecationIssue', 1)).filter(i => i.details.deprecationIssueDetails?.type === TYPE);
+    await until(async () => ((await of(t.chrome)).length ? true : undefined), 'Chrome sync XHR');
+    await until(async () => ((await of(t.ours)).length ? true : undefined), 'our sync XHR');
+    await new Promise(r => setTimeout(r, 300));
+    assert.deepEqual(diffSubset(VOLATILE_DETAILS(await of(t.ours)), VOLATILE_DETAILS(await of(t.chrome))), []);
+  });
+
   test('issues found before enabling are sent on enable', async () => {
     await t.ours.clear();
     await t.ours.send('Audits.disable');

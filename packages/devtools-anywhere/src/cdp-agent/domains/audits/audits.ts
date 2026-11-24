@@ -164,7 +164,14 @@ export function registerAudits({ session, nodes, frames }: Context) {
           deprecationIssueDetails: {
             affectedFrame: { frameId: frame.id },
             sourceCodeLocation: {
-              url: typeof url === 'string' ? url : view.document.URL,
+              // A script without a URL (inline, inserted) has a line but no source file: Chrome gives
+              // an empty URL then. A report without either gives the page.
+              url:
+                typeof url === 'string'
+                  ? fullUrl(url, view.document.URL)
+                  : typeof line === 'number'
+                    ? ''
+                    : view.document.URL,
               lineNumber: typeof line === 'number' ? line - 1 : 0,
               columnNumber: typeof column === 'number' ? column - 1 : 0,
             },
