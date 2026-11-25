@@ -90,6 +90,7 @@ tests/            tests that span packages
 playground/       pages and server for development
 docs/             usage guide, limitations, design and the README's screenshots
 experiments/      validation records
+work/             cards for work in progress, deleted when done (work/README.md)
 ```
 
 ### Where things are

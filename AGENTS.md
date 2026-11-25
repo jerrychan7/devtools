@@ -2,6 +2,8 @@
 
 Instructions for coding agents working in this repository. [DEV.md](DEV.md) covers the build, tests and conventions.
 
+Larger work goes in cards under `work/`: read [work/README.md](work/README.md) before taking one. It holds the card flow, how to measure against Chrome, review, test and merge, and the definition of done.
+
 ## Commit messages
 
 Write every commit message in English, on several lines:
