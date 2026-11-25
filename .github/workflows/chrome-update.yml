@@ -54,6 +54,12 @@ jobs:
           chrome=$(node -p "require('./packages/devtools-frontend/package.json').chrome")
           echo "Pinned: Chrome $chrome, devtools $pinned. Stable: Chrome $VERSION, devtools $DEVTOOLS."
           [ "$pinned" = "$DEVTOOLS" ] && exit 0
+          # The pin may run ahead of stable (a beta tag); only a newer stable is an update.
+          newest=$(printf '%s\n%s\n' "$chrome" "$VERSION" | sort -V | tail -n1)
+          if [ "$newest" != "$VERSION" ] || [ "$chrome" = "$VERSION" ]; then
+            echo "Stable is not newer than the pin; nothing to do."
+            exit 0
+          fi
 
           title="Update the DevTools frontend to Chrome $VERSION"
           open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"Update the DevTools frontend to Chrome\"" \
