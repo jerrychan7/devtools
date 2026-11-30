@@ -461,7 +461,7 @@ Not merged (off, or no probe in it):
 ### Layout overlays
 
 - **Chrome**: draws the overlays from the layout engine.
-- **devtools-anywhere**: grid, flex, container query, scroll-snap, isolation, hinge, display cutout and frame overlays, drawn approximately from the computed styles: grids have no line labels; isolation mode's resizing does not reach into iframes. Remaining gaps that can be filled: see the [roadmap](roadmap.md#more-that-can-be-filled-in-the-page).
+- **devtools-anywhere**: grid and flex overlays are drawn by Chrome's own overlay code (`inspector-overlay.js`, about 80 KB, loaded from next to the bundle the first time one is shown: self-hosted, serve it in the same directory; where it cannot be loaded, they are not drawn, and loading is tried again every few seconds while they are shown) from what the page computes of the layout; container query, scroll-snap, isolation, hinge, display cutout and frame overlays are drawn approximately from the computed styles. Grids have no line labels yet; flex baselines are not known, so a baseline alignment mark sits at the items' top; isolation mode's resizing does not reach into iframes. While grid or flex overlays are shown, the page has an extra iframe of ours, the last child of its root element: its scripts see it in `window.length` and `frames`, in DOM queries and in mutation observers. Remaining gaps that can be filled: see the [roadmap](roadmap.md#more-that-can-be-filled-in-the-page).
 
 <a id="accessibility"></a>
 
