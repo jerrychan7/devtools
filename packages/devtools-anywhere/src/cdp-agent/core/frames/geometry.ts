@@ -64,7 +64,10 @@ const containsFixed = (style: CSSStyleDeclaration) =>
   style.filter !== 'none' ||
   style.backdropFilter !== 'none' ||
   /\b(paint|layout|strict|content)\b/.test(style.contain) ||
-  /\b(transform|perspective|filter|translate|rotate|scale)\b/.test(style.willChange);
+  /\b(transform|perspective|filter|translate|rotate|scale|contain)\b/.test(style.willChange) ||
+  style.getPropertyValue('content-visibility') === 'auto' ||
+  style.containerType === 'size' ||
+  style.containerType === 'inline-size';
 
 /** Whether the element or an ancestor is transformed: a cheap check before following the layout. */
 export function hasTransformedAncestor(el: Element): boolean {
