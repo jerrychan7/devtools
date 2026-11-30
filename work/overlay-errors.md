@@ -21,7 +21,7 @@
 
 ### 容器查询：Styles 面板的容器框
 - Chrome：<待实测>。源码：Styles 面板 @container 规则头的容器链接靠 `DOM.getContainerForNode` 找容器（`fe/panels/elements/StylePropertiesSection.ts:1117, 1231`）；悬停链接时以 `container-outline` 模式发 `highlightNode`，不给四个盒的颜色，开 `showInfo`，另给 `containerQueryContainerHighlightConfig.containerBorder`（虚线）（`fe/panels/elements/components/QueryContainer.ts:131`，`fe/core/sdk/OverlayModel.ts:578, 799-806`）；叠加层把它画在节点高亮里（`io/tool_highlight.ts:203-207`）
-- 我们：两头都缺。`DOM.getContainerForNode` 没注册，回 -32601（`agent/core/session.ts:177`），前端对 -32601 记一条 console.error（`fe/core/protocol_client/InspectorBackend.ts:661-666, 710-711`），链接不出现；即使有，`highlightNode` 也不看 `containerQueryContainerHighlightConfig`，只画四个盒和标签（`overlay/overlay.ts:160-184`）
+- 我们：两头都缺。`DOM.getContainerForNode` 没注册，回 -32601（`agent/core/session.ts:177`），前端对 -32601 记一条 console.error（`fe/core/protocol_client/InspectorBackend.ts:661-666, 710-711`），链接不出现；即使有，`highlightNode` 也不看 `containerQueryContainerHighlightConfig`，只画四个盒和标签（`overlay/overlay.ts:154-179`）
 - 用户可感知：选中受 @container 规则影响的元素：Styles 面板里该规则头没有容器链接，每条这样的规则在前端控制台留两条错误（读代码得出）。Chrome 一侧 <待实测>
 - 能否做、成本：能（估计 60–120 行）。`getContainerForNode` 的 `containerName`、`physicalAxes`、`logicalAxes` 对得上 `findContainer` 的名字和轴（我们报给前端的 `CSSContainerQuery` 就是用 `queriedAxes` 算的，`agent/domains/css/matching/rule-view.ts:116-125`）；`queriesScrollState`、`queriesAnchored` 要另看。容器框复用 `drawContainer`。这是 DOM 域的命令，不在叠加层里
 - 做错的代价：低到中：找错容器，链接指向错的元素；可改回
@@ -32,8 +32,8 @@
 
 ### 铰链
 - Chrome：<待实测>。协议：`contentColor` 缺省为「a dark color」，`outlineColor` 缺省透明（`pdl/Overlay.pdl:225-233`）。绘制在 C++，待对照源码
-- 我们：画一个 SVG rect（`overlay/tools.ts:330-338`）：
-  - 不给 `contentColor` 就不填（`css()` 返回空串，13-14 行），与协议的缺省不同
+- 我们：画一个 SVG rect（`overlay/tools.ts:156-160`）：
+  - 不给 `contentColor` 就不填（`css()` 返回空串，17 行），与协议的缺省不同
   - 宽或高为 0 时 SVG 的 rect 不渲染，填充、描边都没有
   - 描边是 SVG 默认的 1px
   - `hingeConfig` 缺 `rect`（协议必填）也照收，下一帧 `draw()` 解构 `hinge.rect` 抛错，常驻层的重画循环就此停掉，错误作为未捕获异常落到页面里（330-331、355 行）

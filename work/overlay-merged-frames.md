@@ -13,10 +13,10 @@
 ## 差异
 
 ### 并入的沙箱 iframe 里的常驻叠加层
-- Chrome：<待实测>。要测：画不画；画在 iframe 边界之外还是被 iframe 裁掉（现有注释说 Chrome 把这种 iframe 里节点的 highlightNode 画在页面上、可越出 iframe 边，`overlay/overlay.ts:432-435`）
+- Chrome：<待实测>。要测：画不画；画在 iframe 边界之外还是被 iframe 裁掉（现有注释说 Chrome 把这种 iframe 里节点的 highlightNode 画在页面上、可越出 iframe 边，`overlay/overlay.ts:460-463`）
 - 我们：
-  - `elements()` 跳过属于并入 iframe 的节点 id，命令照样成功，什么也不画（`overlay/tools.ts:362-373`）
-  - Overlay 域只把 enable、disable、setInspectMode、hideHighlight 扇出给 iframe 的代理（`overlay/overlay.ts:293-295`），`setShow*` 不转
+  - `elements()` 跳过属于并入 iframe 的节点 id，命令照样成功，什么也不画（`overlay/tools.ts:385-395`）
+  - Overlay 域只把 enable、disable、setInspectMode、hideHighlight 扇出给 iframe 的代理（`overlay/overlay.ts:287-295`），`setShow*` 不转
   - 就算转过去，iframe 代理自己的节点 id 从 ns×2^32 起（`agent/core/nodes/nodes.ts:128-133`），`ownerOfId` 只看数值（`agent/core/frames/merged-frames.ts:64-75`），它的 `elements()` 也会把自己的节点当成别人的跳过
   - grid、flex 同样如此；overlay-grid、overlay-flex 两卡已写明这一条归本卡
   - 悬停也一样：`Highlighter.remote()` 只画 iframe 代理报来的盒模型，清掉悬停的 grid 层（overlay-grid 卡，2026-11-30），并入 iframe 里 grid 容器的 highlightNode 不画网格；roadmap「Remaining gaps of the persistent overlays」已记

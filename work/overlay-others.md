@@ -28,35 +28,35 @@
 
 | 命令 | 字段 | 我们 | 依据 |
 |---|---|---|---|
-| `setShowContainerQueryOverlays` | `containerQueryHighlightConfigs[].nodeId` | 支持：未知 id 报「Could not find node with given id」（有对照测试）；先解析全部 id，一个错就不改；非元素跳过；并入沙箱 iframe 的 id 跳过 | `tools.ts:362-373, 402-406` |
-| | `containerQueryContainerHighlightConfig.containerBorder`（`LineStyle`：`color`；`pattern` 为 dashed、dotted，缺省实线） | 支持：border box 外接矩形，1px，dotted 画成虚线 | `tools.ts:63-66, 138-143` |
-| | `containerQueryContainerHighlightConfig.descendantBorder` | 忽略 | `tools.ts:138-143` |
-| `setShowScrollSnapOverlays` | `scrollSnapHighlightConfigs[].nodeId` | 支持，同上 | `tools.ts:407-411` |
-| | `scrollSnapContainerHighlightConfig.snapportBorder` | 支持，且照 `pattern` 画虚线（Chrome 的 JS 固定实线） | `tools.ts:165` |
-| | `….snapAreaBorder` | 支持，描在 border box 上 | `tools.ts:177` |
-| | `….scrollMarginColor` | 支持，铺满 border box 加 scroll-margin | `tools.ts:170-176` |
-| | `….scrollPaddingColor` | 支持 | `tools.ts:158-164` |
-| `setShowIsolatedElements` | `isolatedElementHighlightConfigs[].nodeId` | 支持，同上 | `tools.ts:412-416` |
-| | `isolationModeHighlightConfig.resizerColor` | 支持 | `tools.ts:252` |
-| | `….resizerHandleColor` | 忽略（Chrome 叠加层的 JS 也没用到） | `tools.ts:233-277` |
-| | `….maskColor` | 支持 | `tools.ts:241-245` |
-| `setShowHinge` | `hingeConfig`（可选，不给即隐藏） | 支持 | `tools.ts:417-423` |
+| `setShowContainerQueryOverlays` | `containerQueryHighlightConfigs[].nodeId` | 支持：未知 id 报「Could not find node with given id」（有对照测试）；先解析全部 id，一个错就不改；非元素跳过；并入沙箱 iframe 的 id 跳过 | `tools.ts:385-395, 424-428` |
+| | `containerQueryContainerHighlightConfig.containerBorder`（`LineStyle`：`color`；`pattern` 为 dashed、dotted，缺省实线） | 支持：border box 外接矩形，1px，dotted 画成虚线 | `tools.ts:63-66, 79-84` |
+| | `containerQueryContainerHighlightConfig.descendantBorder` | 忽略 | `tools.ts:79-84` |
+| `setShowScrollSnapOverlays` | `scrollSnapHighlightConfigs[].nodeId` | 支持，同上 | `tools.ts:429-433` |
+| | `scrollSnapContainerHighlightConfig.snapportBorder` | 支持，且照 `pattern` 画虚线（Chrome 的 JS 固定实线） | `tools.ts:106` |
+| | `….snapAreaBorder` | 支持，描在 border box 上 | `tools.ts:118` |
+| | `….scrollMarginColor` | 支持，铺满 border box 加 scroll-margin | `tools.ts:111-117` |
+| | `….scrollPaddingColor` | 支持 | `tools.ts:99-105` |
+| `setShowIsolatedElements` | `isolatedElementHighlightConfigs[].nodeId` | 支持，同上 | `tools.ts:434-438` |
+| | `isolationModeHighlightConfig.resizerColor` | 支持 | `tools.ts:237` |
+| | `….resizerHandleColor` | 忽略（Chrome 叠加层的 JS 也没用到） | `tools.ts:213-244` |
+| | `….maskColor` | 支持 | `tools.ts:226-230` |
+| `setShowHinge` | `hingeConfig`（可选，不给即隐藏） | 支持 | `tools.ts:439-442` |
 | | `hingeConfig.rect`（`DOM.Rect`：x、y、width、height；必填） | 支持：缺 `rect`、缺字段或类型不对，按 -32602 报 Chrome 的反序列化错误；取整后有负数报「Invalid hinge rectangle.」（-32602）；宽或高为 0 照样描边（均有对照测试，overlay-errors 已修） | `tools.ts` 的 `checkHinge`、`drawHinge` |
 | | `hingeConfig.contentColor`（缺省深色） | 支持：缺省 rgb(38,38,38)，同 Chrome（像素对照） | `tools.ts` 的 `drawHinge` |
 | | `hingeConfig.outlineColor`（缺省透明） | 支持：2px，跨在边线上，同 Chrome（像素对照） | `tools.ts` 的 `drawHinge` |
-| `setShowDisplayCutout` | `displayCutoutConfig`（可选，不给即隐藏） | 支持 | `tools.ts:424-428` |
-| | `….rect`（必填） | 支持；circle 不用它；有负数报错（有对照测试） | `tools.ts:181-216` |
-| | `….shape`（pill、notch、circle、rectangle；必填） | 支持；未知形状、缺参数的报错同 Chrome（有对照测试） | `tools.ts:217-224` |
-| | `….borderRadius` | 支持（pill） | `tools.ts:187-193` |
-| | `….upperRadius`、`….lowerRadius` | 支持（notch，路径自拟） | `tools.ts:199-208` |
-| | `….cx`、`….cy`、`….radius` | 支持（circle，按视口坐标） | `tools.ts:194-198` |
-| | `….contentColor`（缺省黑） | 支持 | `tools.ts:184` |
+| `setShowDisplayCutout` | `displayCutoutConfig`（可选，不给即隐藏） | 支持 | `tools.ts:443-447` |
+| | `….rect`（必填） | 支持；circle 不用它；有负数报错（有对照测试） | `tools.ts:122-150` |
+| | `….shape`（pill、notch、circle、rectangle；必填） | 支持；未知形状、缺参数的报错同 Chrome（有对照测试） | `tools.ts:193-200` |
+| | `….borderRadius` | 支持（pill） | `tools.ts:128-134` |
+| | `….upperRadius`、`….lowerRadius` | 支持（notch，路径自拟） | `tools.ts:140-149` |
+| | `….cx`、`….cy`、`….radius` | 支持（circle，按视口坐标） | `tools.ts:135-139` |
+| | `….contentColor`（缺省黑） | 支持 | `tools.ts:125` |
 | `setShowWindowControlsOverlay` | `windowControlsOverlayConfig`（可选；`showCSS`、`selectedPlatform`、`themeColor` 都必填） | 部分：校验必填与类型（-32602），结束当前高亮与审查模式，返回成功，同 Chrome；不画标题栏（已记 roadmap，留给绘制层） | `overlay.ts` 的 `setShowWindowControlsOverlay`、`checkWindowControls` |
-| `highlightFrame`（协议标为 deprecated） | `frameId` | 支持：未知报「Invalid frame id」（有对照测试）；顶层 frame 什么也不画 | `overlay.ts:308-319, 442-454` |
-| | `contentColor` | 支持 | `overlay.ts:474` |
-| | `contentOutlineColor` | 支持：1px CSS outline，画在盒外 | `overlay.ts:171-172, 176-181` |
-| `highlightNode`、`setInspectMode` | `highlightConfig.containerQueryContainerHighlightConfig` | 忽略（Styles 面板悬停容器链接时发；容器虚线框已记 roadmap，留给绘制层） | `overlay.ts:160-184` |
-| `disable` | — | 清掉上面全部常驻层 | `overlay.ts:456-461`，`tools.ts:381-386` |
+| `highlightFrame`（协议标为 deprecated） | `frameId` | 支持：未知报「Invalid frame id」（有对照测试）；顶层 frame 什么也不画 | `overlay.ts:343-358, 493-505` |
+| | `contentColor` | 支持 | `overlay.ts:502` |
+| | `contentOutlineColor` | 支持：1px CSS outline，画在盒外 | `overlay.ts:165-167, 181-185` |
+| `highlightNode`、`setInspectMode` | `highlightConfig.containerQueryContainerHighlightConfig` | 忽略（Styles 面板悬停容器链接时发；容器虚线框已记 roadmap，留给绘制层） | `overlay.ts:154-179` |
+| `disable` | — | 清掉上面全部常驻层 | `overlay.ts:484-489`，`tools.ts:403-408` |
 | `DOM.getContainerForNode`（`pdl/DOM.pdl:775-785`） | `nodeId`、`containerName`、`physicalAxes`、`logicalAxes`、`queriesScrollState`、`queriesAnchored` | 支持：与 Chrome 159 实测一致（有对照测试，含并入的沙箱 iframe），overlay-errors 已做 | `agent/core/style/container-query.ts` 的 `containerFor`，`agent/domains/dom/dom.ts` 的 `getContainerForNode` |
 | `DOM.getQueryingDescendantsForContainer`（`pdl/DOM.pdl:787-795`） | `nodeId` | 未注册（前端不调） | 同上 |
 
@@ -79,12 +79,13 @@
 以下差异都还没有实测。「我们」是 2026-11-30 读代码得出的现状；「Chrome」只写源码里能确定的部分：叠加层页面的绘制 JS（`io/`）和前端发什么（`fe/`），由 C++ 决定的标「待对照源码」，实际表现一律「<待实测>」。「容器查询：标出被查询的后代」和「并入的沙箱 iframe 里的常驻叠加层」来自 roadmap；原来笼统的「scroll-snap、隔离、铰链、刘海、框架的细节」拆成了下面各条；其余是读代码新发现的。「能否做、成本」里的行数都是估计，「推荐」是实测前的初步意见。
 
 ### 隔离模式
-- Chrome：<待实测>。源码：`io/highlight_isolated_element.ts:33-71`：整张画布铺 `maskColor`，再 `clearRect` 挖出 (currentX, currentY, currentWidth, currentHeight)；三条 resizer 路径填 `resizerColor`；`resizerHandleColor` 在这段 JS 里没有用到。拖动：新宽高为 `Math.round(起始值 + 位移)`（`io/drag_resize_handler.ts:123-141`），以 px 发回后端（`io/tool_persistent.ts:41-48`）；松开鼠标或触发 mouseout（离开画布）即结束（`io/drag_resize_handler.ts:103-117`）。resizer 的位置大小、currentWidth 取哪个盒、后端怎么写回样式，由 C++ 决定，待对照源码
+- Chrome：<待实测>。源码：`io/highlight_isolated_element.ts:33-71`：整张画布铺 `maskColor`，再 `clearRect` 挖出 (currentX, currentY, currentWidth, currentHeight)；三条 resizer 路径填 `resizerColor`；`resizerHandleColor` 在这段 JS 里没有用到。拖动：新宽高为 `Math.round(起始值 + 位移)`（`io/drag_resize_handler.ts:123-141`），以 px 发回后端（`io/tool_persistent.ts:41-48`）；松开鼠标或触发 mouseout（离开画布）即结束（`io/drag_resize_handler.ts:103-117`）。resizer 的位置大小、currentWidth 取哪个盒、后端怎么写回样式，由 C++ 决定，待对照源码。headless Chrome for Testing 159.0.8154.13 实测（overlay-top-layer 卡，2026-11-30）：拖手柄把尺寸写成 important（`width: 70px !important`）；我们写的不带 `!important`，overlay-top-layer 的对照测试（`overlay-top-layer.conformance.test.ts`）暂时两种都接受
 - 我们：
-  - 遮罩是 border box 外接矩形四周的四块（`overlay/tools.ts:240-245`）
-  - 手柄是右、下、右下三块 16px（227、246-252 行），`resizerHandleColor` 忽略
-  - 拖动以 `getBoundingClientRect()` 的宽高（border box，含 transform）加位移写进内联 `width`、`height`，不取整（259-268 行）：`box-sizing: content-box` 且带 padding、border 的元素，一按下就多出 padding 加 border
-  - 只在顶层窗口听 pointermove（进 iframe 就不跟，`docs/limitations.md:463` 已写），只在 pointerup 时结束，没处理 pointercancel；拖动时页面照常收到指针事件
+  - 遮罩是 border box 外接矩形四周的四块（`overlay/tools.ts:226-230`）
+  - 手柄是右、下、右下三块 16px（203、231-243 行），`resizerHandleColor` 忽略
+  - 手柄的元素只管光标；拖动由顶层窗口上一个捕获阶段的 pointerdown 监听开始（296-311 行），按指针位置找其下的手柄，右下角优先（`tools.ts` 的 `dragHandle`，246-273 行），所以模态 dialog 打开时（其外全部 inert）也能拖；模态 dialog 打开时不显示改尺寸光标（`docs/limitations.md` 的 layout-overlays）
+  - 拖动以 `getBoundingClientRect()` 的宽高（border box，含 transform）加位移写进内联 `width`、`height`，不取整、不带 `!important`（260-267 行）：`box-sizing: content-box` 且带 padding、border 的元素，一按下就多出 padding 加 border
+  - 只在顶层窗口听 pointermove（进 iframe 就不跟，`docs/limitations.md:463` 已写），在 pointerup 或 pointercancel 时结束；拖动时页面照常收到指针事件
   - 手柄是 `pointer-events: auto` 的 div，挡住其下页面的点击
 - 用户可感知：前端没有入口：本 REVISION 里 `highlightIsolatedElementInOverlay`（`fe/core/sdk/OverlayPersistentHighlighter.ts:259`）只有单元测试调用，前端每次更新常驻叠加层都发一个空的 `setShowIsolatedElements`（同文件 337-346、384-391 行）。只有直接发 CDP 的脚本用得到
 - 能否做、成本：能，小到中（估计 40–80 行）：尺寸口径照 Chrome 并取整，松开、离开窗口、取消都结束；几何照实测
@@ -96,7 +97,7 @@
 
 ### 框架（highlightFrame）
 - Chrome：<待实测>（C++，待对照源码）。早先实测（提交 915d7b39 的说明，版本未记）：顶层 frame 什么也不画；未知 id 报「Invalid frame id」（有对照测试，`overlay/overlay-tools.conformance.test.ts:115`）。要测：带不带信息标签；对顶层 frame 调用时清不清已有的高亮；outline 的线宽和位置。叠加层 JS 一侧：有 `elementInfo` 才画标签（`io/tool_highlight.ts:185-186`），路径描边线宽 2（`io/tool_highlight.ts:151` 调 `io/highlight_common.ts:276-298`）
-- 我们：给 owner 元素的 content box 填色（另三个盒透明），content outline 用 1px 的 CSS outline，画在盒外（`overlay/overlay.ts:186-191`）；不带标签（442-454 行没给 `showInfo`）；顶层 frame 什么也不画，但之前的高亮也不清（446 行只在有 owner 时画）。协议已把它标为 deprecated（`pdl/Overlay.pdl:363-374`）
+- 我们：给 owner 元素的 content box 填色（另三个盒透明），content outline 用 1px 的 CSS outline，画在盒外（`overlay/overlay.ts:165-167, 181-185`）；不带标签（493-505 行没给 `showInfo`）；顶层 frame 什么也不画，但之前的高亮也不清（497 行只在有 owner 时画）。协议已把它标为 deprecated（`pdl/Overlay.pdl:363-374`）
 - 用户可感知：入口是 Sources 面板 Page 树里悬停 frame 节点（`fe/panels/sources/NavigatorView.ts:1515-1525`，颜色为 PageHighlight.Content、ContentOutline，`fe/core/sdk/OverlayModel.ts:1074-1080`）。与 Chrome 的差别 <待实测>
 - 能否做、成本：能，小（估计 10–20 行）
 - 做错的代价：低
@@ -107,9 +108,9 @@
 ### 共用绘制：线宽、点线、变换、页面样式
 - Chrome：<待实测>。源码 `io/highlight_common.ts`：按线型描边默认线宽 1，容器框传 2，都平移 0.5px（36-52 行），dashed 为 [3,3]、dotted 为 [2,2]；`drawPath` 描边线宽 2（276-298 行）；路径由 C++ 给出，可以是任意多边形，坐标先取整（`buildPath`，71-122 行，取整在 78、82 行），变换后的元素画成什么形状待对照源码
 - 我们：
-  - `Shapes` 只有轴对齐的矩形，各盒都取外接矩形（`overlay/tools.ts:17-21, 42-67`），旋转、倾斜的元素画成外接矩形
+  - `Shapes` 只有轴对齐的矩形，各盒都取外接矩形（`overlay/tools.ts:19-24, 36-67`），旋转、倾斜的元素画成外接矩形
   - SVG 描边默认 1px，坐标不取整、不平移半像素；dotted 当 dashed，画成「3 3」（45-57、63-66 行）
-  - 形状只写表现属性（fill、stroke），页面 CSS 里针对 rect、path、line 的规则会盖过它们（45-61 行；highlightNode 的 `quad()` 用内联样式防了这一点，`overlay/overlay.ts:202-210`）
+  - 形状只写表现属性（fill、stroke），页面 CSS 里针对 rect、path、line 的规则会盖过它们（39-61 行；highlightNode 的 `quad()` 用内联样式防了这一点，`overlay/overlay.ts:197-205`）
   - 只要有任一常驻层（包括铰链、刘海这种不动的），每帧都重算一遍（289-293、355 行）
 - 用户可感知：<待实测>
 - 能否做、成本：能，小（估计 20–40 行）：形状改用内联样式，线宽、点线、取整照 Chrome，需要时画四边形，静止时不空转。`Shapes` 与 grid、flex 共用：overlay-flex 卡的「线型与线条位置」、overlay-grid 卡的「边框、背景的范围与像素对齐」「变换与缩放」是同一处代码，宜只做一次，谁先做谁改

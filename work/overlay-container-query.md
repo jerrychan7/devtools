@@ -14,9 +14,9 @@
 
 ### 容器查询：标出被查询的后代
 - Chrome：<待实测>。源码：`io/highlight_container_query.ts:20-36` 先描容器框（线宽 2），再给 `queryingDescendants` 里每个后代按 `descendantBorder` 描框（线宽 1）；哪些后代算「被查询」、框取哪个盒，由 C++ 决定，待对照源码。另要测：对非容器元素画不画
-- 我们：只描容器自己，`descendantBorder` 整个忽略（`overlay/tools.ts:138-143`）。协议里含义相同的 `DOM.getQueryingDescendantsForContainer`（`pdl/DOM.pdl:787-795`）也没注册，前端不调它
+- 我们：只描容器自己，`descendantBorder` 整个忽略（`overlay/tools.ts:79-84`）。协议里含义相同的 `DOM.getQueryingDescendantsForContainer`（`pdl/DOM.pdl:787-795`）也没注册，前端不调它
 - 用户可感知：入口是 Elements 面板的 container 徽章，前端两项都给（LayoutLine 色虚线，`fe/core/sdk/OverlayPersistentHighlighter.ts:246-257`）；我们只画出容器一个框。与 Chrome 的差别 <待实测>
-- 能否做、成本：能（估计 100–200 行加测试）。`agent/core/style/container-query.ts` 已能为元素找容器（`findContainer`，101 行，未导出）、判断条件（`containerMatches`，318 行）：遍历样式表里的 @container 规则，取命中其选择器的后代，找各自的容器，等于本容器的就描。结果要缓存到样式表或 DOM 变化时再算，否则每帧都算（`overlay/tools.ts:355`）。不进探针
+- 能否做、成本：能（估计 100–200 行加测试）。`agent/core/style/container-query.ts` 已能为元素找容器（`findContainer`，101 行，未导出）、判断条件（`containerMatches`，318 行）：遍历样式表里的 @container 规则，取命中其选择器的后代，找各自的容器，等于本容器的就描。结果要缓存到样式表或 DOM 变化时再算，否则每帧都算（`overlay/tools.ts:376`）。不进探针
 - 做错的代价：低，只影响绘制，可改回
 - 推荐：做，理由：徽章入口常用，前端已给出后代的样式；同一套逻辑顺带实现 `DOM.getQueryingDescendantsForContainer`
 - 处理：<待定>
