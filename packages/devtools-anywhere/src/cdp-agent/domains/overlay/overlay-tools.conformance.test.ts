@@ -146,6 +146,37 @@ test('errors match Chrome', async () => {
       s => s.send('Overlay.setShowHinge', JSON.parse('{"hingeConfig":{"rect":{"x":0,"y":0,"height":5}}}')),
     ],
     ['hinge off again', s => s.send('Overlay.setShowHinge', {})],
+    [
+      'window controls on',
+      s =>
+        s.send('Overlay.setShowWindowControlsOverlay', {
+          windowControlsOverlayConfig: { showCSS: true, selectedPlatform: 'Windows', themeColor: '#ff0000' },
+        }),
+    ],
+    [
+      'window controls unknown platform',
+      s =>
+        s.send('Overlay.setShowWindowControlsOverlay', {
+          windowControlsOverlayConfig: { showCSS: false, selectedPlatform: 'Bogus', themeColor: 'zzz' },
+        }),
+    ],
+    [
+      'window controls without showCSS',
+      s =>
+        s.send(
+          'Overlay.setShowWindowControlsOverlay',
+          JSON.parse('{"windowControlsOverlayConfig":{"selectedPlatform":"Linux","themeColor":"#000"}}')
+        ),
+    ],
+    [
+      'window controls showCSS not a boolean',
+      s =>
+        s.send(
+          'Overlay.setShowWindowControlsOverlay',
+          JSON.parse('{"windowControlsOverlayConfig":{"showCSS":1,"selectedPlatform":"Linux","themeColor":"#000"}}')
+        ),
+    ],
+    ['window controls off', s => s.send('Overlay.setShowWindowControlsOverlay', {})],
     ['frame unknown', s => s.send('Overlay.highlightFrame', { frameId: 'nope', contentColor: red })],
     ...(
       [
@@ -364,6 +395,16 @@ test('a hinge Chrome rejects leaves the other overlays drawn', async () => {
   t.page.off('pageerror', onError);
   assert.deepEqual(errors, []);
   await t.ours.send('Overlay.setShowDisplayCutout', {});
+});
+
+test('the window controls overlay ends the highlight, as Chrome does', async () => {
+  const wco = { showCSS: true, selectedPlatform: 'Windows', themeColor: '#ff0000' };
+  for (const config of [wco, undefined]) {
+    await t.ours.send('Overlay.highlightRect', { x: 10, y: 10, width: 50, height: 50, color: { r: 0, g: 255, b: 0 } });
+    assert.notDeepEqual(await highlightBoxes(), []);
+    await t.ours.send('Overlay.setShowWindowControlsOverlay', config ? { windowControlsOverlayConfig: config } : {});
+    assert.deepEqual(await highlightBoxes(), []);
+  }
 });
 
 test('an isolated element is masked and resized by its handles', async () => {

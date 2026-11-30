@@ -279,8 +279,37 @@ function viewportSizeOnResize() {
  * reach, and hides what it highlighted; its nodes' highlights are drawn here (`highlightMerged`).
  */
 mergedFrames.registerRoutes('Overlay', {
-  fanOut: ['Overlay.enable', 'Overlay.disable', 'Overlay.setInspectMode', 'Overlay.hideHighlight'],
+  fanOut: [
+    'Overlay.enable',
+    'Overlay.disable',
+    'Overlay.setInspectMode',
+    'Overlay.hideHighlight',
+    'Overlay.setShowWindowControlsOverlay',
+  ],
 });
+
+/** Checks a window controls overlay config as Chrome deserializes it: each field given, of its type. */
+function checkWindowControls(config: Protocol.Overlay.WindowControlsOverlayConfig) {
+  const fields = new Map<string, unknown>(Object.entries(config));
+  const types = [
+    ['selectedPlatform', 'string'],
+    ['showCSS', 'boolean'],
+    ['themeColor', 'string'],
+  ] as const;
+  const bad = (name: string, why: string): never => {
+    throw new CdpError(
+      'Invalid parameters',
+      -32602,
+      `Failed to deserialize params.windowControlsOverlayConfig.${name} - ${why}`
+    );
+  };
+  for (const [name, type] of types) {
+    const value = fields.get(name);
+    if (value !== undefined && typeof value !== type)
+      bad(name, `BINDINGS: ${type === 'boolean' ? 'bool' : type} value expected`);
+  }
+  for (const [name] of types) if (fields.get(name) === undefined) bad(name, 'BINDINGS: mandatory field missing');
+}
 
 export function registerOverlay(ctx: Context) {
   const { session, nodes } = ctx;
@@ -481,6 +510,17 @@ export function registerOverlay(ctx: Context) {
     },
 
     hideHighlight: () => highlighter.hide(),
+
+    /**
+     * Chrome draws a fake title bar with the platform's window buttons (not yet here: roadmap);
+     * the frontend itself rewrites the page's env(titlebar-area-*) fallbacks. Like any of
+     * Chrome's inspect tools, showing or hiding it ends the highlight and inspect mode.
+     */
+    setShowWindowControlsOverlay(params: Protocol.Overlay.SetShowWindowControlsOverlayRequest) {
+      if (params.windowControlsOverlayConfig) checkWindowControls(params.windowControlsOverlayConfig);
+      stopInspect?.();
+      highlighter.hide();
+    },
 
     setInspectMode(params: Protocol.Overlay.SetInspectModeRequest) {
       if (params.mode === 'none') stopInspect?.();
