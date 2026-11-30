@@ -42,13 +42,19 @@
 - 能否做、成本：能，小（记 enabled 标志，经 `SetInspectTool` 的命令先查；估计 10–20 行，加对照测试）
 - 做错的代价：低，可改回；若前端有命令在 enable 之前发，会引入新报错，先实测
 - 推荐：做，理由：协议语义对齐，成本小
-- 处理：待定（overlay-errors 发现，不在其范围内）
+- 实测（2026-11-30）：highlightNode、highlightRect、highlightQuad、highlightFrame 未 enable 报该错（-32600）；setInspectMode、各 setShow*、setShowHinge、hideHighlight 不报
+- 处理：做
 - 决定：
 
 以下差异都还没有实测。「我们」是 2026-11-30 读代码得出的现状；「Chrome」只写源码里能确定的部分：叠加层页面的绘制 JS（`io/`）和前端发什么（`fe/`），由 C++ 决定的标「待对照源码」，实际表现一律「<待实测>」。「容器查询：标出被查询的后代」和「并入的沙箱 iframe 里的常驻叠加层」来自 roadmap；原来笼统的「scroll-snap、隔离、铰链、刘海、框架的细节」拆成了下面各条；其余是读代码新发现的。「能否做、成本」里的行数都是估计，「推荐」是实测前的初步意见。
 
 ### 隔离模式
-- Chrome：<待实测>。源码：`io/highlight_isolated_element.ts:33-71`：整张画布铺 `maskColor`，再 `clearRect` 挖出 (currentX, currentY, currentWidth, currentHeight)；三条 resizer 路径填 `resizerColor`；`resizerHandleColor` 在这段 JS 里没有用到。拖动：新宽高为 `Math.round(起始值 + 位移)`（`io/drag_resize_handler.ts:123-141`），以 px 发回后端（`io/tool_persistent.ts:41-48`）；松开鼠标或触发 mouseout（离开画布）即结束（`io/drag_resize_handler.ts:103-117`）。resizer 的位置大小、currentWidth 取哪个盒、后端怎么写回样式，由 C++ 决定，待对照源码。headless Chrome for Testing 159.0.8154.13 实测（overlay-top-layer 卡，2026-11-30）：拖手柄把尺寸写成 important（`width: 70px !important`）；我们写的不带 `!important`，overlay-top-layer 的对照测试（`overlay-top-layer.conformance.test.ts`）暂时两种都接受
+- Chrome（实测，无头 Chrome for Testing 159.0.8154.13，2026-11-30；源码 `inspector_highlight.cc:2878-2941` 的 BuildIsolatedElementInfo、`inspect_tools.cc:480-582`）：
+  - 数据：currentX/Y 为变换后 content box 的左上角（p1，不取整）；currentWidth/Height 取 computed width、height；三个 resizer 各 20px，是 content box 局部坐标的矩形（右：contentRight..+20 × content 高；下：content 宽 × contentBottom..+20；角 20×20），随 transform 变成四边形；highlightIndex 为数组下标。挖空是 clearRect(currentX, currentY, currentWidth, currentHeight)：border-box 元素挖空大过 content 区，手柄落在挖空里；旋转元素挖空是未旋转大小的轴对齐矩形，手柄随元素旋转
+  - 拖动：叠加层算 `Math.round(computed + trunc(当前 clientX) − round(起点 clientX))`，以 px 发回；Blink 写成内联 `!important`，宽手柄只改 width、高手柄只改 height、角两个都改；不跳变；负值被忽略（样式不变）；窗口 mouseout 或任何键的 mouseup 结束；从按下到松开页面收不到指针事件，点遮罩、挖空照常
+  - 多个：遮罩叠深；Chrome 按哈希顺序画，后画的 clearRect 清掉别的遮罩（不可预测，不对齐）
+  - 层次：遮罩在 grid 等常驻层、highlightNode 之上
+- 原「Chrome」栏（读码）：源码：`io/highlight_isolated_element.ts:33-71`：整张画布铺 `maskColor`，再 `clearRect` 挖出 (currentX, currentY, currentWidth, currentHeight)；三条 resizer 路径填 `resizerColor`；`resizerHandleColor` 在这段 JS 里没有用到。拖动：新宽高为 `Math.round(起始值 + 位移)`（`io/drag_resize_handler.ts:123-141`），以 px 发回后端（`io/tool_persistent.ts:41-48`）；松开鼠标或触发 mouseout（离开画布）即结束（`io/drag_resize_handler.ts:103-117`）。resizer 的位置大小、currentWidth 取哪个盒、后端怎么写回样式，由 C++ 决定，待对照源码。headless Chrome for Testing 159.0.8154.13 实测（overlay-top-layer 卡，2026-11-30）：拖手柄把尺寸写成 important（`width: 70px !important`）；我们写的不带 `!important`，overlay-top-layer 的对照测试（`overlay-top-layer.conformance.test.ts`）暂时两种都接受
 - 我们：
   - 遮罩是 border box 外接矩形四周的四块（`overlay/tools.ts` 的 `isolate`）
   - 手柄是右、下、右下三块 16px（203、231-243 行），`resizerHandleColor` 忽略
@@ -79,7 +85,8 @@
 - 决定：
 
 ### 框架（highlightFrame）
-- Chrome：<待实测>（C++，待对照源码）。早先实测（提交 915d7b39 的说明，版本未记）：顶层 frame 什么也不画；未知 id 报「Invalid frame id」（有对照测试，`overlay/overlay-tools.conformance.test.ts:115`）。要测：带不带信息标签；对顶层 frame 调用时清不清已有的高亮；outline 的线宽和位置。叠加层 JS 一侧：有 `elementInfo` 才画标签（`io/tool_highlight.ts:185-186`），路径描边线宽 2（`io/tool_highlight.ts:151` 调 `io/highlight_common.ts:276-298`）
+- Chrome（实测 159.0.8154.13，源码 `inspector_overlay_agent.cc:1196-1219`）：`show_info = true`，只设 content、content_outline；走 NodeHighlightTool → drawHighlight（content 路径填色、描边 2px 骑在边上，带 elementInfo 标签，如「iframe#f 230×130」加无障碍段）；对顶层 frame 调用清掉已有高亮（`PickTheRightTool`）；未 enable 报「Overlay must be enabled before a tool can be shown」（-32600）
+- 原「Chrome」栏：早先实测（提交 915d7b39 的说明，版本未记）：顶层 frame 什么也不画；未知 id 报「Invalid frame id」（有对照测试，`overlay/overlay-tools.conformance.test.ts:115`）。要测：带不带信息标签；对顶层 frame 调用时清不清已有的高亮；outline 的线宽和位置。叠加层 JS 一侧：有 `elementInfo` 才画标签（`io/tool_highlight.ts:185-186`），路径描边线宽 2（`io/tool_highlight.ts:151` 调 `io/highlight_common.ts:276-298`）
 - 我们：给 owner 元素的 content box 填色（另三个盒透明），content outline 用 1px 的 CSS outline，画在盒外（`overlay/overlay.ts` 的 `Highlighter.paint`）；不带标签（493-505 行没给 `showInfo`）；顶层 frame 什么也不画，但之前的高亮也不清（497 行只在有 owner 时画）。协议已把它标为 deprecated（`pdl/Overlay.pdl:363-374`）
 - 用户可感知：入口是 Sources 面板 Page 树里悬停 frame 节点（`fe/panels/sources/NavigatorView.ts:1515-1525`，颜色为 PageHighlight.Content、ContentOutline，`fe/core/sdk/OverlayModel.ts:1074-1080`）。与 Chrome 的差别 <待实测>
 - 能否做、成本：能，小（估计 10–20 行）
@@ -119,7 +126,8 @@
 - 决定：
 
 ### 共用绘制：线宽、点线、变换、页面样式
-- Chrome：<待实测>。源码 `io/highlight_common.ts`：按线型描边默认线宽 1，容器框传 2，都平移 0.5px（36-52 行），dashed 为 [3,3]、dotted 为 [2,2]；`drawPath` 描边线宽 2（276-298 行）；路径由 C++ 给出，可以是任意多边形，坐标先取整（`buildPath`，71-122 行，取整在 78、82 行），变换后的元素画成什么形状待对照源码
+- 实测（2026-11-30）：页面 CSS（`rect,path,svg,canvas{…!important}`、`iframe{display:none!important}`）改不到任何叠加层（grid、highlightNode、旋转 quad、隔离，差集 0）；`Shapes` 只剩隔离模式在用，隔离改由绘制层画后整个删掉，线宽、点线、变换随 Chrome 的绘制代码。静止时 tools.ts 每帧都重算（2 秒 119 次，共约 24.5ms），见下面「决定」
+- 原「Chrome」栏：源码 `io/highlight_common.ts`：按线型描边默认线宽 1，容器框传 2，都平移 0.5px（36-52 行），dashed 为 [3,3]、dotted 为 [2,2]；`drawPath` 描边线宽 2（276-298 行）；路径由 C++ 给出，可以是任意多边形，坐标先取整（`buildPath`，71-122 行，取整在 78、82 行），变换后的元素画成什么形状待对照源码
 - 我们：
   - `Shapes` 只有轴对齐的矩形，各盒都取外接矩形（`overlay/tools.ts` 的 `bounds`、`Shapes`），旋转、倾斜的元素画成外接矩形
   - SVG 描边默认 1px，坐标不取整、不平移半像素；dotted 当 dashed，画成「3 3」（45-57、63-66 行）
@@ -133,8 +141,8 @@
 - 决定：
 
 ### 共用绘制：高设备像素比下描边落在半像素网格（待实测）
-- Chrome：<待实测>
-- 我们：scroll-snap 取整调查（2026-11-30）时顺带看到：4 倍设备像素比下，我们的叠加层描边似乎只落在半像素网格上，疑似绘制画布没按设备像素比缩放。未测实
+- 实测（2026-11-30）：卡片的怀疑不成立：绘制 iframe 的 canvas 按 DPR 放大（DSF 2/3/4 下 1200×800 等）。真实 DSF（`--force-device-scale-factor=2`）下与 Chrome 逐像素相同。只在仿真 DSF（`Emulation.setDeviceMetricsOverride`/`setViewport`）下 Chrome 的线是 1 个设备像素、我们是 1 个 CSS 像素：Chrome 给叠加层的 deviceScaleFactor 取 `WindowToViewportScale()`（`inspector_overlay_agent.cc:1532-1539,1628`），不是仿真的 DSF；页面里 `devicePixelRatio` 分不出仿真与真实
+- 原「我们」：scroll-snap 取整调查（2026-11-30）时顺带看到：4 倍设备像素比下，我们的叠加层描边似乎只落在半像素网格上，疑似绘制画布没按设备像素比缩放。未测实
 - 用户可感知：<待实测>（高分屏上线条可能偏粗或发虚）
 - 能否做、成本：<待评估>
 - 做错的代价：<待评估>
