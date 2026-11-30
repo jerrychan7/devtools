@@ -41,6 +41,7 @@ const BY_NODE = [
   'getNodesForSubtreeByStyle',
   'requestNode',
   'getContainerForNode',
+  'getQueryingDescendantsForContainer',
 ];
 
 /**

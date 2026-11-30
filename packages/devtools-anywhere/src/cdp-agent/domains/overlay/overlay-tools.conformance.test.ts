@@ -224,15 +224,11 @@ test('errors match Chrome', async () => {
   assert.deepEqual(codes, [-32602, -32602, -32602]);
 });
 
-// Grid and flex are drawn by Chrome's overlay code: overlay-drawing.conformance.test.ts.
-test('container query and scroll snap overlays follow the box models', async () => {
+// Grid, flex and container query overlays are drawn by Chrome's overlay code:
+// overlay-drawing.conformance.test.ts, overlay-container-query.conformance.test.ts.
+test('the scroll snap overlay follows the box models', async () => {
   const border = { color: { r: 1, g: 2, b: 3 } };
   const id = (s: string) => nodeId(t.ours, s);
-  await t.ours.send('Overlay.setShowContainerQueryOverlays', {
-    containerQueryHighlightConfigs: [
-      { nodeId: await id('#c'), containerQueryContainerHighlightConfig: { containerBorder: border } },
-    ],
-  });
   await t.ours.send('Overlay.setShowScrollSnapOverlays', {
     scrollSnapHighlightConfigs: [
       {
@@ -243,17 +239,10 @@ test('container query and scroll snap overlays follow the box models', async () 
   });
   await frames();
   const model = async (s: string) => (await t.ours.send('DOM.getBoxModel', { nodeId: await id(s) })).model;
-  assert.deepEqual(await shapes('container'), [quadRect((await model('#c')).border)]);
   const [x = 0, y = 0, w = 0, h = 0] = quadRect((await model('#s')).padding);
   assert.deepEqual(await shapes('snapport'), [[x + 4, y + 4, w - 8, h - 8]]);
   assert.deepEqual(await shapes('snap-area'), [quadRect((await model('#s > div')).border)]);
-  for (const method of ['Overlay.setShowContainerQueryOverlays', 'Overlay.setShowScrollSnapOverlays'] as const) {
-    const key = {
-      'Overlay.setShowContainerQueryOverlays': 'containerQueryHighlightConfigs',
-      'Overlay.setShowScrollSnapOverlays': 'scrollSnapHighlightConfigs',
-    }[method];
-    await t.ours.send(method, JSON.parse(`{"${key}":[]}`));
-  }
+  await t.ours.send('Overlay.setShowScrollSnapOverlays', { scrollSnapHighlightConfigs: [] });
 });
 
 test('the hinge and the display cutout are drawn where given', async () => {

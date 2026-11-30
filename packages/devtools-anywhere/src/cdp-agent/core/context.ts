@@ -1,3 +1,4 @@
+import type { Protocol } from 'devtools-protocol';
 import type { FrameRegistry } from './frames/frames';
 import type { NodeRegistry } from './nodes/nodes';
 import type { ObjectRegistry } from './objects';
@@ -44,6 +45,12 @@ export interface Context {
    * does. Set by the CSS domain, enabled or not.
    */
   declaredValue?: (el: Element, property: string) => string | null;
+  /**
+   * The @container rules around the rules that match an element (those whose conditions hold), as
+   * the CSS domain reports them: what Blink's ContainerQueriedByElement looks through. Set by the CSS
+   * domain, enabled or not.
+   */
+  containerQueries?: (el: Element) => Protocol.CSS.CSSContainerQuery[];
 }
 
 /** The top frame's id; its execution context is EXECUTION_CONTEXT_ID (core/frames/frames.ts). @internal */

@@ -10,8 +10,9 @@ import { boxModel, resolveNode } from '../dom/dom';
 import { CdpError } from '../../core/session';
 import { walkFrameOwners } from '../../core/frames/frames';
 import { registerOverlayTools } from './tools';
-import { OverlayDrawing, type InspectorOverlayLoader } from './drawing';
+import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
+import { containerQueryHighlight } from './highlights/container-query';
 import { gridHighlight } from './highlights/grid';
 
 /**
@@ -333,8 +334,14 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
       legacy && (legacy.r || legacy.g || legacy.b || legacy.a)
         ? { rowLineColor: legacy, columnLineColor: legacy, rowLineDash: true, columnLineDash: true }
         : config.gridHighlightConfig;
+    const calls: DrawCall[] = [];
     const highlight = el && grid ? gridHighlight(el, grid, ctx.declaredValue) : null;
-    gridDrawing.draw(highlight ? [['drawGridHighlight', highlight]] : []);
+    if (highlight) calls.push(['drawGridHighlight', highlight]);
+    // The container outline, which the Styles pane asks for on hovering a container link.
+    const container = config.containerQueryContainerHighlightConfig;
+    const outline = el && container ? containerQueryHighlight(el, container, ctx.containerQueries) : null;
+    if (outline) calls.push(['drawContainerQueryHighlight', outline]);
+    gridDrawing.draw(calls);
   });
   let stopInspect: (() => void) | null = null;
   const showViewportSize = viewportSizeOnResize();

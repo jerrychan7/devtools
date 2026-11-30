@@ -21,7 +21,7 @@ import {
 } from '../../core/nodes/history';
 import { sinkMutations } from '../../core/nodes/own-mutations';
 import { hasWritten, shownAttribute, shownCopy } from '../../core/nodes/written-attributes';
-import { containerFor } from '../../core/style/container-query';
+import { containerFor, queryingDescendants } from '../../core/style/container-query';
 import {
   type FrameOwner,
   isDocument,
@@ -713,6 +713,14 @@ export function registerDom(ctx: Context) {
         queriesAnchored: params.queriesAnchored,
       });
       return container ? { nodeId: nodes.push(container, parent => emitChildren(parent)) } : {};
+    },
+
+    /** The descendants whose matching rules query the container (Elements panel: container badge). */
+    getQueryingDescendantsForContainer(
+      params: Protocol.DOM.GetQueryingDescendantsForContainerRequest
+    ): Protocol.DOM.GetQueryingDescendantsForContainerResponse {
+      const descendants = queryingDescendants(element(params), ctx.containerQueries);
+      return { nodeIds: descendants.map(el => nodes.push(el, parent => emitChildren(parent))) };
     },
 
     requestNode(params: Protocol.DOM.RequestNodeRequest): Protocol.DOM.RequestNodeResponse {

@@ -6,6 +6,7 @@ import { CdpError } from '../../core/session';
 import { boxModel, resolveNode } from '../dom/dom';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
 import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
+import { containerQueryHighlight } from './highlights/container-query';
 import { flexHighlight } from './highlights/flex';
 import { gridHighlight } from './highlights/grid';
 
@@ -74,13 +75,6 @@ function scaleOf(el: Element, model: Protocol.DOM.BoxModel) {
   const border = bounds(model.border);
   const { width, height } = el.getBoundingClientRect();
   return { x: width ? (border.right - border.left) / width : 1, y: height ? (border.bottom - border.top) / height : 1 };
-}
-
-/** The container's border box; its descendants that query it are not found, so not drawn. */
-function drawContainer(s: Shapes, el: Element, config: Protocol.Overlay.ContainerQueryContainerHighlightConfig) {
-  const type = styleOf(el).containerType;
-  if (!type || type === 'normal') return;
-  s.outline('container', bounds(boxModel(el).border), config.containerBorder);
 }
 
 /** The snapport (padding box less `scroll-padding`) and the snap areas (border boxes plus `scroll-margin`). */
@@ -286,8 +280,8 @@ interface Tools {
 /**
  * The persistent overlays (grid, flex, container query, scroll snap, isolation mode, hinge,
  * display cutout): drawn under highlightNode's, redrawn every frame while any is shown, since
- * Chrome's follow layout, scrolling and resizing alike. Grid and flex are drawn by Chrome's own
- * drawing code (drawing.ts), the others in a click-through SVG layer.
+ * Chrome's follow layout, scrolling and resizing alike. Grid, flex and container query overlays
+ * are drawn by Chrome's own drawing code (drawing.ts), the others in a click-through SVG layer.
  */
 export function registerOverlayTools(ctx: Context, zIndex: number, load: InspectorOverlayLoader | undefined) {
   const tools: Tools = { grid: new Map(), flex: new Map(), container: new Map(), snap: new Map(), isolated: new Map() };
@@ -338,16 +332,19 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
       const highlight = flexHighlight(el, config);
       if (highlight) calls.push(['drawFlexContainerHighlight', highlight]);
     }
+    for (const [el, config] of live(tools.container)) {
+      const highlight = containerQueryHighlight(el, config, ctx.containerQueries);
+      if (highlight) calls.push(['drawContainerQueryHighlight', highlight]);
+    }
     drawing.draw(calls);
     const s = new Shapes();
-    for (const [el, config] of live(tools.container)) drawContainer(s, el, config);
     for (const [el, config] of live(tools.snap)) drawScrollSnap(s, el, config);
     const isolated = live(tools.isolated);
     listenToHandles(isolated.length > 0);
     const { hinge, cutout } = tools;
     if (hinge) drawHinge(s, hinge);
     if (cutout) drawCutout(s, cutout);
-    // No layer for grid and flex alone, which the drawing layer draws: its SVG markup is what pages
+    // No layer for grid, flex and containers alone, which the drawing layer draws: its SVG markup is what pages
     // requiring Trusted Types refuse.
     if (!s.parts.length && !isolated.length) {
       own.remove();

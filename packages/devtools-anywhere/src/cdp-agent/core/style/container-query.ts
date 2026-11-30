@@ -113,6 +113,45 @@ function findContainer(start: Element | null, name: string, features: Set<string
   return null;
 }
 
+/**
+ * The container an @container rule of `name` and `query` is answered by, searched from `start` (the
+ * parent of an element, as for {@link containerMatches}), as Blink's FindContainerForElement.
+ */
+export const queriedContainer = (start: Element | null, name: string, query: string) =>
+  findContainer(start, name, queriedFeatures(query));
+
+/** An @container rule as the CSS domain reports it: its name, if any, and its condition. */
+export interface ContainerQueryText {
+  name?: string | undefined;
+  text: string;
+}
+
+/**
+ * The descendants of `container` that query it, in tree order, as Blink's
+ * GetContainerQueryingDescendants: elements of its light tree (not of shadow trees in it), with a
+ * matching rule inside an @container answered by it. Rules whose condition does not hold do not
+ * match, nor do pseudo-elements' rules; elements in a `display: none` subtree have no style there,
+ * so none. `queries` gives an element's matching @container rules (the CSS domain's).
+ */
+export function queryingDescendants(
+  container: Element,
+  queries: ((el: Element) => ContainerQueryText[]) | undefined
+): Element[] {
+  if (!queries) return [];
+  const out: Element[] = [];
+  const hidden = new Set<Element>();
+  for (const el of Array.from(container.querySelectorAll('*'))) {
+    const parent = el.parentElement;
+    if ((parent && hidden.has(parent)) || styleOf(el).display === 'none') {
+      hidden.add(el);
+      continue;
+    }
+    const start = el.assignedSlot ?? parentOf(el);
+    if (queries(el).some(q => queriedContainer(start, q.name ?? '', q.text) === container)) out.push(el);
+  }
+  return out;
+}
+
 /** What `DOM.getContainerForNode` asks a container to be, as Chrome's ContainerSelector holds it. */
 export interface ContainerSelector {
   name?: string | undefined;
