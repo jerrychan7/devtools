@@ -24,17 +24,24 @@ const ELEMENTS: Record<string, string> = {
   rot: 'left:80px;top:220px;width:90px;height:60px;padding:4px;border:3px solid #888;transform:rotate(20deg)',
   // Fractional sizes and places.
   frac: 'left:330.3px;top:230.6px;width:80.5px;height:50.25px;padding:2.5px;border:1.5px solid #888',
+  // Classic scrollbars: the content box Blink takes ends at them.
+  scroller: 'left:460px;top:150px;width:90px;height:70px;padding:6px;border:2px solid #888;overflow:scroll',
 };
 
-const PAGE = `<style>body { margin: 0 } .b { position: absolute; background: #ddd }</style>
+// #scroller's scrollbars styled, so that they take room on every platform (the Mac's overlay ones do not).
+const PAGE = `<style>body { margin: 0 } .b { position: absolute; background: #ddd }
+#scroller::-webkit-scrollbar { width: 15px; height: 15px; background: #aaa }</style>
 <div id=bg style="position:absolute;left:450px;top:20px;width:120px;height:100px;display:grid;grid-template-columns:1fr 1fr;gap:10px;background:#cfc"><i>a</i><i>b</i></div>
 ${Object.entries(ELEMENTS)
   .map(([id, style]) => `<div id=${id} class=b style="${style}"></div>`)
-  .join('\n')}`;
+  .join('\n')}
+<span id=inline style="font-size:30px;padding:4px">inline text</span>
+<svg style="position:absolute;left:200px;top:300px" width=120 height=80><rect id=svgrect x=10 y=10 width=80 height=50 fill=#ccc /></svg>`;
 
 setUpAndTearDown(
   async () => {
-    env = await launch();
+    // With scrollbars, as on a real page: #scroller's take room.
+    env = await launch([], { ignoreDefaultArgs: ['--hide-scrollbars'] });
     t = await openPage(env, [], undefined, { testBundle: true });
     await t.page.setViewport({ width: 600, height: 400, deviceScaleFactor: 1 });
     await t.page.evaluate(html => {
@@ -134,6 +141,46 @@ for (const id of Object.keys(ELEMENTS))
     assert.ok(covered > 10000, `Chrome's covers ${covered} pixels`);
     assert.ok(missed < MAX_MISSED, `${missed} of the ${covered} pixels differ`);
   });
+
+test('an element laid out as no box of its own is not isolated, as in Chrome', async () => {
+  // An inline box and an SVG shape have no LayoutBox, of which Blink makes the data: nothing drawn.
+  for (const id of ['inline', 'svgrect']) {
+    await frames();
+    const none = await shot();
+    const painted = async (side: Side) => {
+      await isolate(side, [id]);
+      for (let i = 0; i < 5; i++) await frames();
+      const pixels = await shot();
+      await hide(side);
+      return mismatches(pixels, none, { x: 0, y: 0, width: none.width, height: none.height });
+    };
+    assert.equal(await painted(t.chrome), 0, `Chrome's, #${id}`);
+    assert.equal(await painted(t.ours), 0, `ours, #${id}`);
+  }
+});
+
+test('an element isolated on a scrolled page is painted as Chrome paints it', async () => {
+  await t.page.evaluate(() => {
+    const spacer = document.createElement('div');
+    spacer.id = 'spacer';
+    spacer.style.cssText = 'position:absolute;top:0;left:0;width:1px;height:2000px';
+    document.body.append(spacer);
+    // Without the viewport's scrollbar, which our overlay cannot cover (docs/limitations.md).
+    document.documentElement.style.overflow = 'hidden';
+    scrollTo(0, 25);
+  });
+  try {
+    const { covered, missed } = await compare(['cb']);
+    assert.ok(covered > 10000, `Chrome's covers ${covered} pixels`);
+    assert.ok(missed < MAX_MISSED, `${missed} of the ${covered} pixels differ`);
+  } finally {
+    await t.page.evaluate(() => {
+      document.getElementById('spacer')?.remove();
+      document.documentElement.style.overflow = '';
+      scrollTo(0, 0);
+    });
+  }
+});
 
 test("the mask covers the other persistent overlays and highlightNode's, as Chrome's", async () => {
   const grid = async (side: Side) => {
