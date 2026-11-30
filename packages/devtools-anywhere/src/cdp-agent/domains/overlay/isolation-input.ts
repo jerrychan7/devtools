@@ -21,7 +21,10 @@ export interface MouseInput {
 
 const BUTTON: Record<string, number> = { left: 0, middle: 1, right: 2, back: 3, forward: 4 };
 
-/** Each session's resizers. */
+/**
+ * Each session's resizers. Never removed: a session lives as long as the page (it has no end, only
+ * resets, which take its resizers out, so that it takes no input till they are shown again).
+ */
 const inputs = new Set<IsolationInput>();
 
 /**
@@ -79,9 +82,11 @@ export class IsolationInput {
   private ending = false;
   private listening: AbortController | null = null;
   private readonly own: OwnLayer;
-  private drawn = '';
-  /** The elements over the resizers. */
+  /** The elements over the resizers, and the clip-path each was given last. */
   private resizers: HTMLElement[] = [];
+  private clips: string[] = [];
+  /** Where the browser's own mouse was last seen in a drag. */
+  private last = { x: 0, y: 0 };
   private readonly win: () => Window | null;
 
   /** `win`: the drawing layer's window, where the package listens. */
@@ -95,34 +100,62 @@ export class IsolationInput {
   show(highlights: IsolatedHighlight[]) {
     if (!highlights.length) {
       this.own.remove();
-      this.drawn = '';
       this.resizers = [];
+      this.clips = [];
       this.listen(false);
       this.captured = false;
       return;
     }
     this.listen(true);
-    if (!this.own.shown) this.drawn = '';
     const layer = this.own.show();
-    const key = JSON.stringify(
-      highlights.map(h => [h.widthResizerBorder, h.heightResizerBorder, h.bidirectionResizerBorder])
+    const paths = highlights.flatMap(
+      h =>
+        [
+          ['width', h.widthResizerBorder],
+          ['height', h.heightResizerBorder],
+          ['bidirection', h.bidirectionResizerBorder],
+        ] as const
     );
-    if (key === this.drawn) return;
-    this.drawn = key;
-    layer.replaceChildren();
-    this.resizers = [];
-    for (const h of highlights)
-      for (const [type, path] of [
-        ['width', h.widthResizerBorder],
-        ['height', h.heightResizerBorder],
-        ['bidirection', h.bidirectionResizerBorder],
-      ] as const) {
+    // As many as drawn last: the same elements, moved. Made anew, the one pressed would lose its
+    // pointer capture, the moves of a drag going into the page's iframe under it.
+    if (paths.length !== this.resizers.length || this.resizers.some(r => r.parentNode !== layer)) {
+      layer.replaceChildren();
+      this.resizers = paths.map(([type]) => {
         const div = layer.ownerDocument.createElement('div');
-        div.style.cssText = `position:absolute;inset:0;pointer-events:auto;touch-action:none;cursor:${CURSOR[type]};
-          clip-path:${polygon(path)}`;
+        div.dataset['resizer'] = type;
+        div.style.cssText = `position:absolute;inset:0;pointer-events:auto;touch-action:none;cursor:${CURSOR[type]}`;
+        div.addEventListener('lostpointercapture', e => this.lost(e));
         layer.append(div);
-        this.resizers.push(div);
-      }
+        return div;
+      });
+      this.clips = [];
+    }
+    paths.forEach(([, path], i) => {
+      const clip = polygon(path);
+      const div = this.resizers[i];
+      if (!div || this.clips[i] === clip) return;
+      this.clips[i] = clip;
+      div.style.setProperty('clip-path', clip);
+    });
+  }
+
+  /**
+   * A resizer's pointer capture lost with the button held (its element taken out of the page, say):
+   * the moves go elsewhere now, the release too, so the overlay's drag ends here.
+   */
+  private lost(e: PointerEvent) {
+    if (!this.captured || !e.buttons) return;
+    this.fire('mouseup', this.last.x, this.last.y);
+    this.captured = false;
+  }
+
+  /**
+   * Ends a drag the overlay's package can no longer see (installed anew): the browser's own mouse
+   * is the page's again.
+   */
+  endDrag() {
+    this.captured = false;
+    this.ending = false;
   }
 
   /** Fires a mouse event in the overlay's document: whether its handlers cancelled it. */
@@ -199,6 +232,7 @@ export class IsolationInput {
       if (this.ending) swallow();
       else if (e.type === 'pointerdown' && e.button === 0 && this.fire('mousedown', e.clientX, e.clientY, 0, 1)) {
         this.captured = true;
+        this.last = { x: e.clientX, y: e.clientY };
         // Pressed on a resizer's element (the event's target is our layer's host), the moves are
         // its till the release: over an iframe of the page, they would go into it otherwise.
         const target = e.composedPath()[0];
@@ -214,6 +248,7 @@ export class IsolationInput {
     }
     switch (e.type) {
       case 'mousemove':
+        this.last = { x: e.clientX, y: e.clientY };
         this.fire('mousemove', e.clientX, e.clientY, e.button, e.buttons);
         break;
       case 'mouseout':
@@ -231,13 +266,10 @@ export class IsolationInput {
       case 'pointercancel':
         this.captured = false;
         break;
+      case 'lostpointercapture':
+        this.lost(e as PointerEvent);
+        break;
     }
     swallow();
-  }
-
-  /** Stops taking input, for good. */
-  dispose() {
-    this.show([]);
-    inputs.delete(this);
   }
 }

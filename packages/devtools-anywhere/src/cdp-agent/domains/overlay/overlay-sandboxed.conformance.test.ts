@@ -554,7 +554,7 @@ test("the iframe's agent draws the persistent overlays its own clients ask for, 
         let seq = 0;
         session.onMessage(m => { const p = JSON.parse(m); pending.get(p.id)?.(p.result); });
         const send = (method, params = {}) => new Promise(r => { pending.set(++seq, r); session.dispatch(JSON.stringify({ id: seq, method, params })); });
-        const masked = () => !!document.querySelector('[data-devtools-anywhere="overlay-tools"]')?.shadowRoot?.querySelector('div div');
+        const masked = () => !!document.querySelector('[data-devtools-anywhere="overlay-tools"]')?.shadowRoot?.querySelector('[data-resizer]');
         (async () => {
           const { root } = await send('DOM.getDocument');
           const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#iso' });
