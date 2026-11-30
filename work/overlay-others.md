@@ -1,7 +1,7 @@
 # overlay-others
 
 - 目标：隔离模式、框架高亮（`highlightFrame`）与 Chrome 一致，并统一三张叠加层卡共用的绘制代码。已拆出：overlay-container-query、overlay-scroll-snap、overlay-device、overlay-merged-frames（用户 2026-11-30）；报错类在 overlay-errors；grid、flex 在各自卡片
-- 验收：`packages/devtools-anywhere/src/cdp-agent/domains/overlay/` 下的对照测试全绿（文件名为建议，实测时可调）：新建 `overlay-container-query.conformance.test.ts`、`overlay-scroll-snap.conformance.test.ts`、`overlay-isolation.conformance.test.ts`、`overlay-device.conformance.test.ts`（铰链、刘海、窗口控件）；扩充 `overlay-tools.conformance.test.ts`（框架、共用绘制）与 `overlay-sandboxed.conformance.test.ts`（并入沙箱 iframe 的常驻叠加层）
+- 验收：`overlay/` 下 `overlay-isolation.conformance.test.ts`（新建）、`overlay-tools.conformance.test.ts`（框架、报错）、`overlay-sandboxed.conformance.test.ts`、`overlay-top-layer.conformance.test.ts` 全绿
 - 状态：进行中
 - 负责会话：overlay-others（worktree overlay-others-209dee，分支 claude/overlay-others-209dee）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
@@ -23,11 +23,11 @@
 | 命令 | 字段 | 我们 | 依据 |
 |---|---|---|---|
 | `setShowIsolatedElements` | `isolatedElementHighlightConfigs[].nodeId` | 支持：未知 id 报错、一个错就不改；并入沙箱 iframe 的 id 交给其代理（overlay-merged-frames 卡） | `tools.ts` 的 `set` |
-| | `isolationModeHighlightConfig.resizerColor`、`maskColor` | 支持 | `tools.ts` 的 `isolate` |
-| | `….resizerHandleColor` | 忽略（Chrome 叠加层的 JS 也没用到） | `tools.ts` 的 `isolate` |
-| `highlightFrame`（协议标为 deprecated） | `frameId` | 支持：未知报「Invalid frame id」（有对照测试）；顶层 frame 什么也不画 | `overlay.ts` 的 `frameOwner`、`highlightFrame` |
+| | `isolationModeHighlightConfig.resizerColor`、`maskColor` | 支持 | `highlights/isolated.ts` |
+| | `….resizerHandleColor` | 忽略（Chrome 叠加层的 JS 也没用到） | `highlights/isolated.ts` |
+| `highlightFrame`（协议标为 deprecated） | `frameId` | 支持：未知报「Invalid frame id」；顶层 frame 清掉已有高亮；带信息标签（有对照测试） | `overlay.ts` 的 `frameOwner`、`highlightFrame` |
 | | `contentColor` | 支持 | `overlay.ts` 的 `highlightFrame` |
-| | `contentOutlineColor` | 支持：1px CSS outline，画在盒外 | `overlay.ts` 的 `Highlighter.paint` |
+| | `contentOutlineColor` | 支持：Chrome 的绘制代码画，2px 骑在 content 边上 | `highlights/frame.ts` |
 
 ## 差异
 
@@ -43,8 +43,8 @@
 - 做错的代价：低，可改回；若前端有命令在 enable 之前发，会引入新报错，先实测
 - 推荐：做，理由：协议语义对齐，成本小
 - 实测（2026-11-30）：highlightNode、highlightRect、highlightQuad、highlightFrame 未 enable 报该错（-32600）；setInspectMode、各 setShow*、setShowHinge、hideHighlight 不报
-- 处理：做
-- 决定：
+- 处理：已做（02f8c8c7）：Overlay 域记 enable 状态，四条命令未 enable 报 -32600
+- 决定：按推荐做（可逆、低成本）
 
 以下差异都还没有实测。「我们」是 2026-11-30 读代码得出的现状；「Chrome」只写源码里能确定的部分：叠加层页面的绘制 JS（`io/`）和前端发什么（`fe/`），由 C++ 决定的标「待对照源码」，实际表现一律「<待实测>」。「容器查询：标出被查询的后代」和「并入的沙箱 iframe 里的常驻叠加层」来自 roadmap；原来笼统的「scroll-snap、隔离、铰链、刘海、框架的细节」拆成了下面各条；其余是读代码新发现的。「能否做、成本」里的行数都是估计，「推荐」是实测前的初步意见。
 
@@ -71,8 +71,8 @@
 - 补充（overlay-merged-frames 卡，2026-11-30）：
   - 实测（无头 Chrome for Testing 159.0.8154.13，并入沙箱 iframe 里的元素，与顶层同一套绘制）：Chrome 的手柄宽 20px（我们 16px）；Chrome 的遮罩盖在 grid、flex、scroll-snap、容器查询等其他常驻叠加层之上，我们的遮罩在 SVG 层，排在绘制层之下，盖不住它们。`overlay-sandboxed.conformance.test.ts` 的隔离用例因此只看隔离本身
   - 「我们」的行号已过时：现为 `tools.ts` 的 `isolate`、`dragHandle`、`IsolatedBox`；手柄改尺寸经 `resize` 回调（自己的元素直接写内联样式，并入 iframe 的元素经其代理，`merged.ts` 的 `resizeIsolated`）；按在手柄 div 上时 `setPointerCapture`，之后的 pointermove 归它（不这样的话，手柄在并入 iframe 上方时按下后的移动全进了 iframe，实测）
-- 处理：<待定>
-- 决定：
+- 处理：已做（efda42b1、c77a6396、e0d8fba6、d5aaab65）：交给 inspector_overlay 包的 drawIsolatedElementHighlight 画（`highlights/isolated.ts`），拖动由包的 DragResizeHandler 判断与计算（`isolation-input.ts` 转发鼠标），`InspectorOverlayHost.send` 写内联 `!important`；常驻层的 RANK 调到 highlightNode 之上；对照测试 `overlay-isolation.conformance.test.ts`。页面做不到的（手柄上方须有我们的元素显示光标、页面先于我们的捕获监听器仍收到事件）写进 limitations
+- 决定：按推荐做（可逆、低成本）
 
 ### 我们的 Input 域在叠加层手柄上
 - Chrome：`Input.dispatchMouseEvent` 是真实输入，按在隔离手柄上就拖动它（实测，并入沙箱 iframe 里的元素，159.0.8154.13）
@@ -81,8 +81,8 @@
 - 能否做、成本：能，小：命中测试遇到我们开放点击的手柄时交给它
 - 做错的代价：低
 - 推荐：随隔离模式一起做
-- 处理：<待定>（overlay-merged-frames 卡发现，不在其范围内）
-- 决定：
+- 处理：已做（e0d8fba6）：`input.ts` 在命中测试前先交给叠加层，包取消的不再发给页面
+- 决定：按推荐做（可逆、低成本）
 
 ### 框架（highlightFrame）
 - Chrome（实测 159.0.8154.13，源码 `inspector_overlay_agent.cc:1196-1219`）：`show_info = true`，只设 content、content_outline；走 NodeHighlightTool → drawHighlight（content 路径填色、描边 2px 骑在边上，带 elementInfo 标签，如「iframe#f 230×130」加无障碍段）；对顶层 frame 调用清掉已有高亮（`PickTheRightTool`）；未 enable 报「Overlay must be enabled before a tool can be shown」（-32600）
@@ -92,8 +92,8 @@
 - 能否做、成本：能，小（估计 10–20 行）
 - 做错的代价：低
 - 推荐：做，实测后对齐
-- 处理：<待定>
-- 决定：
+- 处理：已做（c799bb68、9598ae0d、096f9b49）：交给包的 drawHighlight 画（`highlights/frame.ts`），带 elementInfo（无障碍名称、角色取自 accessibility.js），顶层 frame 时清掉已有高亮
+- 决定：按推荐做（可逆、低成本）
 
 ### highlightNode 的空配置
 - Chrome：`highlightNode` 给 `highlightConfig: {}` 时什么也不画（overlay-device 会话实测，基准版本，2026-11-30）
@@ -102,8 +102,8 @@
 - 能否做、成本：能，估计小
 - 做错的代价：低
 - 推荐：做，照 Chrome 只画给了颜色的部分
-- 处理：<待定>
-- 决定：
+- 处理：已做（5b21b277）：没给颜色的盒子透明
+- 决定：按推荐做（可逆、低成本）
 
 ### setInspectMode 缺 highlightConfig
 - Chrome：`setInspectMode` 不给 `highlightConfig`（含 `mode: 'none'`）时报「Internal error: highlight configuration parameter is missing」（overlay-device 会话实测，2026-11-30）
@@ -112,8 +112,8 @@
 - 能否做、成本：能，小；错误码待实测
 - 做错的代价：低
 - 推荐：做
-- 处理：<待定>
-- 决定：
+- 处理：已做（02f8c8c7）
+- 决定：按推荐做（可逆、低成本）
 
 ### highlightQuad 缺 quad
 - Chrome：按反序列化错误报 -32602「mandatory field missing」（读源码，overlay-device 复审，2026-11-30）
@@ -122,8 +122,8 @@
 - 能否做、成本：能，小（可用 `overlay/params.ts` 的 `deserialize`）
 - 做错的代价：低
 - 推荐：做
-- 处理：<待定>
-- 决定：
+- 处理：已做（02f8c8c7）：`params.ts` 的 `mandatory`
+- 决定：按推荐做（可逆、低成本）
 
 ### 共用绘制：线宽、点线、变换、页面样式
 - 实测（2026-11-30）：页面 CSS（`rect,path,svg,canvas{…!important}`、`iframe{display:none!important}`）改不到任何叠加层（grid、highlightNode、旋转 quad、隔离，差集 0）；`Shapes` 只剩隔离模式在用，隔离改由绘制层画后整个删掉，线宽、点线、变换随 Chrome 的绘制代码。静止时 tools.ts 每帧都重算（2 秒 119 次，共约 24.5ms），见下面「决定」
@@ -137,17 +137,37 @@
 - 能否做、成本：能，小（估计 20–40 行）：形状改用内联样式，线宽、点线、取整照 Chrome，需要时画四边形，静止时不空转。`Shapes` 与 grid、flex 共用：overlay-flex 卡的「线型与线条位置」、overlay-grid 卡的「边框、背景的范围与像素对齐」「变换与缩放」是同一处代码，宜只做一次，谁先做谁改
 - 做错的代价：低
 - 推荐：做
-- 处理：<待定>
-- 决定：
+- 处理：已做：`Shapes` 随隔离模式改由绘制层画而删除（e0d8fba6），线宽、点线、变换随 Chrome 的绘制代码；页面样式实测改不到；静止时每帧重算写进 limitations（8e73b2e8）
+- 决定：按推荐做（可逆、低成本）
 
-### 共用绘制：高设备像素比下描边落在半像素网格（待实测）
+### 共用绘制：高设备像素比下描边落在半像素网格
 - 实测（2026-11-30）：卡片的怀疑不成立：绘制 iframe 的 canvas 按 DPR 放大（DSF 2/3/4 下 1200×800 等）。真实 DSF（`--force-device-scale-factor=2`）下与 Chrome 逐像素相同。只在仿真 DSF（`Emulation.setDeviceMetricsOverride`/`setViewport`）下 Chrome 的线是 1 个设备像素、我们是 1 个 CSS 像素：Chrome 给叠加层的 deviceScaleFactor 取 `WindowToViewportScale()`（`inspector_overlay_agent.cc:1532-1539,1628`），不是仿真的 DSF；页面里 `devicePixelRatio` 分不出仿真与真实
 - 原「我们」：scroll-snap 取整调查（2026-11-30）时顺带看到：4 倍设备像素比下，我们的叠加层描边似乎只落在半像素网格上，疑似绘制画布没按设备像素比缩放。未测实
 - 用户可感知：<待实测>（高分屏上线条可能偏粗或发虚）
 - 能否做、成本：<待评估>
 - 做错的代价：<待评估>
 - 推荐：先在 2、3、4 倍设备像素比下与 Chrome 截图对比确认
-- 处理：<待定>
+- 处理：不改：怀疑不成立；仿真 DSF 下的差异页面分不出，写进 limitations（8e73b2e8）
+- 决定：不改，写进 limitations
+
+### 隔离的挖空擦掉 highlightNode 高亮
+- Chrome：高亮和常驻层画在同一张画布上，隔离挖空用 clearRect，洞里的 highlightNode 高亮也被擦掉（隔离子代理实测，159.0.8154.13）
+- 我们：两个 iframe，洞里的高亮还在
+- 用户可感知：只在隔离模式与悬停高亮同时出现时（前端无隔离入口）
+- 能否做、成本：能，小到中（高亮层按挖空矩形裁掉，或把高亮也交给同一画布）
+- 做错的代价：低
+- 推荐：做
+- 处理：<待做>
+- 决定：
+
+### 常驻 set* 命令清掉 highlightNode 高亮
+- Chrome：highlightNode 之后再收到常驻的 set* 命令（实测 setShowFlexOverlays），高亮被清掉（`PickTheRightTool`）
+- 我们：不清
+- 用户可感知：Elements 面板悬停时点徽章，Chrome 的悬停高亮消失，我们的还在，直到下次悬停
+- 能否做、成本：能，小；各 set* 命令是否都如此先实测
+- 做错的代价：低
+- 推荐：做
+- 处理：<待做>
 - 决定：
 
 ## 进度
