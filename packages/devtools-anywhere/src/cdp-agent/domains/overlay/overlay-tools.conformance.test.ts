@@ -473,6 +473,12 @@ test('highlightFrame and highlightNode draw as Chrome draws them', async () => {
       <iframe id=f srcdoc="hi" style="display:block;width:200px;height:100px;border:5px solid #888;padding:10px;margin:80px 100px"></iframe>`
     );
   });
+  // Our session with accessibility.js, as <devtools-anywhere> gives it, for the label's name and role.
+  await p.page.evaluate(base => {
+    window.__session = window.DevtoolsAnywhere.createCdpSession({
+      loadAccessibility: () => import(base + '/packages/devtools-anywhere/dist/accessibility.js'),
+    });
+  }, env.baseUrl);
   await p.chrome.send('DOM.enable');
   await p.chrome.send('Overlay.enable');
   await p.ours.send('Overlay.enable');
@@ -528,6 +534,18 @@ test('highlightFrame and highlightNode draw as Chrome draws them', async () => {
       })
     );
     assert.equal(opaque.missed, 0, `the opaque outline: ${opaque.missed} of the ${opaque.covered} pixels differ`);
+    // An accessible name, an ARIA role, classes and no keyboard focus, in the label.
+    await p.page.evaluate(() => {
+      const f = document.querySelector('#f');
+      f?.setAttribute('title', 'Docs');
+      f?.setAttribute('role', 'region');
+      f?.setAttribute('class', 'a b a');
+      f?.setAttribute('tabindex', '-1');
+    });
+    const named = await compare(async side =>
+      side.send('Overlay.highlightFrame', { frameId: await child(side), ...colors })
+    );
+    assert.equal(named.missed, 0, `the named frame: ${named.missed} of the ${named.covered} pixels differ`);
     // The top frame's takes the highlight away.
     const top = await compare(async side => {
       await side.send('Overlay.highlightNode', {

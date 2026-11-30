@@ -19,6 +19,8 @@ import {
 } from './merged';
 import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
 import { mandatory } from './params';
+import { frameAccessibility, frameHighlightCall, type FrameHighlight } from './highlights/frame';
+import type { AccessibilityLoader } from '../accessibility/accessibility';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
 import { containerQueryHighlight } from './highlights/container-query';
 import { gridHighlight } from './highlights/grid';
@@ -51,9 +53,9 @@ function isRect(quad: number[]) {
 
 type RGBA = Protocol.DOM.RGBA;
 
-/** A highlight's config, with highlightFrame's outline of the content box. */
+/** A highlight's config; highlightFrame's, which Chrome's overlay code draws alone, has `frame`. */
 type Config = Protocol.Overlay.HighlightConfig & {
-  contentOutlineColor?: RGBA | undefined;
+  frame?: FrameHighlight;
 };
 
 const color = (c: RGBA | undefined, fallback: string) => (c ? `rgba(${c.r},${c.g},${c.b},${c.a ?? 1})` : fallback);
@@ -145,6 +147,12 @@ class Highlighter {
   }
 
   private draw(el: Element, config: Config) {
+    // A frame's highlight is the drawing layer's alone.
+    if (config.frame) {
+      this.layer.remove();
+      this.grid(el, config);
+      return;
+    }
     const id = el.id ? `#${el.id}` : '';
     const cls = el.classList.length ? '.' + Array.from(el.classList).join('.') : '';
     this.paint(boxModel(el), config, `${el.localName}${id}${cls}`);
@@ -185,9 +193,6 @@ class Highlighter {
       [model.content, color(config.contentColor, 'transparent')],
     ];
     for (const [q, fill] of boxes) layer.appendChild(this.quad(q, fill));
-    // Chrome outlines the content box only when asked (highlightFrame's contentOutlineColor).
-    if (config.contentOutlineColor)
-      layer.appendChild(this.quad(model.content, 'transparent', color(config.contentOutlineColor, '')));
 
     if (config.showInfo === true) {
       const label = document.createElement('div');
@@ -371,7 +376,11 @@ function hoverCalls(ctx: Context, el: Element, config: Config): DrawCall[] {
   return calls;
 }
 
-export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOverlayLoader | undefined) {
+export function registerOverlay(
+  ctx: Context,
+  loadInspectorOverlay: InspectorOverlayLoader | undefined,
+  loadAccessibility: AccessibilityLoader | undefined
+) {
   const { session, nodes } = ctx;
   // Like Chrome's highlight, a grid container's grid when the config asks for it: the deprecated
   // cssGridColor first, as dashed lines of that color, else gridHighlightConfig.
@@ -402,7 +411,10 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
   };
   const endWindowControls = () => showWindowControls([]);
   session.onReset(endWindowControls);
-  const highlighter = new Highlighter((el, config) => gridDrawing.draw(el ? hoverCalls(ctx, el, config) : []));
+  const highlighter = new Highlighter((el, config) =>
+    gridDrawing.draw(!el ? [] : config.frame ? [frameHighlightCall(el, config.frame)] : hoverCalls(ctx, el, config))
+  );
+  const accessibility = frameAccessibility(ctx, loadAccessibility);
   registerMergedHighlights(ctx, {
     overlay: (kind, el, config) => (kind === 'isolated' ? null : overlayData(ctx, kind, el, config)),
     hover: (el, config) => hoverCalls(ctx, el, config),
@@ -619,15 +631,20 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
       const owner = frameOwner(params.frameId);
       showTool();
       endWindowControls();
-      const none = { r: 0, g: 0, b: 0, a: 0 };
-      if (owner)
+      // The top frame's picks the inspect tool anew, which takes the highlight away.
+      if (!owner) return void highlighter.hide();
+      const generation = highlighter.generation;
+      return accessibility(owner).then(info => {
+        // Hidden or highlighted again meanwhile: that later command stands, as in Chrome.
+        if (highlighter.generation !== generation) return;
         highlighter.element(owner, {
-          marginColor: none,
-          borderColor: none,
-          paddingColor: none,
-          contentColor: params.contentColor ?? none,
-          contentOutlineColor: params.contentOutlineColor,
+          frame: {
+            contentColor: params.contentColor,
+            contentOutlineColor: params.contentOutlineColor,
+            accessibility: info,
+          },
         });
+      });
     },
 
     setShowViewportSizeOnResize: (params: Protocol.Overlay.SetShowViewportSizeOnResizeRequest) =>
