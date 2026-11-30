@@ -338,9 +338,12 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
         : config.gridHighlightConfig;
     const calls: DrawCall[] = [];
     const highlight = el && grid ? gridHighlight(el, grid, ctx.declaredValue) : null;
-    if (highlight) calls.push(['drawGridHighlight', highlight]);
-    // A flex container's and a flex item's parts, as Chrome's drawHighlight draws them after the grid.
+    // A flex container's and a flex item's parts, which Chrome's drawHighlight draws after the grid.
+    // With them the grid goes into the same call: drawHighlight clears what is under the element's
+    // content box first, a grid drawn before it included.
     const flex = el ? flexHighlightCall(el, config) : null;
+    if (flex && highlight) Object.assign(flex[1] as object, { gridInfo: [highlight] });
+    else if (highlight) calls.push(['drawGridHighlight', highlight]);
     if (flex) calls.push(flex);
     // The container outline, which the Styles pane asks for on hovering a container link.
     const container = config.containerQueryContainerHighlightConfig;

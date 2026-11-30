@@ -53,7 +53,7 @@ const PAGE = `<style>
 <div id=webkit style="display:-webkit-box;width:200px"><b>1</b><b>2</b></div>
 <div id=items class=x style="height:60px"><b id=basis style="flex:1 1 50px">1</b><b id=width
   style="width:70px;padding:5px;border:2px solid">2</b><b id=border style="box-sizing:border-box;flex:0 0 80px;padding:6px">3</b><b
-  id=content>c</b><b id=percent style="flex:1">p</b><b id=em style="width:calc(10px + 2em)">e</b><div id=both class=x
+  id=content>c</b><b id=percent style="flex:1">p</b><b id=em style="width:calc(10px + 2em)">e</b><div id=gridItem style="display:grid;grid-template-columns:20px 20px;gap:4px;flex:0 0 60px;border:2px solid"><i>a</i><i>b</i></div><div id=both class=x
   style="flex:0 0 60px">n</div></div>`;
 
 setUpAndTearDown(
@@ -229,12 +229,19 @@ test("a flex item's base size is Blink's: given by the styles, or {} when its co
 
 const purple = (a: number) => ({ r: 127, g: 32, b: 210, a });
 const none = { r: 0, g: 0, b: 0, a: 0 };
-/** What DevTools sends for a hovered node (OverlayModel's `all` mode), less the boxes' colors. */
+/** What DevTools sends for a hovered node (OverlayModel's `all` mode), less the boxes' colors and grid labels. */
 const HOVER: Protocol.Overlay.HighlightConfig = {
   contentColor: none,
   paddingColor: none,
   borderColor: none,
   marginColor: none,
+  gridHighlightConfig: {
+    gridBorderColor: purple(1),
+    rowLineColor: purple(1),
+    columnLineColor: purple(1),
+    rowGapColor: purple(0.3),
+    columnGapColor: purple(0.3),
+  },
   flexContainerHighlightConfig: {
     containerBorder: { color: purple(1), pattern: 'dashed' },
     itemSeparator: { color: purple(1), pattern: 'dotted' },
@@ -255,7 +262,7 @@ const HOVER: Protocol.Overlay.HighlightConfig = {
 const shot = async (): Promise<Pixels> => decodePng(new Uint8Array(await t.page.screenshot({ type: 'png' })));
 
 test("highlightNode draws a flex container's and a flex item's parts as Chrome does", async () => {
-  for (const id of ['pseudo', 'reverse', 'base', 'text2', 'basis', 'width', 'both']) {
+  for (const id of ['pseudo', 'reverse', 'base', 'text2', 'basis', 'width', 'both', 'gridItem']) {
     await t.chrome.send('Overlay.highlightNode', { nodeId: await nodeId(t.chrome, id), highlightConfig: HOVER });
     await frames();
     const chrome = await shot();
