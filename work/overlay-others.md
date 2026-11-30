@@ -52,11 +52,11 @@
 | | `….cx`、`….cy`、`….radius` | 支持（circle，按视口坐标） | `tools.ts:194-198` |
 | | `….contentColor`（缺省黑） | 支持 | `tools.ts:184` |
 | `setShowWindowControlsOverlay` | `windowControlsOverlayConfig`（可选；`showCSS`、`selectedPlatform`、`themeColor` 都必填） | 部分：校验必填与类型（-32602），结束当前高亮与审查模式，返回成功，同 Chrome；不画标题栏（已记 roadmap，留给绘制层） | `overlay.ts` 的 `setShowWindowControlsOverlay`、`checkWindowControls` |
-| `highlightFrame`（协议标为 deprecated） | `frameId` | 支持：未知报「Invalid frame id」（有对照测试）；顶层 frame 什么也不画 | `overlay.ts:296-307, 442-454` |
-| | `contentColor` | 支持 | `overlay.ts:451` |
-| | `contentOutlineColor` | 支持：1px CSS outline，画在盒外 | `overlay.ts:161-162, 176-181` |
-| `highlightNode`、`setInspectMode` | `highlightConfig.containerQueryContainerHighlightConfig` | 忽略（Styles 面板悬停容器链接时发；容器虚线框已记 roadmap，留给绘制层） | `overlay.ts:150-174` |
-| `disable` | — | 清掉上面全部常驻层 | `overlay.ts:433-438`，`tools.ts:381-386` |
+| `highlightFrame`（协议标为 deprecated） | `frameId` | 支持：未知报「Invalid frame id」（有对照测试）；顶层 frame 什么也不画 | `overlay.ts:308-319, 442-454` |
+| | `contentColor` | 支持 | `overlay.ts:474` |
+| | `contentOutlineColor` | 支持：1px CSS outline，画在盒外 | `overlay.ts:171-172, 176-181` |
+| `highlightNode`、`setInspectMode` | `highlightConfig.containerQueryContainerHighlightConfig` | 忽略（Styles 面板悬停容器链接时发；容器虚线框已记 roadmap，留给绘制层） | `overlay.ts:160-184` |
+| `disable` | — | 清掉上面全部常驻层 | `overlay.ts:456-461`，`tools.ts:381-386` |
 | `DOM.getContainerForNode`（`pdl/DOM.pdl:775-785`） | `nodeId`、`containerName`、`physicalAxes`、`logicalAxes`、`queriesScrollState`、`queriesAnchored` | 支持：与 Chrome 159 实测一致（有对照测试，含并入的沙箱 iframe），overlay-errors 已做 | `agent/core/style/container-query.ts` 的 `containerFor`，`agent/domains/dom/dom.ts` 的 `getContainerForNode` |
 | `DOM.getQueryingDescendantsForContainer`（`pdl/DOM.pdl:787-795`） | `nodeId` | 未注册（前端不调） | 同上 |
 
@@ -96,7 +96,7 @@
 
 ### 框架（highlightFrame）
 - Chrome：<待实测>（C++，待对照源码）。早先实测（提交 915d7b39 的说明，版本未记）：顶层 frame 什么也不画；未知 id 报「Invalid frame id」（有对照测试，`overlay/overlay-tools.conformance.test.ts:115`）。要测：带不带信息标签；对顶层 frame 调用时清不清已有的高亮；outline 的线宽和位置。叠加层 JS 一侧：有 `elementInfo` 才画标签（`io/tool_highlight.ts:185-186`），路径描边线宽 2（`io/tool_highlight.ts:151` 调 `io/highlight_common.ts:276-298`）
-- 我们：给 owner 元素的 content box 填色（另三个盒透明），content outline 用 1px 的 CSS outline，画在盒外（`overlay/overlay.ts:176-181`）；不带标签（442-454 行没给 `showInfo`）；顶层 frame 什么也不画，但之前的高亮也不清（446 行只在有 owner 时画）。协议已把它标为 deprecated（`pdl/Overlay.pdl:363-374`）
+- 我们：给 owner 元素的 content box 填色（另三个盒透明），content outline 用 1px 的 CSS outline，画在盒外（`overlay/overlay.ts:186-191`）；不带标签（442-454 行没给 `showInfo`）；顶层 frame 什么也不画，但之前的高亮也不清（446 行只在有 owner 时画）。协议已把它标为 deprecated（`pdl/Overlay.pdl:363-374`）
 - 用户可感知：入口是 Sources 面板 Page 树里悬停 frame 节点（`fe/panels/sources/NavigatorView.ts:1515-1525`，颜色为 PageHighlight.Content、ContentOutline，`fe/core/sdk/OverlayModel.ts:1074-1080`）。与 Chrome 的差别 <待实测>
 - 能否做、成本：能，小（估计 10–20 行）
 - 做错的代价：低
@@ -109,7 +109,7 @@
 - 我们：
   - `Shapes` 只有轴对齐的矩形，各盒都取外接矩形（`overlay/tools.ts:17-21, 42-67`），旋转、倾斜的元素画成外接矩形
   - SVG 描边默认 1px，坐标不取整、不平移半像素；dotted 当 dashed，画成「3 3」（45-57、63-66 行）
-  - 形状只写表现属性（fill、stroke），页面 CSS 里针对 rect、path、line 的规则会盖过它们（45-61 行；highlightNode 的 `quad()` 用内联样式防了这一点，`overlay/overlay.ts:192-200`）
+  - 形状只写表现属性（fill、stroke），页面 CSS 里针对 rect、path、line 的规则会盖过它们（45-61 行；highlightNode 的 `quad()` 用内联样式防了这一点，`overlay/overlay.ts:202-210`）
   - 只要有任一常驻层（包括铰链、刘海这种不动的），每帧都重算一遍（289-293、355 行）
 - 用户可感知：<待实测>
 - 能否做、成本：能，小（估计 20–40 行）：形状改用内联样式，线宽、点线、取整照 Chrome，需要时画四边形，静止时不空转。`Shapes` 与 grid、flex 共用：overlay-flex 卡的「线型与线条位置」、overlay-grid 卡的「边框、背景的范围与像素对齐」「变换与缩放」是同一处代码，宜只做一次，谁先做谁改

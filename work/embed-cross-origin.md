@@ -32,7 +32,7 @@
   - 没有对照：`scrollIntoViewIfNeeded` 经 `frameElement` 往外滚（`cdp-agent/core/frames/geometry.ts:214-220,403-423`）；shadow 树里的见差异 3
 - 同域 `<object>`：有 `contentWindow`/`contentDocument`，与 iframe 同路；显示图片的不建 frame（`page-object-embed.conformance.test.ts:74-81`）
 - 跨域 `<object>`：`contentWindow` 跨域可取，`ownerOfWindow` 认得出（`cdp-agent/frame-owners.ts:31-34`），按代码会链接成子目标、DOM 带 `frameId`（`cdp-agent/core/nodes/nodes.ts:23-24,401-405`）。但链接相关测试（`frame-links/frame-links.test.ts`、`cdp-agent/core/frames/oopif.conformance.test.ts` 等）只用 iframe，跨域 `<object>` 没有测试，Chrome 侧也没实测；按下聚焦见差异 4
-- 链接之后的环节不分 owner 种类：Target 域通告与 URL（`srcOf` 按 `sourceAttribute` 读 embed 的 `src`，`cdp-agent/domains/target/target.ts:81-89,155-173,391-400`），换文档时保留目标（听元素的 `load`，`cdp-agent/core/frames/child-targets.ts:228-243`），输入转发的坐标（`cdp-agent/domains/input/input.ts:143-157`），滚动映射（`geometry.ts:227-234,398-401`），`Overlay.highlightFrame` 找元素（`cdp-agent/domains/overlay/overlay.ts:296-308`）。跨域 embed 卡在最前面：认不出窗口
+- 链接之后的环节不分 owner 种类：Target 域通告与 URL（`srcOf` 按 `sourceAttribute` 读 embed 的 `src`，`cdp-agent/domains/target/target.ts:81-89,155-173,391-400`），换文档时保留目标（听元素的 `load`，`cdp-agent/core/frames/child-targets.ts:228-243`），输入转发的坐标（`cdp-agent/domains/input/input.ts:143-157`），滚动映射（`geometry.ts:227-234,398-401`），`Overlay.highlightFrame` 找元素（`cdp-agent/domains/overlay/overlay.ts:308-320`）。跨域 embed 卡在最前面：认不出窗口
 - 前端：带 `frameId`、无 `contentDocument` 的 `EMBED`、`IFRAME`、`OBJECT`、`FENCEDFRAME` 节点，都会去要子目标的文档来嫁接（`front_end/core/sdk/DOMModel.ts:320-328`；打包前端 REVISION 3d485675，本地检出 `devtools-frontend.ignore/devtools-frontend` 是同一提交）
 
 ## 实测结果（Q1–Q8）
@@ -61,7 +61,7 @@
   - DOM：`isCrossOrigin` 要先找到窗口（`cdp-agent/core/nodes/nodes.ts:23-24`），所以 embed 节点不带 `frameId`（`nodes.ts:401-405`），与显示图片的 embed 分不出；`DOM.getFrameOwner` 也找不到它（`cdp-agent/domains/dom/dom.ts:416-429`）。未链接的跨域 iframe 则仍带 `frameId`
   - 子目标：没有链接，Target 域不通告（`cdp-agent/domains/target/target.ts:391-400`）
   - 输入：父会话落在它上面的鼠标事件，在父页对 `<embed>` 元素合成派发（`cdp-agent/domains/input/input.ts:261-274` 之后的分支），与未链接的跨域 iframe 相同
-  - 叠加层：`Overlay.highlightFrame` 找元素不分种类（`cdp-agent/domains/overlay/overlay.ts:296-308`），但前端拿不到它的 frame id；子页没有会话，里面的高亮、检查无从谈起
+  - 叠加层：`Overlay.highlightFrame` 找元素不分种类（`cdp-agent/domains/overlay/overlay.ts:308-320`），但前端拿不到它的 frame id；子页没有会话，里面的高亮、检查无从谈起
   - 截图：截图与 screencast 代码不区分 frame owner（`cdp-agent/domains/page/screenshot.ts`、`render.ts`），与跨域 iframe 相同，不属本卡
 - 用户可感知：<待实测>。按代码，我们这边：Elements 里这个 embed 展不开；Console 的上下文里没有它，它的日志、请求、源码不进父页的 DevTools；子页若配了自己的前端，F12 按钮一直在（链接时才藏，`frame-links/frame-links.test.ts:330`）
 - 能否做、成本：部分能（「方案评估」B）：每个文档至多一个跨域 embed 时可以确定认出；多个时，页面 JS 没有不扰动页面的确定办法（A、C–E）。改动都在 bundle，不涉及探针体积；量中等：`parent.ts` 的 hello 与 ping、`contentWindowOf` 取认出的窗口、`input.ts` 按下聚焦，加两源测试页与对照测试

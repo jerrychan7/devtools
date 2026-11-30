@@ -47,7 +47,7 @@
 | `LineStyle.pattern` | | | 常驻：包画，dashed `3 3`、dotted `2 2` 同 Chrome |
 | `BoxStyle.fillColor` / `hatchColor` | | | 常驻：包画；悬停：没有实现 |
 
-`FlexItemHighlightConfig` 只在 `HighlightConfig` 里有，`setShowFlexOverlays` 的配置只含 `flexContainerHighlightConfig`（`Overlay.pdl:200`）。`HighlightConfig.flexContainerHighlightConfig` 与 `flexItemHighlightConfig` 我们整个忽略：悬停只画四个盒子和尺寸标签（`overlay.ts:150-174`）。
+`FlexItemHighlightConfig` 只在 `HighlightConfig` 里有，`setShowFlexOverlays` 的配置只含 `flexContainerHighlightConfig`（`Overlay.pdl:200`）。`HighlightConfig.flexContainerHighlightConfig` 与 `flexItemHighlightConfig` 我们整个忽略：悬停只画四个盒子和尺寸标签（`overlay.ts:160-184`）。
 
 ## 差异
 
@@ -147,9 +147,9 @@
 
 ### 悬停高亮里的 flex 容器（HighlightConfig.flexContainerHighlightConfig）
 - Chrome：<待实测>。源码：悬停高亮用和常驻层同一个 `drawLayoutFlexContainerHighlight` 画 flex 容器（`inspector_overlay/tool_highlight.ts:197-201`）。前端在 Elements 悬停节点和 inspect 模式下发 `all` 配置（`front_end/core/sdk/OverlayModel.ts:332, 348, 573, 622-651`：容器框 dashed、项 dotted、行 dashed，四种空白都给斜线加填充，颜色是紫色 `rgb(127 32 210)`，填充 0.3、斜线 0.8 的不透明度，`front_end/core/common/Color.ts:2440, 2456, 2458-2459`）；Styles 窗格悬停 `gap` 系、`justify-content`、`align-content`、`align-items` 时发对应的子集（`front_end/panels/elements/StylesSidebarPane.ts:167-180`，`OverlayModel.ts:695-782`）。
-- 我们：`highlightNode` / `setInspectMode` 只画四个盒子和尺寸标签（`overlay.ts:150-174`），`flexContainerHighlightConfig` 整个被忽略。
+- 我们：`highlightNode` / `setInspectMode` 只画四个盒子和尺寸标签（`overlay.ts:160-184`），`flexContainerHighlightConfig` 整个被忽略。
 - 用户可感知：<待实测>。Elements 面板里悬停任一 flex 容器都会触发，比常驻层常见得多。
-- 能否做、成本：能（估计），复用常驻层的 flex 绘制；悬停层用 div 加 polygon（`overlay.ts:176-204`），常驻层用 SVG 字符串（`tools.ts:42-67`），要把 flex 绘制抽成两边都能用的形式，约 40–60 行，另加对照测试；不进探针。
+- 能否做、成本：能（估计），复用常驻层的 flex 绘制；悬停层用 div 加 polygon（`overlay.ts:186-214`），常驻层用 SVG 字符串（`tools.ts:42-67`），要把 flex 绘制抽成两边都能用的形式，约 40–60 行，另加对照测试；不进探针。
 - 做错的代价：低。
 - 推荐：做，并入本卡（初步），理由：同一套绘制，又是用户最常看到的 flex 可视化。
 - 处理：已拍板（并入本卡）
@@ -157,7 +157,7 @@
 
 ### 悬停高亮里的 flex 项（HighlightConfig.flexItemHighlightConfig）
 - Chrome：<待实测>。源码：节点是 flex 项、又不是带非空容器配置的 flex 容器时才画（`inspector_overlay/tool_highlight.ts:209-223`）：从项（按 `boxSizing` 取内容盒或边框盒，`:217`）的主轴起点取 `baseSize` 长的框，`baseSizeBox` 填充或画斜线、`baseSizeBorder` 描边（`inspector_overlay/highlight_flex_common.ts:70-106`）；再从基准框末端的中点到项末端的中点画 1px 的线和 5px 的箭头，两点重合就不画（`:108-174`）。基准框的斜线角度按源码约为 -42.6° 而不是 -45°（`:101` 把弧度传给了按度数旋转的 `hatchFillPath`，`inspector_overlay/highlight_common.ts:66, 194`）。前端在 `all`（`front_end/core/sdk/OverlayModel.ts:653-664`）和 Styles 窗格悬停 `flex` / `flex-basis` / `flex-grow` / `flex-shrink`（flexibility，`:784-797`）时发。`baseSize`、`boxSizing` 由 C++ 端给，待对照源码。
-- 我们：忽略（`overlay.ts:150-174`）。
+- 我们：忽略（`overlay.ts:160-184`）。
 - 用户可感知：<待实测>；悬停 flex 项时。
 - 能否做、成本：部分能（估计）。`flex-basis` 是确定长度，或是 `auto` 而主轴的 `width` / `height` 是确定长度时，能从计算样式算出；由内容决定的基准尺寸（`flex-basis: content`，或 `auto` 配 `width: auto`）JS 拿不到，要临时改样式或克隆节点去量，页面能察觉（MutationObserver、自定义元素构造、图片加载）；不进探针。
 - 做错的代价：只画算得出的部分：低；用改页面的办法去量：高（页面看得见的副作用）。
