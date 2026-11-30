@@ -303,3 +303,83 @@ test('the snapport leaves out the scrollbars there are, not the gutters scrollba
     await set(false);
   }
 });
+
+/** Each container, with `style` added to {@link STYLE}'s and a large area, against Chrome's on its own. */
+async function eachLikeChrome(styles: string[]) {
+  const set = (style: string | null) =>
+    t.page.evaluate(style => {
+      for (const el of document.querySelectorAll('.c')) el.classList.toggle('hide', style !== null);
+      document.getElementById('one')?.remove();
+      if (style !== null)
+        document.body.insertAdjacentHTML(
+          'beforeend',
+          `<div id=one class=c style="left:20px;top:20px;scroll-padding:10%;${style}"><i style="scroll-snap-align:start;width:400px;height:400px;margin:0"></i></div>`
+        );
+    }, style);
+  for (const style of styles) {
+    await set(style);
+    try {
+      const { covered, missed } = await compare(persistent(['#one']), 1);
+      assert.ok(covered > 500, `${style}: Chrome's overlay covers ${covered} pixels`);
+      assert.ok(missed < covered / 100, `${style}: ${missed} of the ${covered} pixels differ`);
+    } finally {
+      await set(null);
+    }
+  }
+}
+
+test('vertical writing: the scrollbars and both-edge gutters left out as in Chrome', () =>
+  eachLikeChrome([
+    'writing-mode:vertical-rl',
+    'writing-mode:vertical-lr',
+    'writing-mode:vertical-rl;direction:rtl',
+    'writing-mode:vertical-rl;overflow:auto;scrollbar-gutter:stable both-edges',
+    'writing-mode:vertical-lr;overflow:auto;scrollbar-gutter:stable both-edges',
+    'writing-mode:vertical-rl;overflow:auto;scrollbar-gutter:stable',
+  ]));
+
+// The client box's size is rounded: the fraction of a pixel it falls short of the padding box by is no scrollbar.
+test('a container of fractional size: no fraction of a pixel taken for scrollbars', () =>
+  eachLikeChrome([
+    'scrollbar-width:none;left:20.3px;top:20.6px;width:200.4px;height:150.7px',
+    'scrollbar-width:none;left:20.5px;top:20.5px;width:200.6px;height:150.3px;border-width:2.4px',
+    'overflow:auto;left:20.3px;top:20.6px;width:200.4px;height:150.7px',
+    'left:20.3px;top:20.6px;width:200.4px;height:150.7px',
+    'overflow:auto;scrollbar-gutter:stable both-edges;left:20.7px;top:20.2px;width:200.6px;height:150.2px',
+  ]));
+
+test("the root's overlay with the viewport's scrollbars: the snapport and the padding box inside them", async () => {
+  const set = (html: string, body: string) =>
+    t.page.evaluate(
+      (html, body) => {
+        document.documentElement.style.cssText = html;
+        document.body.style.cssText = body;
+        for (const el of document.querySelectorAll('.c')) el.classList.toggle('hide', !!html);
+        document.getElementById('root-areas')?.remove();
+        if (html)
+          document.body.insertAdjacentHTML(
+            'beforeend',
+            `<div id=root-areas><i style="scroll-snap-align:start;margin:100px"></i><div style="height:2000px"></div></div>`
+          );
+      },
+      html,
+      body
+    );
+  const snap = 'scroll-snap-type:y mandatory;scroll-padding:10%';
+  // A scrollbar down; down and across, the root with a border; none, the body's hidden overflow
+  // being the viewport's.
+  for (const [html, body] of [
+    [snap, ''],
+    [`${snap};border:7px solid #ccc`, 'width:2000px'],
+    [snap, 'overflow:hidden'],
+  ] as const) {
+    await set(html, body);
+    try {
+      const { covered, missed } = await compare(persistent(['html']), 1);
+      assert.ok(covered > 3000, `${html} / ${body}: Chrome's overlay covers ${covered} pixels`);
+      assert.ok(missed < covered / 100, `${html} / ${body}: ${missed} of the ${covered} pixels differ`);
+    } finally {
+      await set('', '');
+    }
+  }
+});
