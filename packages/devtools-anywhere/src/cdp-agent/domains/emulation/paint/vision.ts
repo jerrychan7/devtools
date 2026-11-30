@@ -82,9 +82,10 @@ function create(doc: Document): Mask {
   // The mask lives in a shadow root (top-layer.ts): the page does not see its toggle events.
   const set = (el: Element, name: string, value: string) => Reflect.apply(natives.setAttr, el, [name, value]);
   const mask = doc.createElement('div');
-  const layer = createTopLayer(doc, mask, 'vision');
+  // Closed: the page is not to reach the mask (the overlays' are open, for the tests).
+  const layer = createTopLayer(doc, mask, 'vision', 'closed');
   set(layer.host, 'inert', '');
-  const root = layer.host.shadowRoot as ShadowRoot;
+  const root = layer.popover.parentNode as ShadowRoot;
   const style = doc.createElement('style');
   const css = doc.createElement('style');
   css.textContent = MASK_STYLE;

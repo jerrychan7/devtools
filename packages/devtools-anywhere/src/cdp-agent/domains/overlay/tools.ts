@@ -269,7 +269,8 @@ function dragHandle(event: PointerEvent, handles: Handle[], onDrag: () => void) 
     },
     { capture: true, signal: stop.signal }
   );
-  addEventListener('pointerup', () => stop.abort(), { capture: true, signal: stop.signal });
+  for (const end of ['pointerup', 'pointercancel'])
+    addEventListener(end, () => stop.abort(), { capture: true, signal: stop.signal });
 }
 
 interface Tools {

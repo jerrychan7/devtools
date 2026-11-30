@@ -90,7 +90,7 @@ function listen(doc: Document) {
   // Also a layer the page took out of the document or moved, which is no longer shown.
   const observer = new natives.MO(records => {
     if (
-      [...layers.keys()].some(l => !l.host.isConnected || !isOpen(l.popover)) ||
+      [...layers.keys()].some(l => !l.host.isConnected || (hasTopLayer() && !isOpen(l.popover))) ||
       records.some(r => r.attributeName === 'open' && (r.target as HTMLDialogElement).open)
     )
       raise();
@@ -168,7 +168,12 @@ function raise(now = false) {
  * nothing. The page's styles reach the host alone: of what it gives the popover, the popover's own
  * style undoes the inherited properties, and the host's undoes its zoom. Not in the page yet.
  */
-export function createTopLayer(doc: Document, popover: HTMLElement, name: string): TopLayer {
+export function createTopLayer(
+  doc: Document,
+  popover: HTMLElement,
+  name: string,
+  mode: ShadowRootMode = 'open'
+): TopLayer {
   const set = (el: Element, attr: string, value: string) => Reflect.apply(natives.setAttr, el, [attr, value]);
   const host = doc.createElement('div');
   markOwn(host);
@@ -176,7 +181,7 @@ export function createTopLayer(doc: Document, popover: HTMLElement, name: string
   set(host, 'aria-hidden', 'true');
   host.style.cssText = 'display:contents!important;zoom:1!important';
   // The browser's attachShadow: the page's (or the probe's hook) would see the root.
-  const root = Reflect.apply(natives.attach, host, [{ mode: 'open' }]) as ShadowRoot;
+  const root = Reflect.apply(natives.attach, host, [{ mode }]) as ShadowRoot;
   if (hasTopLayer()) set(popover, 'popover', 'manual');
   root.append(popover);
   return { host, popover };
@@ -208,11 +213,17 @@ export function dropTopLayer(layer: TopLayer): void {
  * Undoes the zoom of the page's root on `popover`, which inherits it though it is in the top layer:
  * its own zoom becomes 1 over the root's. Called on each draw, as the page may change the root's.
  */
+/** The zoom each layer was given last. */
+const unzoomed = new WeakMap<HTMLElement, string>();
+
 export function unzoom(popover: HTMLElement): void {
   const root = popover.ownerDocument.documentElement as (HTMLElement & { currentCSSZoom?: number }) | null;
   const zoom = root?.currentCSSZoom ?? 1;
   const value = String(1 / (zoom > 0 ? zoom : 1));
-  if (popover.style.getPropertyValue('zoom') !== value) popover.style.setProperty('zoom', value, 'important');
+  // Against what was written last, not what the style reads back (rounded): no write each frame.
+  if (unzoomed.get(popover) === value) return;
+  unzoomed.set(popover, value);
+  popover.style.setProperty('zoom', value, 'important');
 }
 
 /**
