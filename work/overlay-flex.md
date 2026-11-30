@@ -4,7 +4,7 @@
 - 验收：
   - 新增 `packages/devtools-anywhere/src/cdp-agent/domains/overlay/overlay-flex.conformance.test.ts`（建议名，flex 专用）全绿：几何对照 Chrome 的高亮数据，线型与斜线对照截图像素（取法见「复现与截图」）
   - 常驻层的几何、像素对照与「非 flex 元素、非元素节点跳过」已在 `overlay-drawing.conformance.test.ts`（overlay-drawing 卡建立），本卡在那里或新文件里补用例；`overlay-tools.conformance.test.ts` 已不含 flex
-  - 悬停高亮（`overlay.ts` 的 Highlighter，仍是 div/SVG）的 flex 部分另建对照；是否也改由包画（`setOverlay('highlight')` + `drawHighlight`），开工时定
+  - 悬停高亮（`overlay.ts` 的 Highlighter，盒子仍是 div/SVG）的 flex 部分另建对照。overlay-grid 卡（2026-11-30）已让悬停的 grid 由包画：Highlighter 把元素和配置交给第二个绘制层（`registerOverlay` 里的 `gridDrawing`，`OverlayDrawing(…, 'overlay-highlight-drawing', above=true)`，插在高亮层之后，用常驻模式的 `drawGridHighlight`）；flex 可在同一回调里按 `flexContainerHighlightConfig` 再推一条 `drawFlexContainerHighlight`，对照做法见 `overlay-grid.conformance.test.ts` 的 highlightNode 用例
 - 状态：待最终审查
 - 负责会话：overlay-flex（bold-roentgen-a4ff8d）
 - 基准版本：159.0.8154.13（本次读码所据，devtools-frontend REVISION `3d485675`；实测开工时若前端已升级，按 README 改）
@@ -48,7 +48,7 @@
 | `LineStyle.pattern` | | | 常驻：包画，dashed `3 3`、dotted `2 2` 同 Chrome |
 | `BoxStyle.fillColor` / `hatchColor` | | | 常驻：包画；悬停：没有实现 |
 
-`FlexItemHighlightConfig` 只在 `HighlightConfig` 里有，`setShowFlexOverlays` 的配置只含 `flexContainerHighlightConfig`（`Overlay.pdl:200`）。`HighlightConfig.flexContainerHighlightConfig` 与 `flexItemHighlightConfig` 我们整个忽略：悬停只画四个盒子和尺寸标签（`overlay.ts:150-174`）。
+`FlexItemHighlightConfig` 只在 `HighlightConfig` 里有，`setShowFlexOverlays` 的配置只含 `flexContainerHighlightConfig`（`Overlay.pdl:200`）。`HighlightConfig.flexContainerHighlightConfig` 与 `flexItemHighlightConfig` 我们整个忽略：悬停只画四个盒子和尺寸标签（`overlay.ts:160-184`）。
 
 ## 差异
 
@@ -72,26 +72,25 @@
 - 决定：按 Chrome 实测实现。
 
 ### flex 容器的认定与取的盒子
-- Chrome（实测）：`-webkit-box` 不是；`display: flex` 的 `img`、`input`、`fieldset` 不是；`<button style="display:flex">` 是，项是它的子元素；经典滚动条：Blink 的内容盒扣掉滚动条条带（overlay-scroll-snap 会话实测，`layout_box.cc` 的 PhysicalContractedBoxRect；本会话早先的「不缩小」结论无效，测试浏览器默认 `--hide-scrollbars`）；`margin: auto` 的项框占满剩余空间（计算样式给的就是用值）；`<select style="display:flex">` 是容器，唯一的项在它的 UA shadow 树里。
+- Chrome（实测）：`-webkit-box` 不是；`display: flex` 的 `img`、`input`、`fieldset` 不是；`<button style="display:flex">` 是，项是它的子元素；经典滚动条：Blink 的内容盒扣掉滚动条条带（`layout_box.cc` 的 PhysicalContractedBoxRect，显示滚动条后实测；早先「不缩小」的结论是测试浏览器隐藏滚动条所致）；`margin: auto` 的项框占满剩余空间（计算样式给的就是用值）；`<select style="display:flex">` 是容器，唯一的项在它的 UA shadow 树里。
 - 我们：除 `<select>` 外一致（4c36dad6）；`<select>` 的项页面拿不到，画出容器、没有项，写进 limitations（cd8e400d）。
 - 决定：按 Chrome 实测实现；`<select>` 做不到。
 
 ### 悬停高亮里的 flex 容器（HighlightConfig.flexContainerHighlightConfig）
 - Chrome（实测）：与常驻层同一画法，画在盒子之上。
-- 我们：Highlighter 把元素、配置和盒模型交给 `highlights/flex-highlight.ts`，由包的 highlight 叠加层（`drawHighlight`）在自己的 iframe 里画，iframe 在高亮层之上；隐藏、换目标、改画矩形时去掉。DevTools 悬停（`all`）配置下与 Chrome 截图逐像素对照，差异 0–34 像素（e32b3998）。
+- 我们：Highlighter 把元素、配置和盒模型交给 `highlights/flex-highlight.ts`，由统一悬停绘制层（包的 highlight 叠加层）以 `drawHighlight` 画在高亮层之上；隐藏、换目标、改画矩形时去掉。DevTools 悬停（`all`）配置下与 Chrome 截图逐像素对照，差异 0–34 像素（60a448dd）。
 - 决定：并入本卡（用户 2026-11-30）。
 
 ### 悬停高亮里的 flex 项（HighlightConfig.flexItemHighlightConfig）
 - Chrome（实测）：`baseSize` 取 `flex-basis` 的 px 计算值，`auto` 时取主轴 `width` / `height` 的 px 计算值，不受 min/max 与伸缩影响；百分比、`calc` 含百分比、`content`、`fit-content`、`max-content` 等由内容决定的，整个给 `{}`（不画）；`boxSizing` 随 `box-sizing`；既是容器又带容器配置时不画项。
-- 我们：照此实现（`computedStyleMap` 取计算值，不改页面），原先担心的「要改样式去量」不需要：Chrome 自己对内容决定的情况也不画（e32b3998）。
+- 我们：照此实现（`computedStyleMap` 取计算值，不改页面），原先担心的「要改样式去量」不需要：Chrome 自己对内容决定的情况也不画（60a448dd）。
 - 决定：并入本卡（用户 2026-11-30）；无需拍板。
 
 ## 进度
 
-- 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0（与 overlay-grid 的钩子合并见下）。
+- 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0。
 - 卡住：无
 - 复审（2026-11-30）：正确性、生命周期与 Chrome 对照、文档与提交三个角度。返工 b6054037、3412a3b3、634f4822（第二轮复审的三点；测试通过，未再派审）（flat tree／shadow DOM、项按布局位置不含自身 transform 与 relative 偏移、单行只有一行、scale(0) 容器、字体度量缓存）、b2ae9d77（文档）。未改、原来就有的：元素被移除后高亮层（盒子与 flex 层）停在原处直到下次高亮；页面删掉高亮的 div 层后重建时，盒子层会排到 flex iframe 之后（同 z-index，盒子盖住 flex 线），正常路径不触发。
-- 滚动条：容器框已按 offset/client 尺寸扣掉经典滚动条（rtl 在左），但本分支的测试浏览器隐藏滚动条，没有对照测试；overlay-scroll-snap 分支的 c09fa544 让 launch 接受 `ignoreDefaultArgs`，合入后应在 `overlay-flex.conformance.test.ts` 补一例有经典滚动条的容器。
-- 合并提示（overlay-top-layer，分支 claude/overlay-top-layer-f4bd40，未合入）：它把 `OverlayDrawing` 的位置参数改成顶层层级 `rank`（core/top-layer.ts），各层改为 shadow host 里的 popover。本卡的 `overlay: 'highlight'` iframe 合并后应改用该层级排在高亮层之上；`overlay-flex.conformance.test.ts` 按属性找 `overlay-highlight-flex` 层的断言，要改成取 `?.shadowRoot?.firstElementChild`。
-- 合并提示（给主会话）：建议合并后让 grid 与 flex 共用一个 'highlight' 模式的 drawing，一次 drawHighlight 同时传 gridInfo 与 flexInfo，叠放顺序才与 Chrome 一致，也只加载一份包。overlay-grid 卡的 3f87cc96 也给 Highlighter 和 OverlayDrawing 加了钩子（grid 用构造参数 `above`、本卡用 `overlay` 字段与 `Highlighter.flex`），cherry-pick 时 `overlay.ts`、`drawing.ts` 会冲突，宜合成一个钩子。
-- 已完成：实测与对照测试（overlay-flex.conformance.test.ts）；ad890b82 项与基线；e32b3998 悬停里的 flex；4c36dad6 容器认定；cd8e400d limitations；091c4ab1 CHANGELOG 与 roadmap。
+- 滚动条：容器框按 offset/client 尺寸扣掉经典滚动条（clientLeft 超出左边框的部分在左，其余在右，横向在底），有显示滚动条的对照测试（普通、rtl、both-edges gutter）；scroll-snap 顺序用例的 flex 容器不再用 `overflow: hidden` 绕开。
+- 合并（2026-11-30）：按主会话要求 rebase 到 dev/0.6.0（含 overlay-grid、overlay-top-layer、overlay-container-query、overlay-scroll-snap）。悬停的 flex 部分不再单独开 iframe：并入 `registerOverlay` 里统一的悬停绘制层（`overlay-highlight-drawing`，`RANK.highlightDrawing`），该层改跑包的 highlight 叠加层（`OverlayDrawing` 末参 `'highlight'`），grid、容器框的调用照旧转给同一份代码，flex 以 `drawHighlight` 排在 grid 之后。
+- 已完成：实测与对照测试（overlay-flex.conformance.test.ts）；ad890b82 项与基线；60a448dd 悬停里的 flex；4c36dad6 容器认定；cd8e400d limitations；091c4ab1 CHANGELOG 与 roadmap。
