@@ -44,30 +44,60 @@ function marginBox(style: CSSStyleDeclaration, width: number, height: number): B
  * Where an item is laid out, from where it is drawn: without its own transforms and relative
  * offset, which Blink's item boxes leave out (`m` maps its border box to the top viewport).
  */
-function layoutMatrix(m: DOMMatrix, style: CSSStyleDeclaration): DOMMatrix {
+function layoutMatrix(
+  m: DOMMatrix,
+  style: CSSStyleDeclaration,
+  width: number,
+  height: number,
+  rtl: boolean
+): DOMMatrix {
+  // A percentage of a translation is of the border box.
+  const length = (value: string, of: number) => (value.endsWith('%') ? (px(value) * of) / 100 : px(value));
   let own = new DOMMatrix();
   const [ox = 0, oy = 0] = style.transformOrigin.split(' ').map(px);
-  const [tx = 0, ty = 0] = style.translate === 'none' ? [] : style.translate.split(' ').map(px);
-  own = own.translate(ox, oy).translate(tx, ty);
+  const [tx = '0', ty = '0', tz = '0'] = style.translate === 'none' ? [] : style.translate.split(' ');
+  own = own.translate(ox, oy).translate(length(tx, width), length(ty, height), px(tz));
   if (style.rotate !== 'none') {
-    const angle = style.rotate.split(' ').pop() ?? '0deg';
-    // Only 2D rotations (`45deg`); an axis given in 3D is left as it is.
-    if (style.rotate.split(' ').length === 1)
-      own = own.rotate(px(angle) * (angle.endsWith('rad') ? 180 / Math.PI : angle.endsWith('turn') ? 360 : 1));
+    const parts = style.rotate.split(' ');
+    const angle = parts.pop() ?? '0deg';
+    const degrees = px(angle) * (angle.endsWith('rad') ? 180 / Math.PI : angle.endsWith('turn') ? 360 : 1);
+    // `45deg` and `z 45deg` turn in the plane; another axis, `x 1 0 0` and the like, in 3D.
+    const axis =
+      parts.length === 3 ? parts.map(Number) : parts[0] === 'x' ? [1, 0, 0] : parts[0] === 'y' ? [0, 1, 0] : [0, 0, 1];
+    own = own.rotateAxisAngle(axis[0], axis[1], axis[2], degrees);
   }
   if (style.scale !== 'none') {
-    const [sx = 1, sy = sx] = style.scale.split(' ').map(Number);
-    own = own.scale(sx, sy);
+    const [sx = 1, sy = sx, sz = 1] = style.scale.split(' ').map(Number);
+    own = own.scale(sx, sy, sz);
   }
   if (style.transform !== 'none') own = own.multiply(new DOMMatrix(style.transform));
   own = own.translate(-ox, -oy);
-  let layout = own.is2D && Math.abs(own.a * own.d - own.b * own.c) > 1e-9 ? m.multiply(own.inverse()) : m;
+  const inverse = own.inverse();
+  let layout = Number.isFinite(inverse.m11) ? m.multiply(inverse) : m;
   if (style.position === 'relative') {
-    const dx = style.left !== 'auto' ? px(style.left) : -px(style.right);
+    // Both given: the container's direction picks.
+    const dx = style.left !== 'auto' && (style.right === 'auto' || !rtl) ? px(style.left) : -px(style.right);
     const dy = style.top !== 'auto' ? px(style.top) : -px(style.bottom);
     layout = layout.translate(-dx, -dy);
   }
   return layout;
+}
+
+/** An HTML element's border box size from its used width and height, or null if unknown. */
+function exactSize(el: Element, s: CSSStyleDeclaration): { width: number; height: number } | null {
+  if (
+    s.display === 'inline' ||
+    !s.width.endsWith('px') ||
+    !s.height.endsWith('px') ||
+    el.namespaceURI !== 'http://www.w3.org/1999/xhtml'
+  )
+    return null;
+  const border = s.boxSizing === 'border-box';
+  const extra = (a: string, b: string, c: string, d: string) => (border ? 0 : px(a) + px(b) + px(c) + px(d));
+  return {
+    width: px(s.width) + extra(s.paddingLeft, s.paddingRight, s.borderLeftWidth, s.borderRightWidth),
+    height: px(s.height) + extra(s.paddingTop, s.paddingBottom, s.borderTopWidth, s.borderBottomWidth),
+  };
 }
 
 /** The bounds of a path's points, mapped through `m`. */
@@ -141,12 +171,15 @@ export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContaine
 
   const placed: Placed[] = flexChildren(el).map(child => {
     if (child.kind === 'element') {
-      const { m: placedAt, width, height } = borderBoxToTop(child.el);
-      const m = layoutMatrix(placedAt, child.style);
+      const placed = borderBoxToTop(child.el);
+      const placedAt = placed.m;
+      // The exact border box: a transformed item's is measured in whole pixels (offsetWidth).
+      const { width, height } = exactSize(child.el, child.style) ?? placed;
+      const m = layoutMatrix(placedAt, child.style, width, height, style.direction === 'rtl');
       const b = marginBox(child.style, width, height);
       const itemBorder = rectPath(m, b.left, b.top, b.right, b.bottom);
       const baseline = row
-        ? elementBaseline(child.el, child.style, m, width, height, alignmentOf(child.style, style))
+        ? elementBaseline(child.el, child.style, placedAt, width, height, alignmentOf(child.style, style))
         : 0;
       return { child, itemBorder, local: boundsOf(itemBorder, toLocal), baseline };
     }
