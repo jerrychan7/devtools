@@ -30,6 +30,9 @@ setUpAndTearDown(
       <div style="perspective:300px;perspective-origin:10% 20%;width:200px;height:120px"><div style="transform-style:preserve-3d;transform:rotateX(20deg);width:150px;height:100px"><div id="bm-preserve" style="width:60px;height:40px;transform:rotateY(30deg) translateZ(20px)"></div></div></div>
       <div style="transform:rotateX(30deg);width:150px;height:60px"><div id="bm-flat" style="width:60px;height:40px;transform:rotateY(30deg)"></div></div>
       <svg width="200" height="120" style="margin:5px;border:1px solid" viewBox="0 0 100 60"><g transform="translate(10 5)"><rect id="bm-svg-rect" x="5" y="6" width="30" height="20" stroke="black" stroke-width="4"/><circle id="bm-svg-circle" cx="60" cy="30" r="10" transform="rotate(30)"/></g></svg>
+      <div style="perspective:200px;width:150px;height:80px;margin:20px"><div style="width:60px;height:40px;margin:10px;transform:rotate(20deg)"><span id="bm-text-2d">text</span></div></div>
+      <div style="perspective:200px;width:150px;height:80px;margin:20px"><div style="width:60px;height:40px;margin:10px;transform:rotateY(35deg)"><span id="bm-text-3d">text</span></div></div>
+      <div style="width:90px;margin:10px;transform:rotate(-15deg) scale(1.3)"><p id="bm-text-wrap" style="margin:0">a few words that wrap over lines</p></div>
       <div style="width:120px;transform:rotate(10deg)"><span id="bm-inline" style="padding:2px;border:1px solid">some words that wrap over lines here</span></div>`
       )
     );
@@ -80,6 +83,27 @@ for (const id of [
     oq.quads.forEach((q, i) => close(q, cq.quads[i] ?? [], 'quad'));
   });
 }
+
+// A text node's quads are its line boxes, transformed with its ancestors: rotated in 2D, with
+// sides of different heights in 3D, one per line when it wraps.
+for (const id of ['bm-text-2d', 'bm-text-3d', 'bm-text-wrap'])
+  test(
+    `getContentQuads of a text node matches Chrome under a transformed ancestor: ${id}`,
+    // Card work/dom-text-quads-transformed.md.
+    { todo: 'text node quads under transforms' },
+    async () => {
+      const text = async (side: TestPage['chrome']) => {
+        const { node } = await side.send('DOM.describeNode', { nodeId: await nodeId(side, `#${id}`), depth: 1 });
+        const child = node.children?.[0];
+        assert.equal(child?.nodeType, 3);
+        return child.backendNodeId;
+      };
+      const oq = await t.ours.send('DOM.getContentQuads', { backendNodeId: await text(t.ours) });
+      const cq = await t.chrome.send('DOM.getContentQuads', { backendNodeId: await text(t.chrome) });
+      assert.equal(oq.quads.length, cq.quads.length, 'quads');
+      oq.quads.forEach((q, i) => close(q, cq.quads[i] ?? [], 'quad'));
+    }
+  );
 
 test('getBoxModel matches Chrome under a positioned, transformed body', async () => {
   await t.page.evaluate(() => {
