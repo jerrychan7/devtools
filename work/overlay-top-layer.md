@@ -2,7 +2,7 @@
 
 - 目标：所有叠加层（常驻与悬停高亮）在模态 dialog、popover、全屏元素之上也可见，且保持在 `<devtools-anywhere>` 面板之下
 - 验收：`domains/overlay/overlay-top-layer.conformance.test.ts` 全绿（本卡建；根元素 zoom 下悬停高亮一例是 todo，归 dom-box-model-zoom 卡）；`tests/e2e/overlay-panel.test.ts` 全绿（面板在叠加层之上）
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：overlay-top-layer（local 会话，worktree overlay-top-layer-f4bd40）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
 - 开始：2026-11-30　最后更新：2026-11-30
@@ -72,6 +72,6 @@
 
 ## 进度
 
-- 下一步：多角度复审
+- 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0
 - 卡住：无
-- 已完成：对照测试（d6783a40，修正 4092c585）；共用顶层模块与视觉遮罩迁入（e732b10e）；各叠加层入顶层（909ba8ca）；模态下隔离手柄（7bb6c8b6）；limitations（1b2b2260）；新卡 dom-box-model-zoom
+- 已完成：多角度复审（正确性与生命周期、测试对照 Chrome、性能与页面干扰、文档与提交）一轮，返工（90988129、3c45c88c、51d1d843）后复审无问题；其他未认领叠加层卡片行号已同步（21bd7db1），overlay-flex、overlay-grid 已通知负责会话；改前基线：对照测试 12 例、e2e 2 例失败，改后全过（1 例 todo 归 dom-box-model-zoom）；对照测试（d6783a40，其正文「all but one fail」不准，实为 filter 两例改前就通过；修正 4092c585）；共用顶层模块与视觉遮罩迁入（e732b10e）；各叠加层入顶层（909ba8ca）；模态下隔离手柄（7bb6c8b6）；limitations（1b2b2260）；新卡 dom-box-model-zoom
