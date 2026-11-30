@@ -42,19 +42,24 @@ const numeric = (value: string) => (/^-?[\d.]+(e[+-]?\d+)?px$/i.test(value) ? pa
 
 /**
  * The room `el`'s scrollbars take at its left, right and bottom, in whole px as the layout gives
- * them, which its content box ends at (Blink's PhysicalContentBoxRect). None for an element
- * without scrollbars: its offset and client sizes, rounded, would differ by their rounding.
+ * them, which its content box ends at (Blink's PhysicalContentBoxRect), a `scrollbar-gutter:
+ * stable` one's reserved gutter included. None for an element without scrollbars: its offset and
+ * client sizes, rounded, would differ by their rounding, which a difference of 1px or less is
+ * taken for (a fractional size or border with `overflow: auto` and no scrollbar shown).
  */
 function scrollbars(el: Element, style: CSSStyleDeclaration): { left: number; right: number; bottom: number } {
   const none = { left: 0, right: 0, bottom: 0 };
   if (!isHtmlElement(el)) return none;
-  const scrolls = (overflow: string) => overflow === 'scroll' || overflow === 'auto';
+  const gutter = style.getPropertyValue('scrollbar-gutter').includes('stable');
+  const scrolls = (overflow: string, stable: boolean) =>
+    overflow === 'scroll' || overflow === 'auto' || (stable && overflow === 'hidden');
   const borders = (a: string, b: string) => Math.round(px(a)) + Math.round(px(b));
-  const vertical = scrolls(style.overflowY)
-    ? Math.max(0, el.offsetWidth - el.clientWidth - borders(style.borderLeftWidth, style.borderRightWidth))
+  const room = (size: number) => (size > 1 ? size : 0);
+  const vertical = scrolls(style.overflowY, gutter)
+    ? room(el.offsetWidth - el.clientWidth - borders(style.borderLeftWidth, style.borderRightWidth))
     : 0;
-  const bottom = scrolls(style.overflowX)
-    ? Math.max(0, el.offsetHeight - el.clientHeight - borders(style.borderTopWidth, style.borderBottomWidth))
+  const bottom = scrolls(style.overflowX, false)
+    ? room(el.offsetHeight - el.clientHeight - borders(style.borderTopWidth, style.borderBottomWidth))
     : 0;
   // On the left in a right-to-left element, past its left border.
   const left = Math.min(vertical, Math.max(0, el.clientLeft - Math.round(px(style.borderLeftWidth))));
