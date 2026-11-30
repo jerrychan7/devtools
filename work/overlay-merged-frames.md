@@ -35,7 +35,7 @@
 - 做错的代价：低到中，可改回
 - 推荐：(b)，理由：Chrome 不裁，(a) 只能部分一致
 - 处理：已按推荐（(b) 能完全一致，不属需拍板的「部分一致」）
-- 决定：做了（bd2896b4）。页面代理把并入节点按命令顺序留在列表里，每帧经 `DevtoolsAnywhere.mergedHighlights`（`overlay/merged.ts`，只有并入的 iframe 代理作答）要数据，按 iframe 内容盒换算后和自己的一起画；`setShow*` 先让 iframe 代理校验 id，后续命令排队，期间 disable 为准；link 换了（重载）就丢掉；隔离的遮罩和手柄在页面上画，拖动经 iframe 代理改尺寸。只跳过本代理连着的并入 frame 的 id，iframe 代理能解析自己的。limitations 写了晚一帧左右（c629fcb4）
+- 决定：做了（923fb96e）。页面代理把并入节点按命令顺序留在列表里，每帧经 `DevtoolsAnywhere.mergedHighlights`（`overlay/merged.ts`，只有并入的 iframe 代理作答）要数据，按 iframe 内容盒换算后和自己的一起画；`setShow*` 先让 iframe 代理校验 id，后续命令排队，期间 disable 为准；link 换了（重载）就丢掉；隔离的遮罩和手柄在页面上画，拖动经 iframe 代理改尺寸。只跳过本代理连着的并入 frame 的 id，iframe 代理能解析自己的。limitations 写了晚一帧左右（9e701af0）
 
 ### 带 zoom 的并入 frame 里节点的 `DOM.getBoxModel`
 - Chrome（实测，iframe `zoom: 2`）：并入的沙箱 iframe 也一样，四边形先映射到屏幕位置，再除以 iframe 的缩放
@@ -45,14 +45,14 @@
 - 做错的代价：低
 - 推荐：做
 - 处理：已按推荐
-- 决定：做了（a0cc0105），`dom-sandboxed.conformance.test.ts` 有对照
+- 决定：做了（9bfe895c），`dom-sandboxed.conformance.test.ts` 有对照
 
 ### 子页面自己加载 `inspector-overlay.js`
 - 实测：不透明源（`origin=null`）的页面 `import()` 页面同源的 `inspector-overlay.js` 失败（测试服务器不发 CORS 头）
 - 影响：只在 iframe 代理给自己的客户端（它自己的面板）画 grid、flex、scroll-snap、容器查询时；并入后由父页画，不受影响
 - 推荐：写进 limitations（服务器配置问题，页面做不到）
 - 处理：已按推荐
-- 决定：已写（c629fcb4）
+- 决定：已写（9e701af0）
 
 ## 范围外发现（已写进 overlay-others 卡）
 
@@ -64,4 +64,4 @@
 - 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0
 - 卡住：无
 - 待通知：overlay-grid、overlay-flex、overlay-container-query、overlay-scroll-snap 卡（已被认领）的协议表里「并入沙箱 iframe 的 id 跳过」已过时，现为「交给其代理校验、在页面上画」（本卡），已在共享笔记里交给主会话转达
-- 已完成：认领（2c6537d2）；实测；对照测试（78cc3a04，改前 8 例失败）；实现（bd2896b4）；limitations（c629fcb4）；CHANGELOG、roadmap（37ffdc66）；zoom 的 getBoxModel（a0cc0105，改前失败）；卡片（d4339877）；多角度复审（正确性与生命周期、测试对照 Chrome、文档与提交）一轮，返工（d8edbb84、48295e24、eaadad4a、876575b5、4703b3bd）后复审无问题；叠加层全部对照测试、input/dom 的 sandboxed、merged-frames 单测共 133 例通过；lint、typecheck 通过；探针没改
+- 已完成：认领（a7a7f652）；实测；对照测试（3e326a24，改前 8 例失败）；实现（923fb96e）；limitations（9e701af0）；CHANGELOG、roadmap（f20eb230）；zoom 的 getBoxModel（9bfe895c，改前失败）；卡片（fe2f7302）；多角度复审（正确性与生命周期、测试对照 Chrome、文档与提交）一轮，返工（02398561、ccb733eb、b4bbff52、4d5e6a67、90a46c86）后复审无问题；叠加层全部对照测试、input/dom 的 sandboxed、merged-frames 单测共 133 例通过；lint、typecheck 通过；探针没改；rebase 到 dev/0.6.0（overlay-device 合入后）重新整合 `tools.ts`、`overlay.ts`，保留铰链、刘海、窗口控件的绘制与校验，`thenEnd` 改为等并入 iframe 的 id 校验通过再结束标题栏；rebase 后叠加层等相关测试 138 例通过，整合部分复审无问题
