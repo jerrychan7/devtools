@@ -45,7 +45,7 @@ const PAGE = `<style>
 <button id=button style="display:flex;width:200px"><b>1</b><b>2</b></button>
 <img id=img style="display:flex;width:20px;height:20px"><input id=input style="display:flex"><textarea id=textarea style="display:flex"></textarea><video id=video style="display:flex;width:20px;height:20px"></video><canvas id=canvas style="display:flex;width:20px;height:20px"></canvas>
 <div id=nowrap class=x><b>1</b><b style="position:relative;left:-40px">2</b><b style="transform:translateX(-120%)">3</b></div>
-<div id=moved class=x style="align-items:baseline;flex-wrap:wrap;width:200px"><b>1</b><b style="translate:50% 20px">2</b><b style="transform:translate3d(-30px,0,0)">3</b><b style="rotate:z 20deg">4</b></div>
+<div id=moved class=x style="align-items:baseline;flex-wrap:wrap;width:200px"><b>1</b><b style="translate:calc(50% + 4px) 20px">2</b><b style="transform:translate3d(-30px,0,0)">3</b><b style="rotate:z 20deg">4</b></div>
 <div id=host class=x></div>
 <fieldset id=fieldset style="display:flex;width:200px"><b>1</b><b>2</b></fieldset>
 <style>#scroll::-webkit-scrollbar { width: 15px; height: 15px; background: #eee }</style>

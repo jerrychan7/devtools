@@ -52,10 +52,17 @@ function layoutMatrix(
   rtl: boolean
 ): DOMMatrix {
   // A percentage of a translation is of the border box.
-  const length = (value: string, of: number) => (value.endsWith('%') ? (px(value) * of) / 100 : px(value));
+  // `calc(50% + 10px)` included: its terms summed.
+  const length = (value: string, of: number) =>
+    Array.from(value.matchAll(/([+-]?)\s*(-?[\d.]+(?:e[+-]?\d+)?)(%|px)?/g)).reduce(
+      (sum, [, sign, n = '0', unit]) =>
+        sum + (sign === '-' ? -1 : 1) * (unit === '%' ? (Number(n) * of) / 100 : Number(n)),
+      0
+    );
   let own = new DOMMatrix();
   const [ox = 0, oy = 0] = style.transformOrigin.split(' ').map(px);
-  const [tx = '0', ty = '0', tz = '0'] = style.translate === 'none' ? [] : style.translate.split(' ');
+  const [tx = '0', ty = '0', tz = '0'] =
+    style.translate === 'none' ? [] : (style.translate.match(/calc\([^)]*\)|\S+/g) ?? []);
   own = own.translate(ox, oy).translate(length(tx, width), length(ty, height), px(tz));
   if (style.rotate !== 'none') {
     const parts = style.rotate.split(' ');

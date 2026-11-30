@@ -101,7 +101,7 @@ export function fontMetrics(style: CSSStyleDeclaration): { ascent: number; desce
     metrics = { ascent: Math.round(m.fontBoundingBoxAscent), descent: Math.round(m.fontBoundingBoxDescent) };
     if (fonts.size > 100) fonts.clear();
     // Not kept while web fonts load: what is measured then may be a fallback's.
-    if (document.fonts.status === 'loaded') fonts.set(font, metrics);
+    if (document.fonts.status === 'loaded' && document.fonts.check(font)) fonts.set(font, metrics);
   }
   return metrics;
 }
