@@ -15,7 +15,7 @@
 - 容器查询叠加层（Elements 面板的 container 徽章）改由 Chrome 的叠加层代码绘制，与 Chrome 159 一致：画元素的内容盒，以及查询它的各个后代的内容盒；`DOM.getQueryingDescendantsForContainer` 也会列出这些后代。在 Styles 里悬停容器链接时会描出容器框，与 Chrome 一致。
 - 叠加层（常驻的和悬停高亮）画在页面的模态对话框、popover 和全屏元素之上，与 Chrome 一致，并保持在嵌入的面板之下。模拟的视觉缺陷不再给它们滤色，根元素带 zoom 或 transform 时它们也不再错位或缩放。隔离模式的手柄也能调整模态对话框里元素的大小（在那里不显示调整大小的光标：见[限制](docs/limitations.zh-CN.md#layout-overlays)）。
 - 根元素、祖先或元素自身带 CSS `zoom` 时（含 transform、滚动容器、SVG 和带 zoom 的 iframe），`DOM.getBoxModel` 与 `DOM.getContentQuads` 与 Chrome 一致：padding、content、margin 盒按 zoom 缩放，width、height 是未缩放的像素，带 zoom 的 iframe 里的节点按 Chrome 的方式报告。悬停高亮随之一致。
-- 祖先带 transform 时，文本节点的 `DOM.getContentQuads` 与 Chrome 159 一样返回变换后的行盒：2D 下是旋转的四边形，3D 下按透视变形，每行一个，带不带 zoom 都一样，不再是外接的正矩形。在 Elements 面板悬停这样的文本，高亮落在它实际绘制的位置。
+- 祖先带 transform 时，文本节点的 `DOM.getContentQuads` 与 Chrome 159 一样返回变换后的行盒：2D 下是旋转的四边形，3D 下按透视变形，每行一个，带不带 zoom、插槽里和 shadow 树里都一样，不再是外接的正矩形。在 Elements 面板悬停这样的文本，高亮落在它实际绘制的位置。shadow 树里的元素在宿主的祖先带变换时，盒模型和四边形也随之变换。
 - Application 面板的 IndexedDB 和 Cache Storage 视图现在也会随页面窗口之外的写入刷新：页面的 Service Worker（比如 Workbox 写入 Cache Storage）、其他 worker 和其他标签页。面板跟踪存储期间，代理比较每个存储桶的数据库（名称和版本）和缓存（名称和请求 URL）：页面可见时每三秒一次、窗口获得焦点或变为可见时，以及页面自己写入后 300 毫秒；比较时调用浏览器原生的方法，页面包装的同名方法既看不到也影响不了轮询；只在跟踪 Cache Storage 时才读取各缓存的条目。数据库里的内容不做比较，所以别处写入的 IndexedDB 内容要刷新才能看到。DevTools 断开后跟踪随之停止。
 - Application 面板列出具名存储桶（`navigator.storageBuckets`，仅 Chromium），按 Chrome 159 的方式报告，带数字 id、过期时间、持久化和配额，删除也会报告。指明存储桶的 IndexedDB 和 CacheStorage 命令读写该桶，缓存 id 采用 Chrome 的格式。不会创建不存在的桶：CacheStorage 返回 Chrome 的错误，IndexedDB 在 Chrome 不应答的情况下返回错误。
 - 对不存在的缓存，CacheStorage 命令的行为与 Chrome 159 一致：`requestEntries` 创建它并列为空，`deleteEntry` 创建它后按条目不存在报错，`requestCachedResponse` 报错且不创建；错误信息和列表事件都与 Chrome 相同。
