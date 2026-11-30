@@ -198,6 +198,28 @@ test('errors match Chrome', async () => {
   for (const [name, run] of cases) {
     assert.equal(await failure(() => run(oursWithData)), await failure(() => run(t.chrome)), name);
   }
+  // Puppeteer drops the code of Chrome's errors: these are invalid parameters in Chrome's source
+  // (InspectorOverlayAgent::setShowHinge, setShowDisplayCutout).
+  const codes = await t.page.evaluate(async () => {
+    const code = (p: Promise<unknown>) =>
+      p.then(
+        () => 0,
+        (e: { code?: number }) => e.code
+      );
+    const rect = { x: -1, y: 0, width: 5, height: 5 };
+    return [
+      await code(window.__session.call('Overlay.setShowHinge', { hingeConfig: { rect } })),
+      await code(
+        window.__session.call('Overlay.setShowDisplayCutout', { displayCutoutConfig: { rect, shape: 'pill' } })
+      ),
+      await code(
+        window.__session.call('Overlay.setShowDisplayCutout', {
+          displayCutoutConfig: { rect: { ...rect, x: 1 }, shape: 'blob' },
+        })
+      ),
+    ];
+  });
+  assert.deepEqual(codes, [-32602, -32602, -32602]);
 });
 
 test('a node that is no grid, or no element, is left out as in Chrome', async () => {

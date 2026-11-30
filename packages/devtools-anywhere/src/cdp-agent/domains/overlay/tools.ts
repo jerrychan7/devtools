@@ -245,7 +245,7 @@ function checkHinge(config: Protocol.Overlay.HingeConfig): Protocol.Overlay.Hing
   }
   for (const key of keys) if (fields.get(key) === undefined) bad(`rect.${key}`, 'BINDINGS: mandatory field missing');
   const [x, y, width, height] = [config.rect.x, config.rect.y, config.rect.width, config.rect.height].map(Math.trunc);
-  if ([x, y, width, height].some(n => n === undefined || n < 0)) throw new CdpError('Invalid hinge rectangle.');
+  if ([x, y, width, height].some(n => n === undefined || n < 0)) throw new CdpError('Invalid hinge rectangle.', -32602);
   return { ...config, rect: { x: x ?? 0, y: y ?? 0, width: width ?? 0, height: height ?? 0 } };
 }
 
@@ -254,15 +254,15 @@ function checkCutout(config: Protocol.Overlay.DisplayCutoutConfig) {
   const { rect } = config;
   const numbers = [rect.x, rect.y, rect.width, rect.height, config.borderRadius, config.upperRadius];
   numbers.push(config.lowerRadius, config.cx, config.cy, config.radius);
-  if (numbers.some(n => n !== undefined && n < 0)) throw new CdpError('Invalid display cutout geometry.');
+  if (numbers.some(n => n !== undefined && n < 0)) throw new CdpError('Invalid display cutout geometry.', -32602);
   const shapes: string[] = ['pill', 'notch', 'circle', 'rectangle'];
-  if (!shapes.includes(config.shape)) throw new CdpError('Unsupported display cutout shape.');
+  if (!shapes.includes(config.shape)) throw new CdpError('Unsupported display cutout shape.', -32602);
   if (config.shape === 'pill' && config.borderRadius === undefined)
-    throw new CdpError('Pill display cutout requires borderRadius.');
+    throw new CdpError('Pill display cutout requires borderRadius.', -32602);
   if (config.shape === 'notch' && (config.upperRadius === undefined || config.lowerRadius === undefined))
-    throw new CdpError('Notch display cutout requires upperRadius and lowerRadius.');
+    throw new CdpError('Notch display cutout requires upperRadius and lowerRadius.', -32602);
   if (config.shape === 'circle' && (config.cx === undefined || config.cy === undefined || config.radius === undefined))
-    throw new CdpError('Circle display cutout requires cx, cy, and radius.');
+    throw new CdpError('Circle display cutout requires cx, cy, and radius.', -32602);
 }
 
 const HANDLE = 16;
