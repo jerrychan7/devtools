@@ -136,10 +136,11 @@ const FAR = 1e6;
  * none: what is clipped by it is cleared where Chrome's overlay clears it.
  */
 function holesClipPath(isolated: IsolatedHighlight[]): string {
-  if (!isolated.length) return '';
-  const rects = isolated.map(
-    ({ currentX: x, currentY: y, currentWidth: w, currentHeight: h }) => `M${x} ${y}h${w}v${h}h${-w}Z`
+  // One without a width or height clears nothing (clearRect of NaN).
+  const rects = isolated.flatMap(({ currentX: x, currentY: y, currentWidth: w, currentHeight: h }) =>
+    w === undefined || h === undefined ? [] : [`M${x} ${y}h${w}v${h}h${-w}Z`]
   );
+  if (!rects.length) return '';
   return `path(evenodd,"M${-FAR} ${-FAR}H${FAR}V${FAR}H${-FAR}Z${rects.join('')}")`;
 }
 
