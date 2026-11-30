@@ -152,6 +152,29 @@ export function authoredSizes(value: string, autoCount: number): string[] {
   return out;
 }
 
+/** The last authored sizes read, by element and property, with what they were read for. */
+const authoredCache = new WeakMap<Element, Map<string, { key: string; sizes: string[] }>>();
+
+/**
+ * An element's authored track sizes for a property, read from the cascade again only when its
+ * computed value, its style attribute or the auto repeat's count changed: every frame would
+ * match the element against every rule.
+ */
+function authoredOf(el: Element, property: string, autoCount: number, declared?: DeclaredValue): string[] {
+  let typed = '';
+  try {
+    typed = String(el.computedStyleMap().get(property));
+  } catch {}
+  const key = `${typed}\n${el.getAttribute('style') ?? ''}\n${autoCount}`;
+  let byProperty = authoredCache.get(el);
+  if (!byProperty) authoredCache.set(el, (byProperty = new Map()));
+  const cached = byProperty.get(property);
+  if (cached?.key === key) return cached.sizes;
+  const sizes = authoredSizes(declared?.(el, property) ?? '', autoCount);
+  byProperty.set(property, { key, sizes });
+  return sizes;
+}
+
 /** A length of a computed value (px or a percentage of `basis`), or NaN for another. */
 function length(value: string, basis: number): number {
   if (/^-?[\d.]+px$/.test(value)) return parseFloat(value);
@@ -429,7 +452,7 @@ export function gridLayout(el: Element, declared?: DeclaredValue, width?: number
           explicitEnd: template.subgridLines - 1,
           names: template.names,
           implicitNames,
-          authored: () => authoredSizes(declared?.(el, property) ?? '', 0),
+          authored: () => authoredOf(el, property, 0, declared),
         };
     }
     const sizes = resolved
@@ -453,7 +476,9 @@ export function gridLayout(el: Element, declared?: DeclaredValue, width?: number
     const oneBased = new Map<string, number[]>();
     for (const map of [template.names, implicitNames])
       for (const [name, lines] of map) for (const line of lines) addName(oneBased, name, line + 1);
-    const lead = leadingTracks(el, inline ? 'column' : 'row', explicit, oneBased);
+    // Only items placed before the explicit grid add tracks there: none to look for when the
+    // tracks are no more than the explicit ones.
+    const lead = sizes.length > explicit ? leadingTracks(el, inline ? 'column' : 'row', explicit, oneBased) : 0;
     // auto-fit's empty tracks collapse, and so do the gutters after them: what is left of an
     // auto-fit repeat at 0px (its tracks have fixed sizes, so only collapsed ones are).
     const autoFrom = lead + (template.auto?.at ?? 0);
@@ -467,7 +492,6 @@ export function gridLayout(el: Element, declared?: DeclaredValue, width?: number
     sizes.forEach((size, i) =>
       positions.push((positions[i] ?? 0) + size + (i < sizes.length - 1 && !collapsed(i) ? gap + extra : 0))
     );
-    let authored: string[] | null = null;
     return {
       positions,
       gap: gap + extra,
@@ -475,7 +499,7 @@ export function gridLayout(el: Element, declared?: DeclaredValue, width?: number
       explicitEnd: lead + explicit,
       names: template.names,
       implicitNames,
-      authored: () => (authored ??= authoredSizes(declared?.(el, property) ?? '', autoCount)),
+      authored: () => authoredOf(el, property, autoCount, declared),
     };
   };
 
