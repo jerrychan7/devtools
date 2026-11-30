@@ -165,6 +165,12 @@
 - 处理：待拍板（成本高、要取舍；实测后）
 - 决定：并入本卡（用户 2026-11-30）
 
+## 绘制层（overlay-drawing 交接，2026-11-30）
+
+- flex 已由 Chrome 的 inspector_overlay 包绘制：`domains/overlay/highlights/flex.ts` 产出 Blink `flexInfo`（containerBorder、lines/itemBorder、isHorizontalFlow、isReverse、alignItemsStyle、mainGap、crossGap），与 `getHighlightObjectForTest` 实测一致（换行、column、rtl、竖排、负 margin、对齐错开的子项）。
+- 未补：每项的 `baseline` 现在给 0（基线对齐标记画在子项顶端）；`display: contents` 的子项；交叉轴方向负 margin 让相邻两行 margin box 重叠时两行会被并成一行（审核发现，罕见）。
+- 对照测试加在 `overlay-drawing.conformance.test.ts`。
+
 ## 进度
 
 - 下一步：

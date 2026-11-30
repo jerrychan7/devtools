@@ -204,6 +204,12 @@
 - 处理：已拍板（并入本卡）
 - 决定：并入本卡（用户 2026-11-30）
 
+## 绘制层（overlay-drawing 交接，2026-11-30）
+
+- grid 已由 Chrome 的 inspector_overlay 包绘制：`domains/overlay/highlights/grid.ts` 产出 Blink `gridInfo` 格式的数据，`drawing.ts` 交给包画。补差异只需在 `gridHighlight()` 里补字段：`positive/negative*LineNumberPositions`、`row/columnLineNameOffsets`、`columnTrackSizes`/`rowTrackSizes`、`areaNames`、`writingMode`（现在固定 `horizontal-tb`）、对齐偏移。包按字段有无决定画不画，缺省即不画；`negative*` 给空数组会让包抛异常（实测）。
+- 实测的 Blink 格式（基准版本）：`gridBorder` 是轨道总范围（含对齐偏移）；`rows` 每条轨道起边从左到右、止边从右到左，`columns` 起边从上到下、止边从下到上；`rowGaps`/`columnGaps` 每对相邻轨道一个矩形，gap 为 0 也输出；`rotationAngle` 为度数。
+- 对照测试：`overlay-drawing.conformance.test.ts`（数据对 `getGridHighlightObjectsForTest`，像素对 Chrome 截图），新字段在那里加用例。
+
 ## 进度
 
 - 下一步：
