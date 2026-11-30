@@ -101,7 +101,7 @@
 
 ### 悬停高亮里的 grid（Overlay.highlightNode 的 gridHighlightConfig）
 - Chrome：实测加读码（`InspectorHighlight` 2429–2435、`tool_highlight.ts:189-195`）：节点是 grid 容器且配置有 `cssGridColor`（优先，作虚线行列线）或 `gridHighlightConfig` 时，在盒子之上画网格。
-- 我们：同 Chrome：Highlighter 把元素和配置交给第二个绘制层（`overlay-highlight-drawing`，插在高亮层之后）。并入的沙箱 iframe 里的节点不画网格，归 overlay-merged-frames 卡（已写进），roadmap 已记。悬停的 flex 归 overlay-flex 卡（已写进做法）。
+- 我们：同 Chrome：Highlighter 把元素和配置交给第二个绘制层（在顶层（top layer）里按层级排在高亮层之上：`RANK.highlightDrawing`，`core/top-layer.ts`）。并入的沙箱 iframe 里的节点不画网格，归 overlay-merged-frames 卡（已写进），roadmap 已记。悬停的 flex 归 overlay-flex 卡（已写进做法）。
 - 处理：已拍板（并入本卡）
 - 决定：并入本卡（用户 2026-11-30），已做
 
