@@ -2,7 +2,7 @@
 
 - 目标：scroll-snap 常驻叠加层（`setShowScrollSnapOverlays`）与 Chrome 一致
 - 验收：新建 `overlay-scroll-snap.conformance.test.ts` 全绿
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：overlay-scroll-snap（local 会话，worktree overlay-scroll-snap-97ca06）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
 - 开始：2026-11-30　最后更新：2026-11-30
@@ -39,48 +39,50 @@
   - 根元素：snapport 是视口减根的 scroll-padding（不管 html 的边框、内边距），padding 区是整个视口；fixed 子项算根的 area。
   - 旋转的 area：`path` 是旋转后外接矩形加 margin，`borderBox` 是旋转的四边形。旋转的容器：整体随容器旋转。
   - 配置：缺 `snapAreaBorder` 时只画出 scroll-padding（Chrome 的 JS 读 `snapAreaBorder.color` 抛错）；缺 `snapportBorder` 时画到 snap area 为止，没有 snapport 线与对齐点；`snapportBorder` 的 `pattern` 不起作用（实线）；全透明的 `snapAreaBorder` 照常画（没有被省掉）；缺两种颜色时不填。
+  - 行内的 span、`display: contents`、SVG 内部元素（`<rect>`）不算 area；行内的 img、`<svg>` 根算（与容器查询卡的 LayoutBox 判断一致）。
+  - 全透明线型：只有 rgba(0,0,0,0)（alpha 按 8 位截断，0.001 也算）被省掉；带色的透明（rgba(0,0,255,0)）照常画。
   - 绘制顺序（`inspect_tools.cc` 的 `PersistentTool::Draw`，492 行）：grid、flex、scroll snap、容器查询、隔离；scroll snap 的 destination-out 会擦掉先画的 grid、flex。
 
 ## 差异
 
 ### scroll-snap：margin 填充、snap area 描边与 snapport 线型
-- Chrome：<待实测>。源码 `io/highlight_scroll_snap.ts`：先用 `scrollPaddingColor` 填 padding box，再以 destination-out 擦掉 snapport（104-115 行）；每个 snap area 用 `scrollMarginColor` 填 `path`、按 `snapAreaBorder` 描 `path`，再擦掉 `borderBox`（117-135 行），所以 margin 色只剩 border box 外的一圈；snapport 描边不传线型，总是实线（152-157 行）；这几处描边线宽 2（`io/highlight_common.ts:276-298`）。destination-out 会连同先画在同一画布上的其他叠加层一起擦掉。`io/debug/tool_persistent_scroll_snap.html:32` 的样例数据里 `path` 比 `borderBox` 四边各大 25px（即 border box 加 scroll-margin）；三条路径实际怎么算由 C++ 决定，待对照源码
+- Chrome：见「实测结果」。源码 `io/highlight_scroll_snap.ts`：先用 `scrollPaddingColor` 填 padding box，再以 destination-out 擦掉 snapport（104-115 行）；每个 snap area 用 `scrollMarginColor` 填 `path`、按 `snapAreaBorder` 描 `path`，再擦掉 `borderBox`（117-135 行），所以 margin 色只剩 border box 外的一圈；snapport 描边不传线型，总是实线（152-157 行）；这几处描边线宽 2（`io/highlight_common.ts:276-298`）。destination-out 会连同先画在同一画布上的其他叠加层一起擦掉。`io/debug/tool_persistent_scroll_snap.html:32` 的样例数据里 `path` 比 `borderBox` 四边各大 25px（即 border box 加 scroll-margin）；三条路径实际怎么算由 C++ 决定，待对照源码
 - 我们：margin 色铺满整个「border box + scroll-margin」，不挖空（`overlay/tools.ts:111-117`）；`snapAreaBorder` 描在 border box 上（118 行）；snapport 照 `pattern` 画虚线（106 行）；scroll-padding 用两段反向子路径挖空（99-105 行），只挖自己
-- 用户可感知：入口是 Elements 面板的 scroll-snap 徽章，前端给 Margin 色的 `scrollMarginColor`、虚线的 `snapAreaBorder`（`fe/core/sdk/OverlayPersistentHighlighter.ts:125-136`）；我们每个 snap 子项整块盖着 margin 色，虚线贴着子项。与 Chrome 的差别 <待实测>
+- 用户可感知：入口是 Elements 面板的 scroll-snap 徽章，前端给 Margin 色的 `scrollMarginColor`、虚线的 `snapAreaBorder`（`fe/core/sdk/OverlayPersistentHighlighter.ts:125-136`）；我们每个 snap 子项整块盖着 margin 色，虚线贴着子项。与 Chrome 的差别见「实测结果」
 - 能否做、成本：能，小（估计 10–20 行）：margin 区挖掉 border box，描边移到外框，snapport 固定实线
 - 做错的代价：低
 - 推荐：做，理由：徽章入口常用，改动小
-- 处理：<待定>
-- 决定：
+- 处理：已按推荐（随路线 B 由 Chrome 的绘制代码画）
+- 决定：做了（eee6dbe0）：margin 区挖掉 border box、snapport 实线、虚线描在外框，都随 `drawScrollSnapHighlight` 一致；对照测试 4cc7f8f7。
 
 ### scroll-snap：对齐点
-- Chrome：<待实测>。源码：`io/highlight_scroll_snap.ts:25-102, 137-150`：每个 snap area 按 `alignInline`、`alignBlock`（start、center、end）在边的中点或中心画一个蓝点（外圈半径 6、描 5px 白边，内圈半径 4、填 #4585f6；落在边上的画半圆）；对齐值由 C++ 传来
+- Chrome：见「实测结果」。源码：`io/highlight_scroll_snap.ts:25-102, 137-150`：每个 snap area 按 `alignInline`、`alignBlock`（start、center、end）在边的中点或中心画一个蓝点（外圈半径 6、描 5px 白边，内圈半径 4、填 #4585f6；落在边上的画半圆）；对齐值由 C++ 传来
 - 我们：不画（`overlay/tools.ts:86-120` 没有这部分）
-- 用户可感知：<待实测>
+- 用户可感知：Elements 面板 scroll-snap 徽章画出的叠加层
 - 能否做、成本：能，小（估计 30–50 行）：读 `scroll-snap-align` 的计算值（一值，或 block、inline 两值）
 - 做错的代价：低
 - 推荐：做
-- 处理：<待定>
-- 决定：
+- 处理：已按推荐
+- 决定：做了（eee6dbe0、e7f991dd）：对齐值按 `GetPhysicalAlignment` 换成物理方向，只给吸附轴上的；竖排容器的物理轴不换算（复审发现，e7f991dd）。
 
 ### scroll-snap：snapport 与 snap area 的取法
-- Chrome：<待实测>。snapport 扣不扣滚动条、哪些后代算 snap area、百分比的 scroll-padding 怎么算，由 C++ 决定，待对照源码；`io/debug/tool_persistent_scroll_snap.html:32` 的样例里有 snap area 画在 snapport 之外（滚出可视区的子项也画）。另要测：对非 snap 容器画不画
+- Chrome：见「实测结果」。snapport 扣不扣滚动条、哪些后代算 snap area、百分比的 scroll-padding 怎么算，由 C++ 决定，待对照源码；`io/debug/tool_persistent_scroll_snap.html:32` 的样例里有 snap area 画在 snapport 之外（滚出可视区的子项也画）。另要测：对非 snap 容器画不画
 - 我们：
   - snapport = padding box 减 scroll-padding（`overlay/tools.ts:92-98`）；padding box 是 border box 减边框（`agent/domains/dom/dom.ts:157-178`），滚动条占的地方算在里面
   - scroll-padding 只用 `parseFloat` 读（`overlay/tools.ts:30`），百分比当成 px
   - snap area 取 `el.querySelectorAll('*')` 中 `scroll-snap-align` 不为 none 的（166-168 行）：嵌套滚动容器自己的子项也算进来，shadow root 里的不算，`display: none` 的也画（盒为 0，带 scroll-margin 时在左上角画一小块）
   - 常驻层每帧重画（355 行），即每帧对容器的所有后代取一次计算样式，大容器上开销明显
-- 用户可感知：<待实测>
+- 用户可感知：Elements 面板 scroll-snap 徽章画出的叠加层
 - 能否做、成本：能（估计 30–60 行）：只收最近滚动容器是本元素的后代，穿透 shadow root，百分比按容器尺寸换算，扣掉滚动条；后代列表缓存起来
 - 做错的代价：低
 - 推荐：做
-- 处理：<待定>
-- 决定：
+- 处理：已按推荐
+- 决定：做了（eee6dbe0）：只画会吸附、有 snap area 的滚动容器；snapport 扣滚动条（clientLeft/Top/Width/Height，测试环境隐藏滚动条，只对照源码）、百分比与 calc 按滚动视口算；area 按包含块链找最近滚动容器，穿透 shadow tree；area 列表留 1 秒（与容器查询叠加层同法），记进 roadmap「Remaining gaps of the persistent overlays」（72b891df）。4000 个元素、200 个 area 的容器开着叠加层仍稳定 60 帧。
 
 
 ## 进度
 
-- 下一步：实现（`highlights/scroll-snap.ts`，交给 Chrome 的 `drawScrollSnapHighlight`）
+- 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0
 - 卡住：无
-- 绘制层已就绪（overlay-drawing 完成，2026-11-30）：在 `domains/overlay/highlights/` 下加本工具的数据文件，产出 Blink 格式的数据（实测 Chrome 的 `Overlay.getHighlightObjectForTest` 等取样），在 `tools.ts` 的 `draw()` 里作为 `DrawCall`（`['drawXxxHighlight', data]`，方法名见 `inspector_overlay/tool_persistent.ts`）交给 `OverlayDrawing`；grid、flex 是样例。迁过去后本工具就不再走 SVG 层；SVG 层的 `svg.innerHTML` 在要求 Trusted Types 的页面上被拦（实测），迁移顺带解决。
-- 已完成：无
+- 已完成：Chrome 实测与源码对照；对照测试（4cc7f8f7，改前全失败）；实现（eee6dbe0）；文档：CHANGELOG、limitations、roadmap、overlay-others 协议对照（72b891df）；两路复审（正确性对照 Blink；测试/文档/性能）后返工（e7f991dd、c78a13ec），复审无问题。对照测试 7 例全过；overlay 其余对照测试、lint、typecheck 通过。没有新的「JS 做不到」的限制。
+- 范围外：overlay-flex 卡「线型与线条位置」里「Shapes 由 grid、容器查询、scroll-snap 共用」已过时，该卡在别的会话认领，写进了共享笔记未直接改。容器查询的 `lineStyle` 把任何 a=0 的颜色都省掉，而 Blink 只省 rgba(0,0,0,0)（本卡实测）：overlay-container-query 卡待最终审查、由别的会话负责，写进了共享笔记。
