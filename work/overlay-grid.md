@@ -51,8 +51,8 @@
 - 能否做、成本（估计）：能。正线号的点就是已算出的轨道边。负线号按 CSS 规范从显式网格末端倒数，而 resolved 的 `grid-template-*` 把隐式轨道一并列出、不分显隐（`tools.ts:29-36` 只取 px），要从声明值（`repeat()` 展开）或 `grid-template-areas` 求显式网格大小，项目负向放置产生的前导隐式轨道还要看项目位置，这是主要成本。排版有两条路线：A 照 `css_grid_label_helpers.ts` 移植，估计 300–500 行，`tools.ts`（现 431 行）宜把 grid 拆成单独文件；B 在页面里跑前端 gn 构建产出的 inspector_overlay 包（`out/Anywhere/resources/inspector_overlay/main.js`，现存一份旧构建约 86 KB），我们只算 Blink 那半的 gridInfo，绘制与 Chrome 同源，要评估页面 CSP、iframe 隔离和按需加载（同 `accessibility.js`）。两条路线都不进探针，都要按 DEV.md 更新 THIRD_PARTY_LICENSES。
 - 做错的代价：A 低，纯绘制，可改回；B 中，多一个按需加载产物和一层 iframe，撤回要改结构。
 - 推荐：做，理由：默认设置下最显眼的差异。
-- 处理：待拍板（路线 A/B，决定本卡所有标签类差异的做法）
-- 决定：
+- 处理：已拍板
+- 决定：路线 B（用户 2026-11-30），由 overlay-drawing 接入绘制层
 
 ### 线名标签（showLineNames）
 - Chrome：<待实测>。源码：开了 `showLineNames` 就不画线号，改画线名（`css_grid_label_helpers.ts:188-196、313-334`），位置来自 Blink 的 `rowLineNameOffsets`/`columnLineNameOffsets`；同一位置的名字合进一个标签、最多 3 个（:56、:247-268、:475-484），超过 100px 出省略号（`highlight_grid_common.ts:48-53`）。`grid-template-areas` 隐式产生的 `*-start`/`*-end` 算不算，待对照源码。
@@ -191,7 +191,7 @@
 - 能否做、成本（估计）：能，中：把叠加层放进顶层（`popover="manual"`），页面再开顶层元素时重新置顶，并保持在 `<devtools-anywhere>` 面板之下；视觉缺陷遮罩已有同样的做法（`domains/emulation/paint/vision.ts:97-103` 的 `raise()`）；所有叠加层共用。
 - 做错的代价：中：会和页面自己的顶层元素互动，可改回。
 - 推荐：做；跨卡，归属待定。
-- 处理：待拍板（放本卡、overlay-others，还是另开一张卡）
+- 处理：已拍板（另开 overlay-top-layer）
 - 决定：另开卡片 overlay-top-layer（用户 2026-11-30）；本卡不再处理
 
 ### 悬停高亮里的 grid（Overlay.highlightNode 的 gridHighlightConfig）
@@ -201,7 +201,7 @@
 - 能否做、成本（估计）：能，增量低：把 `drawGrid` 抽成能画进高亮层的函数，highlightNode 带 gridHighlightConfig 时一起画；但这不在本卡 `Overlay.setShowGridOverlays` 的范围内。
 - 做错的代价：低。
 - 推荐：做，并入本卡（与常驻叠加层共用绘制代码）；flex 那部分同理归 overlay-flex。
-- 处理：待拍板（扩大本卡范围）
+- 处理：已拍板（并入本卡）
 - 决定：并入本卡（用户 2026-11-30）
 
 ## 进度
@@ -210,6 +210,6 @@
   1. 实测（基准版本的无头 Chrome for Testing，本机 `~/.cache/chrome-for-testing` 已有 159.0.8154.13）：在测试页上逐个情形取 `Overlay.getGridHighlightObjectsForTest`，补全各条「Chrome」；确认无头截图拍得到 Chrome 的叠加层，拍得到再定截图命令。
   2. 补读 Blink 源码（`refs/tags/<基准版本>` 的 `third_party/blink/renderer/core/inspector/inspector_highlight.cc`、`inspector_overlay_agent.cc`，本轮未下载）：gridInfo 的构造（线、gap、边框、线号点、线名、轨道尺寸、区域）、`cellBorderColor`/`cellBorderDash` 的回退、`areaNames` 何时给、测试接口用的默认配置。
   3. 把差异写成会失败的对照测试（`overlay-grid.conformance.test.ts`）。
-  4. 交用户拍板：标签类的实现路线（A 自画 / B 复用 inspector_overlay）、悬停高亮里的 grid 是否并入本卡、顶层元素的问题归哪张卡。
+  4. 已拍板（2026-11-30）：路线 B；悬停高亮并入本卡；顶层元素另开 overlay-top-layer。
 - 卡住：无
 - 已完成：读码盘点（2026-11-30）：字段对照表、12 条新差异、验收文件与测试页方案；未实测，无代码改动，未提交

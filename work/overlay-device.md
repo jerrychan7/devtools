@@ -6,7 +6,7 @@
 - 基准版本：<开工时填>
 - 开始：<未开始>　最后更新：2026-11-30
 
-由 overlay-others 拆出（用户 2026-11-30）。测试页、截图办法与协议字段对照见 overlay-others 卡（拆分时共用，开工时把本卡相关的抄过来）。绘制路线待 overlay-drawing 卡定，定之前不做绘制类改动。
+由 overlay-others 拆出（用户 2026-11-30）。测试页、截图办法与协议字段对照见 overlay-others 卡（拆分时共用，开工时把本卡相关的抄过来）。绘制采用路线 B（用户 2026-11-30）：由 overlay-drawing 卡把 Chrome 的 inspector_overlay 包接进页面，本卡只算几何数据交给它画；绘制类改动等 overlay-drawing 完成再做。
 
 路径缩写：`agent/` = `packages/devtools-anywhere/src/cdp-agent/`，`overlay/` = `agent/domains/overlay/`，`support/` = `packages/devtools-anywhere/test-support/`；`fe/` = `devtools-frontend.ignore/devtools-frontend/front_end/`，`io/` = `devtools-frontend.ignore/devtools-frontend/inspector_overlay/`（Chrome 叠加层页面的绘制 JS，随 Chrome 发布；路径和盒子由 Blink 的 C++ 算好传给它），`pdl/` = `devtools-frontend.ignore/devtools-frontend/third_party/blink/public/devtools_protocol/domains/`。后三者在本地前端 checkout 里，行号以 `REVISION` 3d48567555b6 为准。
 
@@ -25,6 +25,6 @@
 
 ## 进度
 
-- 下一步：等 overlay-drawing 定路线；之后实测本卡各条，写成会失败的对照测试
-- 卡住：绘制路线未定
+- 下一步：等 overlay-drawing 接好绘制层；之后实测本卡各条，写成会失败的对照测试
+- 卡住：等 overlay-drawing
 - 已完成：无
