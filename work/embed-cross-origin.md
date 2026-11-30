@@ -1,6 +1,7 @@
 # embed-cross-origin
 
 - 目标：决定跨域 `<embed>` 文档作为子目标这一项的去向：做，或从 roadmap 移进 limitations
+- 来由：0.4.0 清单组 8（跨域 iframe 里 `DOM.scrollIntoViewIfNeeded` 继续滚动父页）的遗留「跨域 `<embed>` 没做」
 - 验收：无代码改动时：limitations 与 roadmap 中英文已同步
 - 负责会话：<未领取>
 - 基准版本：<开工时填>
@@ -25,6 +26,16 @@
 - 能否做、成本：<待评估>
 - 做错的代价：<待评估>
 - 推荐：<待评估>
+- 处理：<待定>
+- 决定：
+
+### 跨域 `<embed>` 里的 `scrollIntoViewIfNeeded` 不滚动父页
+- Chrome：<待实测>
+- 我们：不滚动。转发走 frame 链接：父页只在已链接的 owner 上收 `DevtoolsAnywhere.scrollParent`（`frame-links/parent.ts` 的 `end.onMessage`），跨域 `<embed>` 从未链接，所以不转发（读代码得出，未实测）
+- 用户可感知：<待实测>
+- 能否做、成本：随上一条：链接上了就自动可用，不需要单独实现
+- 做错的代价：<待评估>
+- 推荐：随上一条处理
 - 处理：<待定>
 - 决定：
 
