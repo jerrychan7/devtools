@@ -299,6 +299,73 @@ test('the window controls overlay ends the highlight, as Chrome does', async () 
   }
 });
 
+/**
+ * Whether highlightNode's highlight of #iso is still shown on `side` after `run`: the pixel at its
+ * middle, in its opaque color or not.
+ */
+async function highlightLeft(side: Side, run: (side: Side) => Promise<unknown>): Promise<boolean> {
+  const color = { r: 250, g: 200, b: 0 };
+  await side.send('Overlay.highlightNode', {
+    nodeId: await nodeId(side, '#iso'),
+    highlightConfig: { contentColor: color },
+  });
+  await frames();
+  await run(side);
+  await frames();
+  const box = await t.page.evaluate(() => document.querySelector('#iso')?.getBoundingClientRect().toJSON());
+  const pixels = decodePng(new Uint8Array(await t.page.screenshot({ type: 'png' })));
+  const at = (Math.round((box?.top ?? 0) + 20) * pixels.width + Math.round((box?.left ?? 0) + 20)) * 4;
+  const left = Array.from(pixels.data.slice(at, at + 3)).join() === '250,200,0';
+  await side.send('Overlay.hideHighlight');
+  return left;
+}
+
+test('the persistent overlays end the highlight, as Chrome does, and the hinge and the like do not', async () => {
+  // Chrome's setShow* of a persistent overlay picks its tool anew (PickTheRightTool), empty list or
+  // not; the hinge, the cutout and the viewport size are drawn besides the tool.
+  const persistent = async (side: Side, method: string, key: string, config: string, empty: boolean) => {
+    const nodes = empty ? [] : [{ nodeId: await nodeId(side, '#c'), [config]: {} }];
+    return side.send(method as 'Overlay.setShowGridOverlays', { [key]: nodes } as never);
+  };
+  const commands: [string, (side: Side) => Promise<unknown>][] = [];
+  for (const empty of [false, true])
+    for (const [method, key, config] of [
+      ['Overlay.setShowGridOverlays', 'gridNodeHighlightConfigs', 'gridHighlightConfig'],
+      ['Overlay.setShowFlexOverlays', 'flexNodeHighlightConfigs', 'flexContainerHighlightConfig'],
+      ['Overlay.setShowScrollSnapOverlays', 'scrollSnapHighlightConfigs', 'scrollSnapContainerHighlightConfig'],
+      [
+        'Overlay.setShowContainerQueryOverlays',
+        'containerQueryHighlightConfigs',
+        'containerQueryContainerHighlightConfig',
+      ],
+      ['Overlay.setShowIsolatedElements', 'isolatedElementHighlightConfigs', 'isolationModeHighlightConfig'],
+    ] as const)
+      commands.push([`${method} ${empty ? '[]' : '[#c]'}`, side => persistent(side, method, key, config, empty)]);
+  const rect = { x: 0, y: 300, width: 20, height: 20 };
+  commands.push(
+    ['setShowHinge', side => side.send('Overlay.setShowHinge', { hingeConfig: { rect } })],
+    ['setShowHinge off', side => side.send('Overlay.setShowHinge', {})],
+    [
+      'setShowDisplayCutout',
+      side => side.send('Overlay.setShowDisplayCutout', { displayCutoutConfig: { rect, shape: 'rectangle' } }),
+    ],
+    ['setShowDisplayCutout off', side => side.send('Overlay.setShowDisplayCutout', {})],
+    ['setShowViewportSizeOnResize', side => side.send('Overlay.setShowViewportSizeOnResize', { show: true })],
+    ['setShowViewportSizeOnResize off', side => side.send('Overlay.setShowViewportSizeOnResize', { show: false })]
+  );
+  const results = async (side: Side) => {
+    const out: Record<string, boolean> = {};
+    for (const [name, run] of commands) out[name] = await highlightLeft(side, run);
+    // The persistent overlays off again.
+    for (const [name, run] of commands) if (name.endsWith('[]')) await run(side);
+    return out;
+  };
+  const chrome = await results(t.chrome);
+  assert.deepEqual(await results(t.ours), chrome);
+  assert.equal(chrome['Overlay.setShowGridOverlays []'], false);
+  assert.equal(chrome['setShowHinge'], true);
+});
+
 /** Boxes drawn by highlightNode. */
 const highlightBoxes = () =>
   t.page.evaluate(() =>
