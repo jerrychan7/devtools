@@ -100,7 +100,8 @@ export function fontMetrics(style: CSSStyleDeclaration): { ascent: number; desce
     const m = context.measureText('');
     metrics = { ascent: Math.round(m.fontBoundingBoxAscent), descent: Math.round(m.fontBoundingBoxDescent) };
     if (fonts.size > 100) fonts.clear();
-    // Not kept while web fonts load: what is measured then may be a fallback's.
+    // Not kept while web fonts load: what is measured then may be a fallback's. The top page's
+    // fonts are meant: the OffscreenCanvas above measures in its realm, with its fonts.
     if (document.fonts.status === 'loaded' && document.fonts.check(font)) fonts.set(font, metrics);
   }
   return metrics;
