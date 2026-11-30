@@ -37,7 +37,15 @@ export const get = (value: unknown, name: string): unknown =>
  * each other. With `nested`, the iframe has one of its own on THIRD_HOST, the same page, which it
  * trusts both ways; the parent trusts that origin too, for the iframe to be pointed at it.
  */
-export function linkedUrl(env: Env, { nested = false } = {}): string {
+/** The element holding the child page: `<iframe>` by default, or `<embed>` or `<object>`. */
+export type ChildOwner = 'iframe' | 'embed' | 'object';
+
+export interface SideOptions {
+  nested?: boolean;
+  owner?: ChildOwner;
+}
+
+export function linkedUrl(env: Env, { nested = false, owner = 'iframe' }: SideOptions = {}): string {
   const childUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html', '127.0.0.1'));
   const parentOrigin = new URL(fixtureUrl(env, '')).origin;
   const thirdOrigin = new URL(fixtureUrl(env, '', THIRD_HOST)).origin;
@@ -51,11 +59,12 @@ export function linkedUrl(env: Env, { nested = false } = {}): string {
   const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
   parentUrl.searchParams.set('frameOrigins', nested ? `${childUrl.origin} ${thirdOrigin}` : childUrl.origin);
   parentUrl.searchParams.set('child', childUrl.href);
+  if (owner !== 'iframe') parentUrl.searchParams.set('owner', owner);
   return parentUrl.href;
 }
 
 /** Chrome, through OopifPage, which sets up the child as the frontend does. */
-export async function chromeSide(env: Env, options: { nested?: boolean } = {}): Promise<Side> {
+export async function chromeSide(env: Env, options: SideOptions = {}): Promise<Side> {
   const page = await OopifPage.open(env, linkedUrl(env, options));
   await page.child('frame-link-child');
   if (options.nested) await page.child(THIRD_HOST);
@@ -95,7 +104,7 @@ export async function chromeSide(env: Env, options: { nested?: boolean } = {}): 
  * is attached to as the frontend does: Page, Runtime, DOM and Network enabled on its session,
  * auto-attach on it too, then resumed.
  */
-export async function oursSide(env: Env, options: { nested?: boolean } = {}): Promise<Side> {
+export async function oursSide(env: Env, options: SideOptions = {}): Promise<Side> {
   const page: Page = await env.browser.newPage();
   await page.goto(linkedUrl(env, options));
   await page.waitForFunction(() => 'DevtoolsAnywhere' in window);

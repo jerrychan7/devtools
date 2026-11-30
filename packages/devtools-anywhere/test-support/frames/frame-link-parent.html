@@ -18,11 +18,16 @@
   <body style="margin: 0">
     <p id="parent">parent page</p>
     <!-- The child's URL is in the query (`child`): the server's port is only known at run time. -->
-    <iframe id="child" style="width: 400px; height: 300px; border: 0"></iframe>
+    <script>
+      // The child's element: an <iframe>, or what the query's `owner` names (`embed`, `object`).
+      const owner = query.get('owner') || 'iframe';
+      document.write(`<${owner} id="child" style="width: 400px; height: 300px; border: 0"></${owner}>`);
+    </script>
     <script>
       // A sandboxed iframe when the query has `sandbox` (its value the attribute's).
       if (query.get('sandbox') !== null) document.getElementById('child').setAttribute('sandbox', query.get('sandbox'));
-      if (query.get('child')) document.getElementById('child').src = query.get('child');
+      if (query.get('child'))
+        document.getElementById('child').setAttribute(owner === 'object' ? 'data' : 'src', query.get('child'));
     </script>
   </body>
 </html>
