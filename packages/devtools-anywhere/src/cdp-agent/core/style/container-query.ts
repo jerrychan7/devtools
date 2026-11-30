@@ -113,6 +113,45 @@ function findContainer(start: Element | null, name: string, features: Set<string
   return null;
 }
 
+/** What `DOM.getContainerForNode` asks a container to be, as Chrome's ContainerSelector holds it. */
+export interface ContainerSelector {
+  name?: string | undefined;
+  physicalAxes?: string | undefined;
+  logicalAxes?: string | undefined;
+  queriesScrollState?: boolean | undefined;
+  queriesAnchored?: boolean | undefined;
+}
+
+/**
+ * The container Chrome finds for `el` given a selector: the nearest one up the flat tree, the
+ * element itself left out, that has the name (if any) and is a container of each kind asked.
+ * Physical axes are taken in the container's own writing mode. With nothing asked, any element
+ * is one (every element is a style container): the parent. Axis values the protocol does not
+ * know count as none, as in Chrome.
+ */
+export function containerFor(el: Element, selector: ContainerSelector): Element | null {
+  const physical = selector.physicalAxes ?? '';
+  const logical = selector.logicalAxes ?? '';
+  const wantsH = physical === 'Horizontal' || physical === 'Both';
+  const wantsV = physical === 'Vertical' || physical === 'Both';
+  const wantsInline = logical === 'Inline' || logical === 'Both';
+  const wantsBlock = logical === 'Block' || logical === 'Both';
+  for (let c = el.assignedSlot ?? parentOf(el); c; c = c.assignedSlot ?? parentOf(c)) {
+    const style = styleOf(c);
+    if (selector.name && !style.containerName.split(/\s+/).includes(selector.name)) continue;
+    const types = style.containerType.split(/\s+/);
+    const inline = types.includes('inline-size') || types.includes('size');
+    const block = types.includes('size');
+    const horizontal = style.writingMode.startsWith('horizontal');
+    if ((wantsH && !(horizontal ? inline : block)) || (wantsV && !(horizontal ? block : inline))) continue;
+    if ((wantsInline && !inline) || (wantsBlock && !block)) continue;
+    if (selector.queriesScrollState && !types.includes('scroll-state')) continue;
+    if (selector.queriesAnchored && !types.includes('anchored')) continue;
+    return c;
+  }
+  return null;
+}
+
 interface Box {
   el: Element;
   style: CSSStyleDeclaration;

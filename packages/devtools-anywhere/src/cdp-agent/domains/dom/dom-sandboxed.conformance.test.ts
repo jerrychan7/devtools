@@ -124,6 +124,19 @@ test('describeNode of the iframe has its contentDocument, as in Chrome', async (
   assert.deepEqual(ours, chrome);
 });
 
+test("getContainerForNode answers for the sandboxed frame's nodes, as in Chrome", async () => {
+  const { chrome, ours } = await each(async side => {
+    const root = get(await side.send('DOM.getDocument', { depth: -1, pierce: true }), 'root');
+    const html = children(get(find(root, isIframe), 'contentDocument')).find(n => get(n, 'nodeName') === 'HTML');
+    const body = children(html).find(n => get(n, 'nodeName') === 'BODY');
+    const element = children(body).find(n => get(n, 'nodeType') === 1);
+    // With nothing asked, any element is a container: the parent, the frame's body.
+    const found = get(await side.send('DOM.getContainerForNode', { nodeId: get(element, 'nodeId') }), 'nodeId');
+    return get(get(await side.send('DOM.describeNode', { nodeId: found }), 'node'), 'nodeName');
+  });
+  assert.deepEqual(ours, chrome);
+});
+
 test("performSearch finds the sandboxed frame's nodes, as in Chrome", async () => {
   const { chrome, ours } = await each(async side => {
     await side.send('DOM.getDocument', { depth: 0 });

@@ -21,6 +21,7 @@ import {
 } from '../../core/nodes/history';
 import { sinkMutations } from '../../core/nodes/own-mutations';
 import { hasWritten, shownAttribute, shownCopy } from '../../core/nodes/written-attributes';
+import { containerFor } from '../../core/style/container-query';
 import {
   type FrameOwner,
   isDocument,
@@ -681,6 +682,18 @@ export function registerDom(ctx: Context) {
       if (id !== undefined && !world && !ctx.frames.byContext(id))
         throw new CdpError('Node with given id does not belong to the document');
       return { object: objects.wrap(node, { group: params.objectGroup, world: world?.id }) };
+    },
+
+    /** The container an @container rule's query is answered by, which the Styles pane links the rule to. */
+    getContainerForNode(params: Protocol.DOM.GetContainerForNodeRequest): Protocol.DOM.GetContainerForNodeResponse {
+      const container = containerFor(element(params), {
+        name: params.containerName,
+        physicalAxes: params.physicalAxes,
+        logicalAxes: params.logicalAxes,
+        queriesScrollState: params.queriesScrollState,
+        queriesAnchored: params.queriesAnchored,
+      });
+      return container ? { nodeId: nodes.push(container, parent => emitChildren(parent)) } : {};
     },
 
     requestNode(params: Protocol.DOM.RequestNodeRequest): Protocol.DOM.RequestNodeResponse {

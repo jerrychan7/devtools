@@ -40,6 +40,7 @@ const BY_NODE = [
   'scrollIntoViewIfNeeded',
   'getNodesForSubtreeByStyle',
   'requestNode',
+  'getContainerForNode',
 ];
 
 /**
