@@ -291,3 +291,50 @@ test('nothing is drawn for an element laid out as no box: an inline, a display: 
     await t.ours.send('Overlay.setShowContainerQueryOverlays', { containerQueryHighlightConfigs: [] });
   }
 });
+
+/** Elements of each kind, `display: inline` where they would not be: inserted for one test, as the audio control's own drawing changes between screenshots. */
+const KINDS = `<div id=kinds style="position:absolute;left:420px;top:320px;width:360px">x <img id=k-img style="display:inline;width:20px;height:20px;padding:3px">
+  <video id=k-video style="display:inline;width:20px;height:20px;padding:3px"></video><audio id=k-audio controls style="display:inline;width:40px;padding:3px"></audio>
+  <canvas id=k-canvas style="display:inline;width:20px;height:20px;padding:3px"></canvas><iframe id=k-iframe style="display:inline;width:20px;height:20px;padding:3px"></iframe>
+  <embed id=k-embed style="display:inline;width:20px;height:20px;padding:3px"><object id=k-object style="display:inline;width:20px;height:20px;padding:3px"></object>
+  <input id=k-input style="display:inline;width:20px;padding:3px"><select id=k-select style="display:inline;width:30px;padding:3px"></select>
+  <textarea id=k-textarea style="display:inline;width:20px;padding:3px"></textarea><button id=k-button style="display:inline;padding:3px">b</button>
+  <progress id=k-progress style="display:inline;width:30px;padding:3px"></progress><meter id=k-meter style="display:inline;width:30px;padding:3px"></meter>
+  <span id=k-span style="padding:3px">s</span><b id=k-ib style="display:inline-block;padding:3px">ib</b>
+  <svg id=k-svg style="display:inline;width:20px;height:20px;padding:3px"><rect id=k-rect width=10 height=10></rect><foreignObject id=k-fo width=10 height=10></foreignObject></svg>
+  <math id=k-math style="padding:3px"><mi>x</mi></math></div>`;
+
+test('the overlay is drawn for the same kinds of element as in Chrome', async () => {
+  await t.page.evaluate(html => document.body.insertAdjacentHTML('beforeend', html), KINDS);
+  const ids: string[] = await t.page.evaluate(() => [...document.querySelectorAll('#kinds [id]')].map(el => el.id));
+  const differ = [];
+  for (const id of ids) {
+    const blank = await shot();
+    await persistent([`#${id}`])(t.chrome, true);
+    await frames();
+    const chrome = await shot();
+    await persistent([])(t.chrome, false);
+    // Around the element only, as the audio control's own drawing changes.
+    const box = await t.page.evaluate(sel => {
+      const r = document.querySelector(sel)?.getBoundingClientRect();
+      return r
+        ? {
+            x: Math.max(0, Math.floor(r.left) - 4),
+            y: Math.max(0, Math.floor(r.top) - 4),
+            width: Math.ceil(r.width) + 8,
+            height: Math.ceil(r.height) + 8,
+          }
+        : null;
+    }, `#${id}`);
+    const covered = box && box.width > 8 ? mismatches(chrome, blank, box) : 0;
+    await persistent([`#${id}`])(t.ours, true);
+    await frames();
+    await frames();
+    await frames();
+    const ours = (await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls())).length;
+    await persistent([])(t.ours, false);
+    if (covered > 0 !== ours > 0) differ.push(`${id}: Chrome ${covered > 0}, ours ${ours > 0}`);
+  }
+  await t.page.evaluate(() => document.getElementById('kinds')?.remove());
+  assert.deepEqual(differ, []);
+});

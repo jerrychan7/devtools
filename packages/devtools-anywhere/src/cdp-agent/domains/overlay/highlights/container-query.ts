@@ -7,7 +7,7 @@ import { queryingDescendants, type ContainerQueryText } from '../../../core/styl
 import { boxModel } from '../../dom/dom';
 import { rgba, type PathCommands } from './common';
 
-/** Inline elements laid out as boxes all the same (Blink's replaced elements). */
+/** Elements laid out as boxes even when `display: inline` (measured in Chrome 159). */
 const REPLACED = new Set(
   ['img', 'video', 'audio', 'canvas', 'iframe', 'embed', 'object', 'input', 'select', 'textarea', 'button'].concat([
     'progress',
@@ -17,11 +17,15 @@ const REPLACED = new Set(
 
 /**
  * Whether Blink lays the element out as a box (a LayoutBox), which is all it draws this overlay
- * for: not when it is not rendered, nor for a non-replaced inline, nor for SVG's inner elements.
+ * for: not when it is not rendered, nor for a non-replaced inline, nor for SVG's inner elements
+ * but `<foreignObject>` (measured in Chrome 159).
  */
 function hasBox(el: Element): boolean {
   if (!el.getClientRects().length) return false;
-  if (isSvgElement(el)) return el.localName === 'svg' && !(el.parentNode && isSvgElement(el.parentNode));
+  if (isSvgElement(el))
+    return (
+      el.localName === 'foreignObject' || (el.localName === 'svg' && !(el.parentNode && isSvgElement(el.parentNode)))
+    );
   return styleOf(el).display !== 'inline' || REPLACED.has(el.localName);
 }
 

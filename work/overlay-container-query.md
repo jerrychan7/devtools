@@ -32,6 +32,7 @@
 
 - 源码：`third_party/blink/renderer/core/inspector/inspector_highlight.cc` 的 `BuildContainerQueryContainerInfo`（2823 行起）：容器框取元素的**内容盒**（`PhysicalContentBoxRect` 经 `LocalRectToAbsoluteQuad`），不看元素是不是容器，没有 LayoutBox 就不画；`descendantBorder` 给了且不全透明时才算后代（`queryingDescendants`，可为空数组），各取内容盒，没有 LayoutBox 的跳过（`GetContainerQueryingDescendantQuads`，2808 行）。配置回写时线型缺省或全透明就省掉，`pattern` 缺省 `solid`（`AppendLineStyleConfig` 448 行，`ToLineStyle` 在 `inspector_overlay_agent.cc:2174`）。
 - 哪些后代算「查询」：`inspector_dom_agent.cc` 的 `GetContainerQueryingDescendants`、`ContainerQueriedByElement`（2410–2450 行）：light tree 的后代，命中的规则（`CssRulesForElement`）外层任一 `@container` 由本容器回答。实测（`DOM.getQueryingDescendantsForContainer`）：条件不成立的规则不算；只有伪元素命中的不算；`display: none` 自身或祖先的不算；`display: contents`、`visibility: hidden` 的算；`@media` 里、嵌套在另一 `@container` 里（只要外层也由本容器回答）、CSS 嵌套里的都算；具名内层容器回答的归内层；`style()` 的容器是父元素；shadow tree 里的不算；非容器元素、叶子元素得空列表。
+- 哪些元素画（逐类实测，对照测试「the overlay is drawn for the same kinds of element as in Chrome」）：`display: inline` 的 img、video、audio、canvas、iframe、object、input、select、textarea、button、progress、meter 都画；inline-block、`<svg>` 根、`<foreignObject>`、`<math>` 画；行内 span、SVG 的 `<rect>`、没有 src 的 `<embed>`、`display: contents` 不画。
 - 错误：未知 id 与 nodeId 0「Could not find node with given id」，非元素「Node is not an Element」。
 - 悬停高亮（`highlightNode` 的 `containerQueryContainerHighlightConfig`）与常驻层画法相同（同一个 `BuildContainerQueryContainerInfo`，包里 `drawContainerQueryHighlight`）。
 - Chrome 没有给出本叠加层数据的测试方法（`getHighlightObjectForTest` 的缺省配置不含容器查询），所以对照测试比像素，并拿 Chrome `DOM.getBoxModel` 的内容盒逐点比我们交给包的数据；旋转容器的虚线只有抗锯齿级差异（几何相差 1e-5 px）。
@@ -66,5 +67,5 @@
 
 - 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0
 - 卡住：无
-- 已完成：Chrome 实测与源码对照；对照测试（336c820a，改前全失败，改后 7 例全过）；实现（50b23ca3）；limitations（539dcf02）；性能（8e7e91ac）；CHANGELOG、roadmap、overlay-others 协议对照（dfcc5a7a）；两路复审（Chrome 正确性、测试/文档/提交）后返工（45cc60e9），复审无问题。相关测试（overlay 各对照测试、container-for-node、css-conditions）、lint、typecheck 通过。overlay-flex 卡「线型与线条位置」里「Shapes 由容器查询共用」已过时：该卡在别的会话，已写进共享笔记，未直接改。
+- 已完成：Chrome 实测与源码对照；对照测试（336c820a，改前全失败，改后 7 例全过）；实现（50b23ca3）；limitations（539dcf02）；性能（8e7e91ac）；CHANGELOG、roadmap、overlay-others 协议对照（dfcc5a7a）；两路复审（Chrome 正确性、测试/文档/提交）后返工（45cc60e9），复审无问题；按用户要求把「哪些元素画」逐类实测并写成对照测试，`<foreignObject>` 原先推测为不画，实测要画，已改。相关测试（overlay 各对照测试、container-for-node、css-conditions）、lint、typecheck 通过。overlay-flex 卡「线型与线条位置」里「Shapes 由容器查询共用」已过时：该卡在别的会话，已写进共享笔记，未直接改。
 - 范围外：`domains/css/css.ts` 原已超 1100 行（lint 警告），本卡加了几行，未拆分。
