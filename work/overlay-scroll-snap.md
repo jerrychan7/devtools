@@ -36,10 +36,12 @@
 - 实测（逐项，见对照测试）：
   - 没有 snap area 的容器什么都不画（连 scroll-padding 也不画）；`overflow: visible`、`clip` 不画；`scroll-snap-type: none` 不画；body 不画。
   - snap area 是包含块链上最近的滚动容器为本容器的元素：不吸附的内层滚动容器里的子项不归外层（外层因此可能不画）；吸附轴不同的内层也不把剩下的轴交给外层；absolute 子项的包含块在容器外时不归本容器，fixed 子项归根；shadow tree 里的算；`display: none` 的不算；`scroll-snap-align: none` 的不算。
-  - 根元素：snapport 是视口减根的 scroll-padding（不管 html 的边框、内边距），padding 区是整个视口；fixed 子项算根的 area。
+  - 根元素：snapport 是视口减根的 scroll-padding（不管 html 的边框、内边距），padding 区是视口减去视口的滚动条（显示经典滚动条实测：纵向溢出时右缘在 clientWidth，纵横都溢出时下缘也在 clientHeight，html 带边框也一样）；body 的 `overflow: hidden` 传给视口时视口没有滚动条，什么都不扣（client 盒等于视口）；fixed 子项算根的 area。
   - 旋转的 area：`path` 是旋转后外接矩形加 margin，`borderBox` 是旋转的四边形。旋转的容器：整体随容器旋转。
   - 配置：缺 `snapAreaBorder` 时只画出 scroll-padding（Chrome 的 JS 读 `snapAreaBorder.color` 抛错）；缺 `snapportBorder` 时画到 snap area 为止，没有 snapport 线与对齐点；`snapportBorder` 的 `pattern` 不起作用（实线）；全透明的 `snapAreaBorder` 照常画（没有被省掉）；缺两种颜色时不填。
-  - 滚动条（显示滚动条实测）：12px 自定义与默认 15px 的经典滚动条，snapport 都扣掉，RTL 时扣在左侧；`scrollbar-gutter: stable`、`stable both-edges` 在没有滚动条时 snapport 不扣空槽，padding 区却在槽内（与上面源码一致）。
+  - 滚动条（显示滚动条实测）：12px 自定义与默认 15px 的经典滚动条，snapport 都扣掉，RTL 时扣在左侧；`scrollbar-gutter: stable`、`stable both-edges` 在没有滚动条时 snapport 不扣空槽，padding 区却在槽内（与上面源码一致）。竖排（vertical-rl、vertical-lr，含竖排 RTL）的 `overflow: scroll`、溢出的 `stable both-edges` 与 `stable`、不溢出的 `stable both-edges`：snapport 与 padding 区都与 Chrome 一致（复审后补测，68a0ca5d）。
+  - 小数尺寸：client 盒的宽高取整，它比 padding 盒少的不足 1 像素不是滚动条；padding 区边缘按 padding 盒的小数位置（`scrollbar-width: none`、不溢出的 `auto`、带滚动条、`stable both-edges`、2.4px 边框均实测）。改前误扣亚像素，已改（48a9891e）。
+  - 视口的滚动条盖在一切页面内容（含 top layer）之上：与视口同宽、自己滚动的 body，Chrome 的叠加层画到滚动条上，我们的被挡住；页面 JS 做不到，写进 limitations（3cd3a680）。
   - 行内的 span、`display: contents`、SVG 内部元素（`<rect>`）不算 area；行内的 img、`<svg>` 根算（与容器查询卡的 LayoutBox 判断一致）。
   - 全透明线型：只有 rgba(0,0,0,0)（alpha 按 8 位截断，0.001 也算）被省掉；带色的透明（rgba(0,0,255,0)）照常画。
   - 绘制顺序（`inspect_tools.cc` 的 `PersistentTool::Draw`，492 行）：grid、flex、scroll snap、容器查询、隔离；scroll snap 的 destination-out 会擦掉先画的 grid、flex。
@@ -78,12 +80,22 @@
 - 做错的代价：低
 - 推荐：做
 - 处理：已按推荐
-- 决定：做了（eee6dbe0）：只画会吸附、有 snap area 的滚动容器；snapport 只扣实际存在的滚动条、不扣空 gutter，padding 区取 client 盒（显示滚动条实测并对照源码，c09fa544、192515ff）、百分比与 calc 按滚动视口算；area 按包含块链找最近滚动容器，穿透 shadow tree；area 列表留 1 秒（与容器查询叠加层同法），记进 roadmap「Remaining gaps of the persistent overlays」（72b891df）。4000 个元素、200 个 area 的容器开着叠加层仍稳定 60 帧。
+- 决定：做了（eee6dbe0）：只画会吸附、有 snap area 的滚动容器；snapport 只扣实际存在的滚动条、不扣空 gutter，padding 区取 client 盒（显示滚动条实测并对照源码，ee0d1d57、6bd4de48；复审后补测竖排、小数尺寸与根的视口滚动条，68a0ca5d、48a9891e）、百分比与 calc 按滚动视口算；area 按包含块链找最近滚动容器，穿透 shadow tree；area 列表留 1 秒（与容器查询叠加层同法），记进 roadmap「Remaining gaps of the persistent overlays」（72b891df）。4000 个元素、200 个 area 的容器开着叠加层仍稳定 60 帧。
 
+
+### scroll-snap：RTL 容器在小数位置时 area 框差亚像素
+- Chrome：`direction: rtl`、`overflow: scroll`、left 20.7px、宽 200.6px 的容器里 400px 宽的 area，area 的 `path` 右缘落在整像素上（描边清晰，蓝色约 874 像素）
+- 我们：同一 area 的右缘偏半像素（描边跨两列，约 1258 像素）；整数位置的 RTL 容器一致。复审返工时实测发现，与滚动条无关（改滚动条前后都如此）
+- 用户可感知：只在小数位置的 RTL 滚动容器上，area 虚线差 1 像素的抗锯齿
+- 能否做、成本：大概能，需对照 Blink 的 scroll origin 在 `snap_coordinator.cc` 里怎么参与 area rect 的取整，未查
+- 做错的代价：低
+- 推荐：下次接着查源码后修
+- 处理：未做
+- 决定：待用户
 
 ## 进度
 
 - 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0
 - 卡住：无
-- 已完成：Chrome 实测与源码对照（滚动条在交审后按用户要求补测，c09fa544、192515ff）；对照测试（4cc7f8f7，改前全失败）；实现（eee6dbe0）；文档：CHANGELOG、limitations、roadmap、overlay-others 协议对照（72b891df）；两路复审（正确性对照 Blink；测试/文档/性能）后返工（e7f991dd、c78a13ec），复审无问题。对照测试 7 例全过；overlay 其余对照测试、lint、typecheck 通过。没有新的「JS 做不到」的限制。
+- 已完成：Chrome 实测与源码对照（滚动条在交审后按用户要求补测，ee0d1d57、6bd4de48；复审返工补测竖排、小数尺寸、根的视口滚动条，68a0ca5d、48a9891e，限制 3cd3a680）；对照测试（4cc7f8f7，改前全失败）；实现（eee6dbe0）；文档：CHANGELOG、limitations、roadmap、overlay-others 协议对照（72b891df）；两路复审（正确性对照 Blink；测试/文档/性能）后返工（e7f991dd、c78a13ec），复审无问题。对照测试 11 例全过；overlay 其余对照测试、lint、typecheck 通过。新增一条「JS 做不到」：叠加层盖不住视口的滚动条（3cd3a680）。
 - 范围外：容器有经典滚动条时 flex 叠加层的容器框没扣滚动条（本卡实测，flex 单独显示也差约 600 像素）：已告知 overlay-flex 会话，由其在 56a82815 修好（归 overlay-flex 卡，带滚动条的对照测试待两边合入后补）。本卡顺序用例里 flex 容器的 `overflow: hidden` 是为绕开它，合入后可去掉。另：overlay-flex 卡「线型与线条位置」里「Shapes 由 grid、容器查询、scroll-snap 共用」已过时，该卡在别的会话认领，写进了共享笔记未直接改。容器查询的 `lineStyle` 把任何 a=0 的颜色都省掉，而 Blink 只省 rgba(0,0,0,0)（本卡实测）：overlay-container-query 卡待最终审查、由别的会话负责，写进了共享笔记。
