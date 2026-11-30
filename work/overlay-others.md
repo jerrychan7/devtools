@@ -71,7 +71,7 @@
 - 补充（overlay-merged-frames 卡，2026-11-30）：
   - 实测（无头 Chrome for Testing 159.0.8154.13，并入沙箱 iframe 里的元素，与顶层同一套绘制）：Chrome 的手柄宽 20px（我们 16px）；Chrome 的遮罩盖在 grid、flex、scroll-snap、容器查询等其他常驻叠加层之上，我们的遮罩在 SVG 层，排在绘制层之下，盖不住它们。`overlay-sandboxed.conformance.test.ts` 的隔离用例因此只看隔离本身
   - 「我们」的行号已过时：当时为 `tools.ts` 的 `isolate`、`dragHandle`、`IsolatedBox`；手柄改尺寸经 `resize` 回调（自己的元素直接写内联样式，并入 iframe 的元素经其代理，`merged.ts` 的 `resizeIsolated`）；按在手柄 div 上时 `setPointerCapture`，之后的 pointermove 归它（不这样的话，手柄在并入 iframe 上方时按下后的移动全进了 iframe，实测）
-- 处理：已做（efda42b1、c77a6396、e0d8fba6、d5aaab65）：交给 inspector_overlay 包的 drawIsolatedElementHighlight 画（`highlights/isolated.ts`），拖动由包的 DragResizeHandler 判断与计算（`isolation-input.ts` 转发鼠标），`InspectorOverlayHost.send` 写内联 `!important`；常驻层的 RANK 调到 highlightNode 之上；对照测试 `overlay-isolation.conformance.test.ts`。页面做不到的（手柄上方须有我们的元素显示光标、页面先于我们的捕获监听器仍收到事件）写进 limitations
+- 处理：已做（efda42b1、c77a6396、e0d8fba6、d5aaab65）：交给 inspector_overlay 包的 drawIsolatedElementHighlight 画（`highlights/isolated.ts`），拖动由包的 DragResizeHandler 判断与计算（`isolation-input.ts` 转发鼠标），`InspectorOverlayHost.send` 写内联 `!important`；常驻层的 RANK 调到 highlightNode 之上；对照测试 `overlay-isolation.conformance.test.ts`。页面做不到的（手柄上方须有我们的元素显示光标、页面先于我们的捕获监听器仍收到事件）写进 limitations；复审返工（8edcb1a4、7b181f97、3fda4c41、f746f3d3）：无盒元素（inline 非替换、内部 SVG）不画，内容盒扣滚动条，非 px 尺寸不写宽高，拖动保住 pointer capture（lostpointercapture 兜底结束），只在列表变化时重装包；元素暂时无盒时旧手柄仍接管鼠标（Chrome 的包按 highlightIndex 保留路径，同样如此）
 - 决定：按推荐做（可逆、低成本）
 
 ### 我们的 Input 域在叠加层手柄上
@@ -92,7 +92,7 @@
 - 能否做、成本：能，小（估计 10–20 行）
 - 做错的代价：低
 - 推荐：做，实测后对齐
-- 处理：已做（c799bb68、9598ae0d、096f9b49）：交给包的 drawHighlight 画（`highlights/frame.ts`），带 elementInfo（无障碍名称、角色取自 accessibility.js），顶层 frame 时清掉已有高亮
+- 处理：已做（c799bb68、9598ae0d、096f9b49）：交给包的 drawHighlight 画（`highlights/frame.ts`），带 elementInfo（无障碍名称、角色取自 accessibility.js），顶层 frame 时清掉已有高亮；复审返工（6ca27f47）：标签尺寸取 getBoundingClientRect（字符串，含变换、小数）；layoutObjectName 不给、XHTML 的 tagName 不转小写：不对齐，叠加层只用前者判断 grid/flex 图标，iframe 都不是，后者只在 XHTML 大小写不同的标签上有别，不影响绘制
 - 决定：按推荐做（可逆、低成本）
 
 ### highlightNode 的空配置
@@ -167,8 +167,15 @@
 - 能否做、成本：能，小；各 set* 命令是否都如此先实测
 - 做错的代价：低
 - 推荐：做
-- 处理：已做（f63b0b86 的测试、e942c8d9）：实测 grid、flex、scroll-snap、容器查询、隔离五个 set* 成功时（空列表也）清掉高亮，参数错不清；Hinge、DisplayCutout、ViewportSizeOnResize 不清（`PickTheRightTool`）
+- 处理：已做（f63b0b86 的测试、e942c8d9）：实测 grid、flex、scroll-snap、容器查询、隔离五个 set* 成功时（空列表也）清掉高亮，参数错不清；Hinge、DisplayCutout、ViewportSizeOnResize 不清（`PickTheRightTool`）；等待并入 iframe 校验期间后到的 highlightNode、窗口控件保留，照 Chrome 按顺序（c794a0c2）
 - 决定：按推荐做
+
+### 设备像素比不为 1 时隔离挖空的位置
+- Chrome（实测 159.0.8154.13）：手柄仍为 20 CSS 像素；挖空偏离元素：真实 DSF 2 下在两倍位置，仿真 DSF 2 下位置与大小减半
+- 我们：挖空在 content box 上
+- 能否做、成本：做不到：页面分不出真实与仿真比例，两者又各不相同
+- 处理：写进 limitations（60b7db7e）
+- 决定：写进 limitations
 
 ## 进度
 
@@ -189,5 +196,5 @@
   - overlay-grid 卡记的「顶层元素里的 grid」（叠加层被模态 dialog、popover、全屏元素盖住）对本卡所有叠加层同样成立，另开卡片 overlay-top-layer（用户 2026-11-30），本卡不重复记
   - `tools.ts` 三张卡都要改：overlay-flex 卡打算把 flex 拆到自己的文件；本卡实现时同样把容器查询、scroll-snap、隔离、设备类（铰链、刘海、窗口控件）各拆出去，免得互相冲突
 - 卡住：无
-- 已完成：认领（54093f87）；实测（0d7264ff）；limitations（8e73b2e8）；highlightFrame 与报错（c799bb68–096f9b49）；隔离模式（efda42b1–d5aaab65、faad5808）；高亮的两处修复（f63b0b86–4c398d4e）；卡片（afa07116、6097d309）；CHANGELOG（fd003e1e）；复审（正确性与生命周期、对照 Chrome 与测试、文档与提交信息）及返工
+- 已完成：认领（54093f87）；实测（0d7264ff）；limitations（8e73b2e8）；highlightFrame 与报错（c799bb68–096f9b49）；隔离模式（efda42b1–d5aaab65、faad5808）；高亮的两处修复（f63b0b86–4c398d4e）；卡片（afa07116、6097d309）；CHANGELOG（fd003e1e）；复审（正确性与生命周期、对照 Chrome 与测试、文档与提交信息）及返工（24322edf–c794a0c2、71934c9d）
 - 内容去处：limitations（仿真 DPR、每帧重算、隔离手柄上的边界事件、frame 标签的无障碍一节）；CHANGELOG 三条；roadmap 删去隔离一句；范围外问题见 overlay-debug-borders、input-pointer-leave 两卡
