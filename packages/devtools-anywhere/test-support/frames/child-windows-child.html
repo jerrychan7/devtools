@@ -1,0 +1,20 @@
+<!doctype html>
+<html>
+  <head>
+    <title>child windows child</title>
+  </head>
+  <body>
+    <p>child</p>
+    <script>
+      // A child of child-windows.html: reports the number in its own URL (`n`) and its window.name
+      // to its parent, once when it starts and again whenever it is sent 'ping', so the parent can
+      // tell which of its window[i] each element's document is by the message's source.
+      const n = new URLSearchParams(location.search).get('n');
+      const hello = () => parent.postMessage({ hello: n, name: window.name }, '*');
+      addEventListener('message', e => {
+        if (e.source === parent && e.data === 'ping') hello();
+      });
+      hello();
+    </script>
+  </body>
+</html>

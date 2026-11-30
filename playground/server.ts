@@ -24,6 +24,7 @@ const types: Record<string, string> = {
   '.png': 'image/png',
   '.avif': 'image/avif',
   '.wasm': 'application/wasm',
+  '.pdf': 'application/pdf',
 };
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));

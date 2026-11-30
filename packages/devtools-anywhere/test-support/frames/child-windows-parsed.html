@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+  <head>
+    <title>child windows, parsed</title>
+    <script src="child-windows.js"></script>
+    <script>
+      // child-windows.html's `order` case with the elements in the markup, inserted by the parser
+      // (work/embed-cross-origin.md, Q4 and Q8). The server's port is only known at run time, so the
+      // relative URLs below resolve against a <base> at the cross-origin child's (the query's `child`).
+      document.write(`<base href="${query.get('child')}">`);
+    </script>
+  </head>
+  <body style="margin: 0">
+    <!-- In document order e0 (embed), i1 (iframe), o1 (object), e1 (embed), i2 (iframe). -->
+    <embed id="e0" src="child-windows-child.html?n=e0" style="width: 300px; height: 200px" />
+    <iframe id="i1" src="child-windows-child.html?n=i1" style="width: 300px; height: 200px"></iframe>
+    <object id="o1" data="child-windows-child.html?n=o1" style="width: 300px; height: 200px"></object>
+    <embed id="e1" src="child-windows-child.html?n=e1" style="width: 300px; height: 200px" />
+    <iframe id="i2" src="child-windows-child.html?n=i2" style="width: 300px; height: 200px"></iframe>
+  </body>
+</html>
