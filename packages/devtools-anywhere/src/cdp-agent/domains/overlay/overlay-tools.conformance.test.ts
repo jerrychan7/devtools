@@ -15,8 +15,6 @@ setUpAndTearDown(
       document.body.insertAdjacentHTML(
         'beforeend',
         `<div id=c style="container-type:inline-size;width:100px;height:10px"></div>
-      <div id=s style="overflow:scroll;scroll-snap-type:x mandatory;scroll-padding:4px;height:50px;width:100px">
-        <div style="width:300px;height:10px;scroll-snap-align:start;scroll-margin:3px"></div></div>
       <div id=iso style="width:40px;height:40px"></div>
       <iframe id=fr srcdoc="hi" style="width:120px;height:60px;border:2px solid;padding:3px"></iframe>`
       );
@@ -224,27 +222,9 @@ test('errors match Chrome', async () => {
   assert.deepEqual(codes, [-32602, -32602, -32602]);
 });
 
-// Grid, flex and container query overlays are drawn by Chrome's overlay code:
-// overlay-drawing.conformance.test.ts, overlay-container-query.conformance.test.ts.
-test('the scroll snap overlay follows the box models', async () => {
-  const border = { color: { r: 1, g: 2, b: 3 } };
-  const id = (s: string) => nodeId(t.ours, s);
-  await t.ours.send('Overlay.setShowScrollSnapOverlays', {
-    scrollSnapHighlightConfigs: [
-      {
-        nodeId: await id('#s'),
-        scrollSnapContainerHighlightConfig: { snapportBorder: border, snapAreaBorder: border },
-      },
-    ],
-  });
-  await frames();
-  const model = async (s: string) => (await t.ours.send('DOM.getBoxModel', { nodeId: await id(s) })).model;
-  const [x = 0, y = 0, w = 0, h = 0] = quadRect((await model('#s')).padding);
-  assert.deepEqual(await shapes('snapport'), [[x + 4, y + 4, w - 8, h - 8]]);
-  assert.deepEqual(await shapes('snap-area'), [quadRect((await model('#s > div')).border)]);
-  await t.ours.send('Overlay.setShowScrollSnapOverlays', { scrollSnapHighlightConfigs: [] });
-});
-
+// Grid, flex, scroll snap and container query overlays are drawn by Chrome's overlay code:
+// overlay-drawing.conformance.test.ts, overlay-scroll-snap.conformance.test.ts,
+// overlay-container-query.conformance.test.ts.
 test('the hinge and the display cutout are drawn where given', async () => {
   const gray = { r: 38, g: 38, b: 38 };
   await t.ours.send('Overlay.setShowHinge', {

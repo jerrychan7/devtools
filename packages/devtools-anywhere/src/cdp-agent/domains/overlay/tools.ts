@@ -1,7 +1,7 @@
 import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
 import { ownerOfId } from '../../core/frames/merged-frames';
-import { isElement, isHtmlElement, isSvgElement, realmOf } from '../../core/realm';
+import { isElement, isHtmlElement, isSvgElement } from '../../core/realm';
 import { CdpError } from '../../core/session';
 import { boxModel, resolveNode } from '../dom/dom';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
@@ -9,9 +9,9 @@ import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './dr
 import { containerQueryHighlight } from './highlights/container-query';
 import { flexHighlight } from './highlights/flex';
 import { gridHighlight } from './highlights/grid';
+import { scrollSnapHighlight } from './highlights/scroll-snap';
 
 type RGBA = Protocol.DOM.RGBA;
-type LineStyle = Protocol.Overlay.LineStyle;
 type Box = { left: number; top: number; right: number; bottom: number };
 
 /** A color as CSS; none, the part is not drawn, as in Chrome, which paints only what is given a color. */
@@ -24,12 +24,6 @@ function bounds(quad: number[]): Box {
   return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) };
 }
 
-/** An element's computed style, in its own realm. */
-const styleOf = (el: Element) => realmOf(el).getComputedStyle(el);
-
-/** A CSS length in px, 0 for `normal`, `auto` and the like. */
-const px = (value: string) => parseFloat(value) || 0;
-
 /**
  * What the tools draw, as SVG markup in viewport coordinates: each shape says what it is
  * (`data-kind`), so that its geometry can be checked.
@@ -37,17 +31,10 @@ const px = (value: string) => parseFloat(value) || 0;
 class Shapes {
   readonly parts: string[] = [];
 
-  rect(kind: string, b: Box, fill: string, stroke = '', dash = false) {
+  rect(kind: string, b: Box, fill: string, stroke = '') {
     if (!fill && !stroke) return;
     this.parts.push(
-      `<rect data-kind="${kind}" x="${b.left}" y="${b.top}" width="${Math.max(b.right - b.left, 0)}" height="${Math.max(b.bottom - b.top, 0)}" fill="${fill || 'none'}" stroke="${stroke || 'none'}"${dash ? ' stroke-dasharray="3 3"' : ''}/>`
-    );
-  }
-
-  line(kind: string, x1: number, y1: number, x2: number, y2: number, stroke: string, dash = false) {
-    if (!stroke) return;
-    this.parts.push(
-      `<line data-kind="${kind}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}"${dash ? ' stroke-dasharray="3 3"' : ''}/>`
+      `<rect data-kind="${kind}" x="${b.left}" y="${b.top}" width="${Math.max(b.right - b.left, 0)}" height="${Math.max(b.bottom - b.top, 0)}" fill="${fill || 'none'}" stroke="${stroke || 'none'}"/>`
     );
   }
 
@@ -59,57 +46,6 @@ class Shapes {
   stroke(kind: string, d: string, stroke: string, width: number) {
     if (stroke)
       this.parts.push(`<path data-kind="${kind}" d="${d}" fill="none" stroke="${stroke}" stroke-width="${width}"/>`);
-  }
-
-  /** A box outlined in a line style, dashed when its pattern is. */
-  outline(kind: string, b: Box, style: LineStyle | undefined) {
-    this.rect(kind, b, '', css(style?.color), style?.pattern === 'dashed' || style?.pattern === 'dotted');
-  }
-}
-
-/**
- * A box in the top viewport scaled from the element's own px: a same-origin iframe's content may
- * be zoomed or scaled, as its box model maps it.
- */
-function scaleOf(el: Element, model: Protocol.DOM.BoxModel) {
-  const border = bounds(model.border);
-  const { width, height } = el.getBoundingClientRect();
-  return { x: width ? (border.right - border.left) / width : 1, y: height ? (border.bottom - border.top) / height : 1 };
-}
-
-/** The snapport (padding box less `scroll-padding`) and the snap areas (border boxes plus `scroll-margin`). */
-function drawScrollSnap(s: Shapes, el: Element, config: Protocol.Overlay.ScrollSnapContainerHighlightConfig) {
-  const style = styleOf(el);
-  if (!style.scrollSnapType || style.scrollSnapType === 'none') return;
-  const model = boxModel(el);
-  const k = scaleOf(el, model);
-  const pad = bounds(model.padding);
-  const port = {
-    left: pad.left + px(style.scrollPaddingLeft) * k.x,
-    top: pad.top + px(style.scrollPaddingTop) * k.y,
-    right: pad.right - px(style.scrollPaddingRight) * k.x,
-    bottom: pad.bottom - px(style.scrollPaddingBottom) * k.y,
-  };
-  const paddingColor = css(config.scrollPaddingColor);
-  if (paddingColor)
-    s.path(
-      'scroll-padding',
-      `M${pad.left} ${pad.top}H${pad.right}V${pad.bottom}H${pad.left}Z M${port.left} ${port.top}V${port.bottom}H${port.right}V${port.top}Z`,
-      paddingColor
-    );
-  s.outline('snapport', port, config.snapportBorder);
-  for (const area of Array.from(el.querySelectorAll('*'))) {
-    const a = styleOf(area);
-    if (!a.scrollSnapAlign || a.scrollSnapAlign === 'none') continue;
-    const border = bounds(boxModel(area).border);
-    const margin = {
-      left: border.left - px(a.scrollMarginLeft) * k.x,
-      top: border.top - px(a.scrollMarginTop) * k.y,
-      right: border.right + px(a.scrollMarginRight) * k.x,
-      bottom: border.bottom + px(a.scrollMarginBottom) * k.y,
-    };
-    s.rect('scroll-margin', margin, css(config.scrollMarginColor));
-    s.outline('snap-area', border, config.snapAreaBorder);
   }
 }
 
@@ -280,8 +216,8 @@ interface Tools {
 /**
  * The persistent overlays (grid, flex, container query, scroll snap, isolation mode, hinge,
  * display cutout): drawn under highlightNode's, redrawn every frame while any is shown, since
- * Chrome's follow layout, scrolling and resizing alike. Grid, flex and container query overlays
- * are drawn by Chrome's own drawing code (drawing.ts), the others in a click-through SVG layer.
+ * Chrome's follow layout, scrolling and resizing alike. Grid, flex, scroll snap and container query
+ * overlays are drawn by Chrome's own drawing code (drawing.ts), the others in a click-through SVG layer.
  */
 export function registerOverlayTools(ctx: Context, zIndex: number, load: InspectorOverlayLoader | undefined) {
   const tools: Tools = { grid: new Map(), flex: new Map(), container: new Map(), snap: new Map(), isolated: new Map() };
@@ -332,19 +268,23 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
       const highlight = flexHighlight(el, config);
       if (highlight) calls.push(['drawFlexContainerHighlight', highlight]);
     }
+    // After flex, before containers, as in Chrome: its clearing of the paddings and border boxes clears what is under it.
+    for (const [el, config] of live(tools.snap)) {
+      const highlight = scrollSnapHighlight(el, config);
+      if (highlight) calls.push(['drawScrollSnapHighlight', highlight]);
+    }
     for (const [el, config] of live(tools.container)) {
       const highlight = containerQueryHighlight(el, config, ctx.containerQueries);
       if (highlight) calls.push(['drawContainerQueryHighlight', highlight]);
     }
     drawing.draw(calls);
     const s = new Shapes();
-    for (const [el, config] of live(tools.snap)) drawScrollSnap(s, el, config);
     const isolated = live(tools.isolated);
     listenToHandles(isolated.length > 0);
     const { hinge, cutout } = tools;
     if (hinge) drawHinge(s, hinge);
     if (cutout) drawCutout(s, cutout);
-    // No layer for grid, flex and containers alone, which the drawing layer draws: its SVG markup is what pages
+    // No layer for grid, flex, scroll snap and containers alone, which the drawing layer draws: its SVG markup is what pages
     // requiring Trusted Types refuse.
     if (!s.parts.length && !isolated.length) {
       own.remove();

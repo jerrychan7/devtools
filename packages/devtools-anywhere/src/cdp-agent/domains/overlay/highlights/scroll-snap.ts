@@ -1,0 +1,296 @@
+// The scroll snap overlay's data, as Blink gives it to Chrome's overlay (`scrollSnapInfo`, drawn by
+// inspector_overlay's drawScrollSnapHighlight): BuildSnapContainerInfo in inspector_highlight.cc,
+// from the container's snap data as SnapCoordinator computes it (snap_coordinator.cc).
+import type { Protocol } from 'devtools-protocol';
+import { frameToTop } from '../../../core/frames/geometry';
+import { isElement, isHtml, isShadowRoot, realmOf, styleOf } from '../../../core/realm';
+import { borderBoxToTop } from '../../dom/dom';
+import { rectPath, rgba, type PathCommands } from './common';
+import { hasBox } from './container-query';
+
+type Rect = { left: number; top: number; right: number; bottom: number };
+
+/** A length of scroll-padding in px: a percentage of `size`, a calc() of px and %, 0 for auto. */
+function length(value: string, size: number): number {
+  let sum = 0;
+  for (const [, sign, n, unit] of value.matchAll(/([+-]?)\s*(\d*\.?\d+(?:e[+-]?\d+)?)(px|%)/gi))
+    sum += (sign === '-' ? -1 : 1) * Number(n) * (unit === '%' ? size / 100 : 1);
+  return sum;
+}
+
+const px = (value: string) => parseFloat(value) || 0;
+
+/** A length in Blink's LayoutUnits, 1/64 px. */
+const layoutUnit = (n: number) => Math.round(n * 64) / 64;
+
+/** The containers that `position: fixed` descendants are positioned in, besides the viewport. */
+function holdsFixed(s: CSSStyleDeclaration): boolean {
+  return (
+    s.transform !== 'none' ||
+    s.perspective !== 'none' ||
+    s.filter !== 'none' ||
+    s.backdropFilter !== 'none' ||
+    /\b(layout|paint|strict|content)\b/.test(s.contain) ||
+    /\b(transform|perspective|filter)\b/.test(s.willChange)
+  );
+}
+
+/** Whether an element's box clips and scrolls its overflow; the body not when it gives its overflow to the viewport. */
+function scrolls(el: Element, s: CSSStyleDeclaration): boolean {
+  if (s.display === 'contents' || s.display === 'inline' || s.display === 'none') return false;
+  if (s.overflowX === 'visible' || s.overflowX === 'clip') return false;
+  const doc = el.ownerDocument;
+  return !(el === doc.body && styleOf(doc.documentElement).overflowX === 'visible');
+}
+
+/** An element's parent in the flat tree: its slot, a shadow root's host, or its parent element. */
+function flatParent(el: Element): Element | null {
+  if (el.assignedSlot) return el.assignedSlot;
+  const parent = el.parentNode;
+  if (isShadowRoot(parent)) return parent.host;
+  return isElement(parent) ? parent : null;
+}
+
+/** An element's children in the flat tree: its shadow root's, what a slot is given, or its own. */
+function flatChildren(el: Element): Element[] {
+  if (el.shadowRoot) return Array.from(el.shadowRoot.children);
+  if (isHtml(el, 'slot')) {
+    const assigned = el.assignedElements();
+    if (assigned.length) return assigned;
+  }
+  return Array.from(el.children);
+}
+
+/**
+ * The snap container of an element: the nearest scroll container on its containing block chain,
+ * the root element standing for the viewport. A scroller its containing block skips (an absolute
+ * element's static ancestors) holds no snap area of it.
+ */
+function snapContainerOf(el: Element): Element {
+  const root = el.ownerDocument.documentElement;
+  let position = styleOf(el).position;
+  for (let p = flatParent(el); p && p !== root; p = flatParent(p)) {
+    const s = styleOf(p);
+    if (s.display === 'contents') continue;
+    const contains =
+      position === 'fixed' ? holdsFixed(s) : position === 'absolute' ? s.position !== 'static' || holdsFixed(s) : true;
+    if (!contains) continue;
+    if (scrolls(p, s)) return p;
+    position = s.position;
+  }
+  return root;
+}
+
+/** The elements whose snap container is `container`, from its rendered descendants in the flat tree. */
+function snapAreasOf(container: Element): Element[] {
+  const areas: Element[] = [];
+  const visit = (el: Element) => {
+    for (const child of flatChildren(el)) {
+      const s = styleOf(child);
+      if (s.display === 'none') continue;
+      if (s.scrollSnapAlign && s.scrollSnapAlign !== 'none' && hasBox(child) && snapContainerOf(child) === container)
+        areas.push(child);
+      visit(child);
+    }
+  };
+  visit(container);
+  return areas;
+}
+
+/** How long a container's list of snap areas is kept, in ms. */
+const KEEP_FOR = 1000;
+
+/** Each container's snap areas, and when they were found. */
+const found = new WeakMap<Element, { at: number; areas: Element[] }>();
+
+/**
+ * The snap areas of a container, found again at most every {@link KEEP_FOR} ms: finding them takes
+ * every descendant's computed style, too slow to do on each frame for a large container, while
+ * their boxes are taken on each frame.
+ */
+function areasOf(container: Element): Element[] {
+  const now = performance.now();
+  const kept = found.get(container);
+  if (kept && now - kept.at < KEEP_FOR) return kept.areas.filter(a => a.isConnected && hasBox(a));
+  const areas = snapAreasOf(container);
+  found.set(container, { at: now, areas });
+  return areas;
+}
+
+/** Whether start and end are flipped along x and y in a writing mode and direction. */
+function flips(s: CSSStyleDeclaration): { x: boolean; y: boolean } {
+  const rtl = s.direction === 'rtl';
+  switch (s.writingMode) {
+    case 'vertical-rl':
+    case 'sideways-rl':
+      return { x: true, y: rtl };
+    case 'vertical-lr':
+      return { x: false, y: rtl };
+    case 'sideways-lr':
+      return { x: false, y: !rtl };
+    default:
+      return { x: rtl, y: false };
+  }
+}
+
+const horizontal = (s: CSSStyleDeclaration) => !s.writingMode || s.writingMode.startsWith('horizontal');
+
+type Align = 'none' | 'start' | 'end' | 'center';
+const flip = (a: Align): Align => (a === 'start' ? 'end' : a === 'end' ? 'start' : a);
+
+/**
+ * An area's alignment along x (`inline`) and y (`block`), as GetPhysicalAlignment resolves it:
+ * against the container's writing mode, or the area's own along an axis where it is larger than
+ * the container's border box.
+ */
+function physicalAlign(area: CSSStyleDeclaration, container: CSSStyleDeclaration, bigger: { x: boolean; y: boolean }) {
+  const [block = 'none', inline = block] = area.scrollSnapAlign.split(/\s+/) as Align[];
+  const c = flips(container);
+  const a = flips(area);
+  const fx = bigger.x ? a.x : c.x;
+  const fy = bigger.y ? a.y : c.y;
+  const [x, y] = horizontal(container) ? [inline, block] : [block, inline];
+  return { x: fx ? flip(x) : x, y: fy ? flip(y) : y };
+}
+
+/** The physical axes a container snaps along. */
+function snapAxes(s: CSSStyleDeclaration): { x: boolean; y: boolean } | null {
+  const axis = s.scrollSnapType.split(/\s+/)[0];
+  if (!axis || axis === 'none') return null;
+  const logical = axis === 'block' ? 'y' : axis === 'inline' ? 'x' : axis;
+  const physical = horizontal(s) || logical === 'both' ? logical : logical === 'x' ? 'y' : 'x';
+  return { x: physical !== 'y', y: physical !== 'x' };
+}
+
+/**
+ * Whether a color is Blink's transparent, rgba(0, 0, 0, 0), its alpha taken in 8 bits as the
+ * protocol's colors are (measured in Chrome 159: a transparent blue is kept).
+ */
+const isTransparent = (c: Protocol.DOM.RGBA) => !c.r && !c.g && !c.b && Math.trunc((c.a ?? 1) * 255) === 0;
+
+/**
+ * A line style as Blink writes it into the data: none when not given or transparent
+ * (AppendLineStyleConfig), solid by default. Chrome's drawing code stops where one it reads is none.
+ */
+function lineStyle(style: Protocol.Overlay.LineStyle | undefined) {
+  if (!style?.color || isTransparent(style.color)) return undefined;
+  return { color: rgba(style.color), pattern: style.pattern ?? 'solid' };
+}
+
+const TRANSPARENT = { r: 0, g: 0, b: 0, a: 0 };
+
+/** A rectangle of `m`'s local coordinates, as a path. */
+const path = (m: DOMMatrixReadOnly, r: Rect): PathCommands => rectPath(m, r.left, r.top, r.right, r.bottom);
+
+/**
+ * The container's snapport and padding box, and its snap areas (each with scroll-margin, its
+ * border box and its alignment); null for what Blink keeps no snap data for: an element that is no
+ * scroll container, that does not snap, or that has no snap area. The root element stands for the
+ * viewport.
+ */
+export function scrollSnapHighlight(el: Element, config: Protocol.Overlay.ScrollSnapContainerHighlightConfig) {
+  const doc = el.ownerDocument;
+  const isRoot = el === doc.documentElement;
+  const style = styleOf(el);
+  const axes = snapAxes(style);
+  if (!axes) return null;
+  if (!isRoot && !(hasBox(el) && scrolls(el, style))) return null;
+  const areas = areasOf(el);
+  if (!areas.length) return null;
+  // The container's local coordinates: its border box's, or the viewport's for the root.
+  let m: DOMMatrix;
+  let padding: Rect;
+  let clip: Rect;
+  let scroll: { x: number; y: number };
+  if (isRoot) {
+    const win = realmOf(el);
+    m = frameToTop(doc) ?? new DOMMatrix();
+    padding = { left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight };
+    clip = { left: 0, top: 0, right: el.clientWidth, bottom: el.clientHeight };
+    scroll = { x: win.scrollX, y: win.scrollY };
+  } else {
+    const box = borderBoxToTop(el);
+    m = box.m;
+    padding = {
+      left: px(style.borderLeftWidth),
+      top: px(style.borderTopWidth),
+      right: box.width - px(style.borderRightWidth),
+      bottom: box.height - px(style.borderBottomWidth),
+    };
+    clip = {
+      left: el.clientLeft,
+      top: el.clientTop,
+      right: el.clientLeft + el.clientWidth,
+      bottom: el.clientTop + el.clientHeight,
+    };
+    scroll = { x: el.scrollLeft, y: el.scrollTop };
+  }
+  const width = clip.right - clip.left;
+  const height = clip.bottom - clip.top;
+  const snapport = {
+    left: clip.left + length(style.scrollPaddingLeft, width),
+    top: clip.top + length(style.scrollPaddingTop, height),
+    right: clip.right - length(style.scrollPaddingRight, width),
+    bottom: clip.bottom - length(style.scrollPaddingBottom, height),
+  };
+  const toLocal = m.inverse();
+  const borderBox = isRoot
+    ? padding
+    : {
+        left: 0,
+        top: 0,
+        right: padding.right + px(style.borderRightWidth),
+        bottom: padding.bottom + px(style.borderBottomWidth),
+      };
+  const snapAreas = areas
+    .map(area => {
+      const a = styleOf(area);
+      const own = borderBoxToTop(area);
+      const toContainer = toLocal.multiply(own.m);
+      const corners = (
+        [
+          [0, 0],
+          [own.width, 0],
+          [own.width, own.height],
+          [0, own.height],
+        ] as const
+      ).map(([x, y]) => toContainer.transformPoint({ x, y }));
+      // In the container's content coordinates (not scrolled), in LayoutUnits, rounded out as Blink's
+      // EnclosingRect: without the LayoutUnits, a float error past a whole pixel (34.9999…) takes one more.
+      const xs = corners.map(p => layoutUnit(p.x + scroll.x));
+      const ys = corners.map(p => layoutUnit(p.y + scroll.y));
+      const rect = {
+        left: Math.floor(Math.min(...xs)) - px(a.scrollMarginLeft) - scroll.x,
+        top: Math.floor(Math.min(...ys)) - px(a.scrollMarginTop) - scroll.y,
+        right: Math.ceil(Math.max(...xs)) + px(a.scrollMarginRight) - scroll.x,
+        bottom: Math.ceil(Math.max(...ys)) + px(a.scrollMarginBottom) - scroll.y,
+      };
+      const align = physicalAlign(a, style, {
+        x: rect.right - rect.left > borderBox.right - borderBox.left,
+        y: rect.bottom - rect.top > borderBox.bottom - borderBox.top,
+      });
+      return {
+        rect,
+        data: {
+          path: path(m, rect),
+          borderBox: rectPath(own.m, 0, 0, own.width, own.height),
+          ...(axes.y && { alignBlock: align.y }),
+          ...(axes.x && { alignInline: align.x }),
+        },
+      };
+    })
+    // By their origin, top to bottom then left to right, as Blink sorts them (and draws them, each
+    // clearing the border boxes of those under it).
+    .sort((a, b) => a.rect.top - b.rect.top || a.rect.left - b.rect.left);
+  const snapportBorder = lineStyle(config.snapportBorder);
+  const snapAreaBorder = lineStyle(config.snapAreaBorder);
+  return {
+    snapport: path(m, snapport),
+    paddingBox: path(m, padding),
+    snapAreas: snapAreas.map(a => a.data),
+    ...(snapportBorder && { snapportBorder }),
+    ...(snapAreaBorder && { snapAreaBorder }),
+    scrollMarginColor: rgba(config.scrollMarginColor ?? TRANSPARENT),
+    scrollPaddingColor: rgba(config.scrollPaddingColor ?? TRANSPARENT),
+  };
+}

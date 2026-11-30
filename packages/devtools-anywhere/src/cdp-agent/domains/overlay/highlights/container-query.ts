@@ -20,7 +20,7 @@ const REPLACED = new Set(
  * for: not when it is not rendered, nor for a non-replaced inline, nor for SVG's inner elements
  * but `<foreignObject>` (measured in Chrome 159).
  */
-function hasBox(el: Element): boolean {
+export function hasBox(el: Element): boolean {
   if (!el.getClientRects().length) return false;
   if (isSvgElement(el))
     return (
