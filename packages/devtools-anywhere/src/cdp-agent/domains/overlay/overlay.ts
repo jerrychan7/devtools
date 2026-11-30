@@ -176,11 +176,13 @@ class Highlighter {
   private paint(model: Protocol.DOM.BoxModel, config: Config, name: string) {
     const layer = this.ensureLayer();
     layer.replaceChildren();
+    // Like Chrome, a box whose color is not given is not filled (InspectorHighlightConfig's
+    // colors are transparent by default).
     const boxes: [number[], string][] = [
-      [model.margin, color(config.marginColor, 'rgba(246,178,107,.66)')],
-      [model.border, color(config.borderColor, 'rgba(255,229,153,.66)')],
-      [model.padding, color(config.paddingColor, 'rgba(147,196,125,.55)')],
-      [model.content, color(config.contentColor, 'rgba(111,168,220,.66)')],
+      [model.margin, color(config.marginColor, 'transparent')],
+      [model.border, color(config.borderColor, 'transparent')],
+      [model.padding, color(config.paddingColor, 'transparent')],
+      [model.content, color(config.contentColor, 'transparent')],
     ];
     for (const [q, fill] of boxes) layer.appendChild(this.quad(q, fill));
     // Chrome outlines the content box only when asked (highlightFrame's contentOutlineColor).
