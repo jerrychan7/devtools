@@ -119,6 +119,55 @@ test("hideHighlight sent while a sandboxed iframe's node is being highlighted le
   assert.equal(layers, 0);
 });
 
+test("a highlight or title bar sent while a persistent overlay checks a sandboxed iframe's ids stays, as in Chrome", async () => {
+  // Chrome applies the commands in order: the persistent overlay's takes the highlight and the title
+  // bar away, and a highlight or a title bar sent after it is drawn (each takes the other's place).
+  // Ours checks the iframe's ids with its agent first, the later command applied meanwhile: it
+  // must stay. Its overlay is not in the page's DOM, so only ours is looked at.
+  const layers = await run(oursOverlays, async side => {
+    await side.send('Overlay.enable');
+    const { grid } = await childNodeIds(side, 'grid');
+    // The iframe's owner by its object: DOM.getDocument again would take the ids given back.
+    const object = await side.send('Runtime.evaluate', { expression: "document.getElementById('child')" });
+    const owner = get(
+      await side.send('DOM.requestNode', { objectId: get(get(object, 'result'), 'objectId') }),
+      'nodeId'
+    );
+    const later = [
+      ['Overlay.highlightNode', { nodeId: owner, highlightConfig: { contentColor: BLUE } }],
+      [
+        'Overlay.setShowWindowControlsOverlay',
+        { windowControlsOverlayConfig: { showCSS: false, selectedPlatform: 'Linux', themeColor: '#1a73e8' } },
+      ],
+    ] as const;
+    const grids = { gridNodeHighlightConfigs: [{ nodeId: grid, gridHighlightConfig: { gridBorderColor: RED } }] };
+    const shown = [];
+    for (const [i, [method, params]] of later.entries()) {
+      // Both dispatched in the same task, so that the second comes before the iframe's agent answers.
+      const sent = await side.send('Runtime.evaluate', {
+        awaitPromise: true,
+        returnByValue: true,
+        expression: `Promise.all([
+          window.__client.send('Overlay.setShowGridOverlays', ${JSON.stringify(grids)}),
+          window.__client.send(${JSON.stringify(method)}, ${JSON.stringify(params)}),
+        ]).then(replies => replies.filter(r => r.error).length)`,
+      });
+      assert.equal(get(get(sent, 'result'), 'value'), 0, method);
+      const name = ['overlay', 'overlay-window-controls'][i];
+      const drawn = await side.send('Runtime.evaluate', {
+        returnByValue: true,
+        awaitPromise: true,
+        expression: `${DRAWN}.then(() => document.querySelectorAll('[data-devtools-anywhere="${name}"]').length)`,
+      });
+      shown.push(get(get(drawn, 'result'), 'value'));
+      await side.send('Overlay.setShowGridOverlays', { gridNodeHighlightConfigs: [] });
+    }
+    await side.send('Overlay.disable');
+    return shown;
+  });
+  assert.deepEqual(layers, [1, 1]);
+});
+
 test('inspect mode picks the node clicked in a sandboxed iframe, as in Chrome', async () => {
   const pick = async (side: MergedSide) => {
     await side.send('Overlay.enable');
