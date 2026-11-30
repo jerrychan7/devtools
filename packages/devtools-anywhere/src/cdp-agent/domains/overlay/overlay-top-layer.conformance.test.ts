@@ -157,7 +157,10 @@ const CASES = [
     what: 'a full-screen element',
     grid: 'fs',
     open: openFullscreen,
-    close: () => t.page.evaluate(() => document.exitFullscreen()),
+    close: async () => {
+      await t.page.evaluate(() => document.exitFullscreen());
+      await t.page.waitForFunction(() => !document.fullscreenElement);
+    },
   },
 ];
 
@@ -182,6 +185,7 @@ for (const { what, grid, open, close } of CASES)
 for (const [what, style] of [
   ['zoomed', 'zoom: 1.5'],
   ['transformed', 'transform: translate(30px, 40px)'],
+  // Measured: the root's filter moves nothing, in Chrome or ours (a guard, not a fix).
   ['filtered', 'filter: blur(0px)'],
 ] as const)
   for (const [kind, how] of [
