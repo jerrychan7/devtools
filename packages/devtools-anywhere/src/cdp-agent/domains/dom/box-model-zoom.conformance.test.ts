@@ -23,6 +23,11 @@ const BODY = `<div style="position:absolute;left:20px;top:20px">
   <div style="zoom:1.5;width:120px"><span id="z-inline" style="padding:2px;border:1px solid">some words that wrap over lines</span></div>
   <div style="zoom:1.25"><svg id="z-svg" width="100" height="60" viewBox="0 0 50 30" style="padding:2px;border:3px solid;margin:4px"><rect id="z-svg-rect" x="5" y="4" width="20" height="10" stroke="black" stroke-width="2"/></svg></div>
   <div style="zoom:1.25;transform:rotate(10deg);width:150px"><svg id="z-svg-turned" width="100" height="60" style="padding:2px;border:3px solid"><rect id="z-svg-turned-rect" x="5" y="4" width="20" height="10"/></svg></div>
+  <div style="position:relative;zoom:1.5;border:4px solid;padding:3px;width:120px;height:80px;overflow:auto"><div style="height:200px"><div id="z-in-positioned" style="margin-top:30px;width:30px;height:10px;padding:2px;border:1px solid;transform:rotate(15deg)"></div></div></div>
+  <div id="z-self-turned" style="zoom:1.5;width:40px;height:20px;padding:2px;border:3px solid;margin:4px;transform:rotate(25deg) translate(5px,3px);transform-origin:20% 70%"></div>
+  <div style="zoom:1.25;perspective:200px;perspective-origin:30% 40%;width:150px;height:80px"><div id="z-3d" style="width:60px;height:40px;margin:10px;transform:rotateY(35deg)"><span id="z-text-host">text</span></div></div>
+  <div id="z-fixed" style="position:fixed;left:300px;top:40px;zoom:1.2;width:50px;height:20px;border:2px solid;padding:3px;transform:rotate(10deg)"></div>
+  <iframe id="z-frame-turned" style="zoom:1.2;transform:rotate(6deg);width:160px;height:80px;border:3px solid" srcdoc="<body style='margin:4px'><div id='z-deep-turned' style='width:30px;height:12px;padding:2px;border:2px solid'></div></body>"></iframe>
   <iframe id="z-frame" style="zoom:1.2;width:200px;height:120px;border:4px solid;padding:3px" srcdoc="<html style='zoom:1.5'><body style='margin:5px'><div id='z-deep' style='width:40px;height:12px;padding:2px;border:3px solid;margin:4px'></div></body></html>"></iframe>
 </div>`;
 
@@ -39,17 +44,28 @@ setUpAndTearDown(
             if (zoomRoot) document.documentElement.style.zoom = '1.5';
             document.body.style.minHeight = '2000px';
             document.body.insertAdjacentHTML('beforeend', body);
-            const frame = document.getElementById('z-frame');
-            if (!(frame instanceof HTMLIFrameElement)) return resolve(null);
             const done = () => {
               scrollTo(0, 25);
-              const scroller = document.getElementById('z-scrolled')?.parentElement?.parentElement;
-              if (scroller) scroller.scrollTop = 50;
+              for (const [id, top] of [
+                ['z-scrolled', 50],
+                ['z-in-positioned', 20],
+              ] as const) {
+                const scroller = document.getElementById(id)?.parentElement?.parentElement;
+                if (scroller) scroller.scrollTop = top;
+              }
               resolve(null);
             };
-            if (frame.contentDocument?.readyState === 'complete' && frame.contentDocument.getElementById('z-deep'))
-              done();
-            else frame.onload = done;
+            // Each iframe's document is in place once its element is.
+            const loaded = () =>
+              [
+                ['z-frame', 'z-deep'],
+                ['z-frame-turned', 'z-deep-turned'],
+              ].every(([frame, inner]) => {
+                const el = document.getElementById(frame);
+                return el instanceof HTMLIFrameElement && el.contentDocument?.getElementById(inner);
+              });
+            const wait = () => (loaded() ? done() : setTimeout(wait, 20));
+            wait();
           }),
         BODY,
         which === 'root'
@@ -93,7 +109,12 @@ for (const which of ['root', 'inner'] as const)
     'z-svg-rect',
     'z-svg-turned',
     'z-svg-turned-rect',
+    'z-in-positioned',
+    'z-self-turned',
+    'z-3d',
+    'z-fixed',
     'z-deep',
+    'z-deep-turned',
   ]) {
     test(`getBoxModel and getContentQuads match Chrome under zoom (${which}): ${id}`, async () => {
       const t = pages[which];
@@ -110,3 +131,44 @@ for (const which of ['root', 'inner'] as const)
       oq.quads.forEach((q, i) => close(q, cq.quads[i] ?? [], 'quad'));
     });
   }
+
+// Hit testing goes through the same frame mapping (pointInFrame): the point on screen at the
+// center of a node in a zoomed iframe finds that node, as in Chrome.
+for (const which of ['root', 'inner'] as const)
+  test(`getNodeForLocation finds a node in a zoomed iframe (${which})`, async () => {
+    const t = pages[which];
+    assert.ok(t);
+    // Where the node's center is on screen: the iframe's content box, then the node's place in its
+    // document scaled by the iframe's zoom. The iframe sits below the viewport: brought into it
+    // (after the box model tests, which run first).
+    const point = await t.page.evaluate(() => {
+      const frame = document.getElementById('z-frame');
+      if (!(frame instanceof HTMLIFrameElement)) return null;
+      frame.scrollIntoView({ block: 'center' });
+      const el = frame.contentDocument?.getElementById('z-deep');
+      if (!el) return null;
+      const zoom = frame.currentCSSZoom;
+      const style = getComputedStyle(frame);
+      const f = frame.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const inset = (side: string) =>
+        (parseFloat(style.getPropertyValue(`border-${side}-width`)) +
+          parseFloat(style.getPropertyValue(`padding-${side}`))) *
+        zoom;
+      return {
+        // DOM.getNodeForLocation takes document coordinates: the page's scrolling added.
+        x: Math.round(scrollX + f.left + inset('left') + (r.left + r.width / 2) * zoom),
+        y: Math.round(scrollY + f.top + inset('top') + (r.top + r.height / 2) * zoom),
+      };
+    });
+    assert.ok(point);
+    const name = async (side: Side, backendNodeId: number) => {
+      const { node } = await side.send('DOM.describeNode', { backendNodeId });
+      const at = node.attributes?.indexOf('id') ?? -1;
+      return at < 0 ? node.nodeName : node.attributes?.[at + 1];
+    };
+    const chrome = await t.chrome.send('DOM.getNodeForLocation', point);
+    const ours = await t.ours.send('DOM.getNodeForLocation', point);
+    assert.equal(await name(t.chrome, chrome.backendNodeId), 'z-deep');
+    assert.equal(await name(t.ours, ours.backendNodeId), 'z-deep');
+  });
