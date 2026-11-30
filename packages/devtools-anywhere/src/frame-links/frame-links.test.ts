@@ -31,7 +31,8 @@ const originOf = (host: string) => {
 async function open(
   frameOrigins: string | null,
   parentOrigins: string | null,
-  childHost = '127.0.0.1'
+  childHost = '127.0.0.1',
+  owner: 'iframe' | 'embed' = 'iframe'
 ): Promise<{ page: Page; child: Frame }> {
   assert.ok(env);
   const childUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html', childHost));
@@ -39,6 +40,7 @@ async function open(
   const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
   if (frameOrigins !== null) parentUrl.searchParams.set('frameOrigins', frameOrigins);
   parentUrl.searchParams.set('child', childUrl.href);
+  if (owner !== 'iframe') parentUrl.searchParams.set('owner', owner);
   const page = await env.browser.newPage();
   await page.goto(parentUrl.href);
   const child = await childFrame(page);
@@ -671,6 +673,115 @@ test('a sandboxed iframe of another site is not merged: Chrome gives it a target
     await settle();
     assert.deepEqual(await mergedOf(page), []);
     assert.equal(await childLinked(child), false);
+  } finally {
+    await page.close();
+  }
+});
+
+// A cross-origin <embed> has no contentWindow, and its window no frameElement the parent can
+// read: its hello's window is told to be its embed's when that is the only embed of the document
+// whose window is not known, and the window the only child window no element is known to hold.
+const embedOpen = () => open(originOf('127.0.0.1'), originOf('localhost'), '127.0.0.1', 'embed');
+
+test('a cross-origin embed, the only one of its document, is linked like an iframe', async () => {
+  const { page, child } = await embedOpen();
+  try {
+    await waitForLink(page);
+    await waitForChildLinked(child);
+    const result = await command(page, 'Runtime.evaluate', { expression: 'window.marker' });
+    assert.deepEqual(result, { result: { type: 'string', value: `child of ${originOf('127.0.0.1')}` } });
+  } finally {
+    await page.close();
+  }
+});
+
+test('a cross-origin embed reloaded links again, with the same frame id', async () => {
+  const { page, child } = await embedOpen();
+  try {
+    await waitForLink(page);
+    await reloadChild(page, child);
+    await waitForLink(page, 2);
+    const [first, second] = await links(page);
+    assert.equal(first?.closed, true);
+    assert.equal(second?.closed, false);
+    assert.equal(second?.frameId, first?.frameId);
+  } finally {
+    await page.close();
+  }
+});
+
+test('moving a cross-origin embed closes its link; the document it loads there links again, as another frame', async () => {
+  const { page } = await embedOpen();
+  try {
+    await waitForLink(page);
+    await page.evaluate(() => {
+      const embed = document.getElementById('child');
+      if (embed) document.body.prepend(embed);
+    });
+    await waitForClosed(page, 0);
+    await waitForLink(page, 2);
+    const [first, second] = await links(page);
+    assert.equal(second?.closed, false);
+    assert.notEqual(second?.frameId, first?.frameId);
+    assert.equal(await openLinks(page), 1);
+  } finally {
+    await page.close();
+  }
+});
+
+test("a second cross-origin embed is linked too: the first one's window is known", async () => {
+  const { page, child } = await embedOpen();
+  try {
+    await waitForLink(page);
+    const childUrl = child.url();
+    await page.evaluate(url => {
+      const embed = document.createElement('embed');
+      embed.src = url;
+      embed.style.cssText = 'width: 400px; height: 300px';
+      document.body.append(embed);
+    }, childUrl);
+    await waitForLink(page, 2);
+    const [first, second] = await links(page);
+    assert.equal(first?.closed, false);
+    assert.equal(second?.closed, false);
+    assert.notEqual(second?.frameId, first?.frameId);
+  } finally {
+    await page.close();
+  }
+});
+
+test('two cross-origin embeds put in together are neither linked; left with one, it is once pinged', async () => {
+  assert.ok(env);
+  const page = await env.browser.newPage();
+  try {
+    const childUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html', '127.0.0.1'));
+    childUrl.searchParams.set('parentOrigins', originOf('localhost'));
+    const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
+    parentUrl.searchParams.set('frameOrigins', originOf('127.0.0.1'));
+    parentUrl.searchParams.set('owner', 'embed');
+    await page.goto(parentUrl.href);
+    await page.waitForFunction(() => 'DevtoolsAnywhere' in window);
+    await recordLinks(page);
+    await page.evaluate(url => {
+      for (const id of ['a', 'b']) {
+        const embed = document.createElement('embed');
+        embed.id = id;
+        embed.src = url;
+        embed.style.cssText = 'width: 400px; height: 300px';
+        document.body.append(embed);
+      }
+    }, childUrl.href);
+    await page.waitForFunction(() => window.length === 2, { timeout: 5000, polling: 50 });
+    for (const frame of page.frames().filter(f => f !== page.mainFrame()))
+      await frame.waitForFunction(() => 'DevtoolsAnywhere' in window, { timeout: 5000 });
+    await settle();
+    assert.deepEqual(await links(page), [], "either window may be either embed's");
+    // One removed and the parent back from the back/forward cache, which pings the windows no
+    // element is known to hold: the other is now the only one.
+    await page.evaluate(() => document.getElementById('a')?.remove());
+    await page.evaluate(backForward);
+    await waitForLink(page);
+    assert.equal(await openLinks(page), 1);
   } finally {
     await page.close();
   }

@@ -6,6 +6,7 @@ import { shownAttribute } from './written-attributes';
 import {
   contentDocumentOf,
   contentWindowOf,
+  embedHoldsFrame,
   isDocument,
   isDocumentFragment,
   isDocumentType,
@@ -19,9 +20,14 @@ import {
 
 type DomNode = Protocol.DOM.Node;
 
-/** Whether a frame owner holds a document out of reach: a cross-origin one. */
+/**
+ * Whether a frame owner holds a document out of reach: a cross-origin one. A cross-origin
+ * `<embed>` not recognized yet does when it can be told to (embedHoldsFrame).
+ */
 export const isCrossOrigin = (owner: FrameOwner) =>
-  contentWindowOf(owner) !== null && contentDocumentOf(owner) === null;
+  contentWindowOf(owner) !== null
+    ? contentDocumentOf(owner) === null
+    : isHtml(owner, 'embed') && embedHoldsFrame(owner);
 
 /**
  * Marks devtools-anywhere's own elements for CSS isolation only. Which nodes are ours is

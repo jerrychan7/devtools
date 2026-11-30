@@ -71,7 +71,7 @@ export {
   SCROLL_PARENT,
 } from './core/frames/child-targets';
 export { scrollFrameAreaIntoView } from './core/frames/geometry';
-export { frameOwners, ownerOfWindow, watchOwner } from './frame-owners';
+export { frameOwners, ownerOfWindow, unclaimedFrameWindows, watchOwner } from './frame-owners';
 export { mergedFrames, type MergedFrames, type RouteTable } from './core/frames/merged-frames';
 export { currentMediaRewrite, onMediaRewriteChange } from './domains/emulation/rewrite/rewrite';
 export { injectOwnStyle, scanElements } from './domains/emulation/inject/inject';

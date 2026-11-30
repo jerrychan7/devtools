@@ -10,6 +10,7 @@ import {
   readScrollParent,
   SCROLL_PARENT,
   scrollFrameAreaIntoView,
+  unclaimedFrameWindows,
   watchOwner,
 } from '../cdp-agent';
 import { type OriginPattern, matchOrigin } from './origins';
@@ -156,6 +157,8 @@ export function linkChildren(patterns: readonly OriginPattern[]): () => void {
       if (sandboxed && frames.opaqueOf(owner)) target.postMessage({ type: FRAME_PING }, '*');
       else postToTrusted(target, { type: FRAME_PING }, patterns);
     }
+    // Cross-origin <embed>s' windows, which no element names: their hellos tell which they are.
+    for (const target of unclaimedFrameWindows()) postToTrusted(target, { type: FRAME_PING }, patterns);
   };
 
   // Their targets end with them: this page leaves, or the iframes link again at once.
