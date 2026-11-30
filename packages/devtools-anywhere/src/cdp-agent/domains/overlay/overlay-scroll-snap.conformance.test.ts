@@ -304,18 +304,24 @@ test('the snapport leaves out the scrollbars there are, not the gutters scrollba
   }
 });
 
-/** Each container, with `style` added to {@link STYLE}'s and a large area, against Chrome's on its own. */
-async function eachLikeChrome(styles: string[]) {
+const LARGE = '<i style="scroll-snap-align:start;width:400px;height:400px;margin:0"></i>';
+
+/** Each container, with `style` added to {@link STYLE}'s and `areas` (a large one), against Chrome's on its own. */
+async function eachLikeChrome(styles: string[], areas = LARGE) {
   const set = (style: string | null) =>
-    t.page.evaluate(style => {
-      for (const el of document.querySelectorAll('.c')) el.classList.toggle('hide', style !== null);
-      document.getElementById('one')?.remove();
-      if (style !== null)
-        document.body.insertAdjacentHTML(
-          'beforeend',
-          `<div id=one class=c style="left:20px;top:20px;scroll-padding:10%;${style}"><i style="scroll-snap-align:start;width:400px;height:400px;margin:0"></i></div>`
-        );
-    }, style);
+    t.page.evaluate(
+      (style, areas) => {
+        for (const el of document.querySelectorAll('.c')) el.classList.toggle('hide', style !== null);
+        document.getElementById('one')?.remove();
+        if (style !== null)
+          document.body.insertAdjacentHTML(
+            'beforeend',
+            `<div id=one class=c style="left:20px;top:20px;scroll-padding:10%;${style}">${areas}</div>`
+          );
+      },
+      style,
+      areas
+    );
   for (const style of styles) {
     await set(style);
     try {
@@ -382,4 +388,23 @@ test("the root's overlay with the viewport's scrollbars: the snapport and the pa
       await set('', '');
     }
   }
+});
+
+// An area's box in the container is rounded out to LayoutUnits (1/64 px), not to whole pixels
+// (PhysicalRect::EnclosingRect): an area at a fraction of a pixel keeps it, scrolled or not, left to
+// right or right to left.
+test('areas at fractions of a pixel keep the fraction, as in Chrome', async () => {
+  const styles = [
+    'direction:rtl;left:20.7px;width:200.6px',
+    'direction:rtl;left:20px;width:200.3px',
+    'direction:rtl;scrollbar-width:none;left:20.5px;width:200.5px',
+    'left:20.3px;width:200.4px;padding-left:10.4px',
+  ];
+  await eachLikeChrome(styles);
+  // Scrolled to areas smaller than the snapport, both edges in sight.
+  await eachLikeChrome(
+    styles,
+    '<i style="scroll-snap-align:start;width:100px;height:100px;margin:0;margin-inline-start:20.4px;scroll-margin:5px"></i>' +
+      '<b style="display:block;width:400px;height:10px"></b>'
+  );
 });
