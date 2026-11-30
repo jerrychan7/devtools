@@ -5,7 +5,7 @@
   - 新增 `packages/devtools-anywhere/src/cdp-agent/domains/overlay/overlay-flex.conformance.test.ts`（建议名，flex 专用）全绿：几何对照 Chrome 的高亮数据，线型与斜线对照截图像素（取法见「复现与截图」）
   - 常驻层的几何、像素对照与「非 flex 元素、非元素节点跳过」已在 `overlay-drawing.conformance.test.ts`（overlay-drawing 卡建立），本卡在那里或新文件里补用例；`overlay-tools.conformance.test.ts` 已不含 flex
   - 悬停高亮（`overlay.ts` 的 Highlighter，仍是 div/SVG）的 flex 部分另建对照；是否也改由包画（`setOverlay('highlight')` + `drawHighlight`），开工时定
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：overlay-flex（bold-roentgen-a4ff8d）
 - 基准版本：159.0.8154.13（本次读码所据，devtools-frontend REVISION `3d485675`；实测开工时若前端已升级，按 README 改）
 - 开始：2026-11-30　最后更新：2026-11-30
@@ -88,8 +88,8 @@
 
 ## 进度
 
-- 下一步：复审 → 返工 → 复审到干净；然后标「待最终审查」。
+- 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0（与 overlay-grid 的钩子合并见下）。
 - 卡住：无
-- 复审（2026-11-30）：正确性、生命周期与 Chrome 对照、文档与提交三个角度。返工 b6054037（flat tree／shadow DOM、项按布局位置不含自身 transform 与 relative 偏移、单行只有一行、scale(0) 容器、字体度量缓存）、b2ae9d77（文档）。未改、原来就有的：元素被移除后高亮层（盒子与 flex 层）停在原处直到下次高亮；页面删掉高亮的 div 层后重建时，盒子层会排到 flex iframe 之后（同 z-index，盒子盖住 flex 线），正常路径不触发。
+- 复审（2026-11-30）：正确性、生命周期与 Chrome 对照、文档与提交三个角度。返工 b6054037、3412a3b3、再返工一笔后复审无问题（flat tree／shadow DOM、项按布局位置不含自身 transform 与 relative 偏移、单行只有一行、scale(0) 容器、字体度量缓存）、b2ae9d77（文档）。未改、原来就有的：元素被移除后高亮层（盒子与 flex 层）停在原处直到下次高亮；页面删掉高亮的 div 层后重建时，盒子层会排到 flex iframe 之后（同 z-index，盒子盖住 flex 线），正常路径不触发。
 - 合并提示（给主会话）：建议合并后让 grid 与 flex 共用一个 'highlight' 模式的 drawing，一次 drawHighlight 同时传 gridInfo 与 flexInfo，叠放顺序才与 Chrome 一致，也只加载一份包。overlay-grid 卡的 3f87cc96 也给 Highlighter 和 OverlayDrawing 加了钩子（grid 用构造参数 `above`、本卡用 `overlay` 字段与 `Highlighter.flex`），cherry-pick 时 `overlay.ts`、`drawing.ts` 会冲突，宜合成一个钩子。
 - 已完成：实测与对照测试（overlay-flex.conformance.test.ts）；ad890b82 项与基线；e32b3998 悬停里的 flex；4c36dad6 容器认定；cd8e400d limitations；091c4ab1 CHANGELOG 与 roadmap。
