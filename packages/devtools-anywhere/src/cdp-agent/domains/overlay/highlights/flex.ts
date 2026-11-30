@@ -154,11 +154,19 @@ export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContaine
   const crossSign =
     (row ? (wm === 'vertical-rl' || wm === 'sideways-rl' ? -1 : 1) : rtl === (wm === 'sideways-lr') ? -1 : 1) *
     (style.flexWrap === 'wrap-reverse' ? -1 : 1);
+  // Blink's content box leaves out classic scrollbars: on the left for a right-to-left scroller
+  // (clientLeft past the border), else on the right; at the bottom. Whole pixels both.
+  const html = 'offsetWidth' in el && 'clientLeft' in el ? (el as HTMLElement) : null;
+  const bar = (offset: number, client: number, a: string, b: string) =>
+    html ? Math.max(0, offset - client - Math.round(px(a)) - Math.round(px(b))) : 0;
+  const barX = html ? bar(html.offsetWidth, html.clientWidth, style.borderLeftWidth, style.borderRightWidth) : 0;
+  const barY = html ? bar(html.offsetHeight, html.clientHeight, style.borderTopWidth, style.borderBottomWidth) : 0;
+  const barLeft = html && html.clientLeft - Math.round(px(style.borderLeftWidth)) > 0 ? barX : 0;
   const content: Box = {
-    left: px(style.borderLeftWidth) + px(style.paddingLeft),
+    left: px(style.borderLeftWidth) + px(style.paddingLeft) + barLeft,
     top: px(style.borderTopWidth) + px(style.paddingTop),
-    right: container.width - px(style.borderRightWidth) - px(style.paddingRight),
-    bottom: container.height - px(style.borderBottomWidth) - px(style.paddingBottom),
+    right: container.width - px(style.borderRightWidth) - px(style.paddingRight) - (barX - barLeft),
+    bottom: container.height - px(style.borderBottomWidth) - px(style.paddingBottom) - barY,
   };
   const main = (b: Box): [number, number] => (horizontal ? [b.left, b.right] : [b.top, b.bottom]);
   const cross = (b: Box): [number, number] => (horizontal ? [b.top, b.bottom] : [b.left, b.right]);

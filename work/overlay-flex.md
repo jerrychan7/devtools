@@ -72,7 +72,7 @@
 - 决定：按 Chrome 实测实现。
 
 ### flex 容器的认定与取的盒子
-- Chrome（实测）：`-webkit-box` 不是；`display: flex` 的 `img`、`input`、`fieldset` 不是；`<button style="display:flex">` 是，项是它的子元素；经典滚动条不缩小容器框；`margin: auto` 的项框占满剩余空间（计算样式给的就是用值）；`<select style="display:flex">` 是容器，唯一的项在它的 UA shadow 树里。
+- Chrome（实测）：`-webkit-box` 不是；`display: flex` 的 `img`、`input`、`fieldset` 不是；`<button style="display:flex">` 是，项是它的子元素；经典滚动条：Blink 的内容盒扣掉滚动条条带（overlay-scroll-snap 会话实测，`layout_box.cc` 的 PhysicalContractedBoxRect；本会话早先的「不缩小」结论无效，测试浏览器默认 `--hide-scrollbars`）；`margin: auto` 的项框占满剩余空间（计算样式给的就是用值）；`<select style="display:flex">` 是容器，唯一的项在它的 UA shadow 树里。
 - 我们：除 `<select>` 外一致（4c36dad6）；`<select>` 的项页面拿不到，画出容器、没有项，写进 limitations（cd8e400d）。
 - 决定：按 Chrome 实测实现；`<select>` 做不到。
 
@@ -91,6 +91,7 @@
 - 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0（与 overlay-grid 的钩子合并见下）。
 - 卡住：无
 - 复审（2026-11-30）：正确性、生命周期与 Chrome 对照、文档与提交三个角度。返工 b6054037、3412a3b3、634f4822（第二轮复审的三点；测试通过，未再派审）（flat tree／shadow DOM、项按布局位置不含自身 transform 与 relative 偏移、单行只有一行、scale(0) 容器、字体度量缓存）、b2ae9d77（文档）。未改、原来就有的：元素被移除后高亮层（盒子与 flex 层）停在原处直到下次高亮；页面删掉高亮的 div 层后重建时，盒子层会排到 flex iframe 之后（同 z-index，盒子盖住 flex 线），正常路径不触发。
+- 滚动条：容器框已按 offset/client 尺寸扣掉经典滚动条（rtl 在左），但本分支的测试浏览器隐藏滚动条，没有对照测试；overlay-scroll-snap 分支的 c09fa544 让 launch 接受 `ignoreDefaultArgs`，合入后应在 `overlay-flex.conformance.test.ts` 补一例有经典滚动条的容器。
 - 合并提示（overlay-top-layer，分支 claude/overlay-top-layer-f4bd40，未合入）：它把 `OverlayDrawing` 的位置参数改成顶层层级 `rank`（core/top-layer.ts），各层改为 shadow host 里的 popover。本卡的 `overlay: 'highlight'` iframe 合并后应改用该层级排在高亮层之上；`overlay-flex.conformance.test.ts` 按属性找 `overlay-highlight-flex` 层的断言，要改成取 `?.shadowRoot?.firstElementChild`。
 - 合并提示（给主会话）：建议合并后让 grid 与 flex 共用一个 'highlight' 模式的 drawing，一次 drawHighlight 同时传 gridInfo 与 flexInfo，叠放顺序才与 Chrome 一致，也只加载一份包。overlay-grid 卡的 3f87cc96 也给 Highlighter 和 OverlayDrawing 加了钩子（grid 用构造参数 `above`、本卡用 `overlay` 字段与 `Highlighter.flex`），cherry-pick 时 `overlay.ts`、`drawing.ts` 会冲突，宜合成一个钩子。
 - 已完成：实测与对照测试（overlay-flex.conformance.test.ts）；ad890b82 项与基线；e32b3998 悬停里的 flex；4c36dad6 容器认定；cd8e400d limitations；091c4ab1 CHANGELOG 与 roadmap。
