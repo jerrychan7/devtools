@@ -7,7 +7,7 @@
   - 写进 limitations：上面的 `chrome:` 测试全绿，limitations 与 roadmap 中英文已同步
   - 差异 3：`packages/devtools-anywhere/src/cdp-agent/core/frames/frames-shadow.conformance.test.ts` 加 shadow 树里的同域 `<embed>`
 - 负责会话：<未领取>
-- 基准版本：<开工时填>（本轮读代码时 `chrome` 为 159.0.8154.13，前端 REVISION 3d485675）
+- 基准版本：<开工时填>（本轮读代码时 `chrome` 为 159.0.8154.13，前端 REVISION 3d485675；Q1–Q8 在 159.0.8154.13 实测）
 - 开始：<未开始>　最后更新：2026-11-30
 
 ## 复现与截图
@@ -34,12 +34,25 @@
 - 链接之后的环节不分 owner 种类：Target 域通告与 URL（`srcOf` 按 `sourceAttribute` 读 embed 的 `src`，`cdp-agent/domains/target/target.ts:81-89,155-173,391-400`），换文档时保留目标（听元素的 `load`，`cdp-agent/core/frames/child-targets.ts:228-243`），输入转发的坐标（`cdp-agent/domains/input/input.ts:143-157`），滚动映射（`geometry.ts:227-234,398-401`），`Overlay.highlightFrame` 找元素（`cdp-agent/domains/overlay/overlay.ts:296-308`）。跨域 embed 卡在最前面：认不出窗口
 - 前端：带 `frameId`、无 `contentDocument` 的 `EMBED`、`IFRAME`、`OBJECT`、`FENCEDFRAME` 节点，都会去要子目标的文档来嫁接（`front_end/core/sdk/DOMModel.ts:320-328`；打包前端 REVISION 3d485675，本地检出 `devtools-frontend.ignore/devtools-frontend` 是同一提交）
 
+## 实测结果（Q1–Q8）
+
+2026-11-30 在基准版本无头 Chrome for Testing 159.0.8154.13（`--site-per-process`）实测。父页 `localhost:<端口>`，子页 `127.0.0.1:<端口>/child.html?n=<编号>`（子页启动时向 `parent` 发 hello，收到 ping 再发）；父页记下每条 hello 的 `event.source` 在 `window[i]` 里的下标。用父页的 page 会话加 `Target.setAutoAttach`（flatten、`waitForDebuggerOnStart`）。脚本与临时页在仓库外，已删；尚未写成 `chrome:` 对照测试。
+
+- **Q1 子目标**：方法：`<embed src=跨域html width=300 height=200>`，记父会话事件与 DOM。结果：父会话依次收到 `Page.frameAttached`（`parentFrameId` 为父 frame）、`Target.attachedToTarget`（`type: "iframe"`，`parentFrameId` 为父 frame）、`Page.frameDetached`（`reason: "swap"`）；`DOM.getDocument` 里 EMBED 带 `frameId`（等于子目标的 targetId），无 `contentDocument`；`DOM.getFrameOwner(targetId)` 返回该 EMBED（`backendNodeId` 9）；父 `Page.getFrameTree` 不含它（`kids: []`）；`window.length` 为 1。另：之后改 embed 的 `src`，2 秒内父会话没有任何上述事件（未深究）。影响：roadmap 说法成立，Chrome 把跨域 embed 当子目标，差异 1 成立
+- **Q2 滚动**：方法：父页 embed 在 `top:1000px`（视口高 600），在子会话对子页 `y≈2000` 的 `#t` 调 `DOM.scrollIntoViewIfNeeded`；同页换成 iframe 对照。结果：embed 与 iframe 完全一样：父 `scrollY` 0→888、子 `scrollY` 0→1822，`#t` 在子视口 `y=178`，embed 在父视口 `top=112`。影响：差异 2 成立，随差异 1
+- **Q3 按下与键入**：方法：跨域 embed、object、iframe 内各有 `<input id=i>` 在 (10,10)，父会话对其 `Input.dispatchMouseEvent` 按下、松开，再 `dispatchKeyEvent` keyDown 带 text。结果：三者都一样：父 `activeElement` 为被点的 owner，子页 `activeElement` 为 `i`、`hasFocus()` 为 true，键入字符进入该 input（embed `"E"`、object `"O"`、iframe `"F"`），其他子页 `hasFocus()` 为 false。影响：差异 4 成立（Chrome 对 object、embed 照常聚焦并收键入）；`<frame>` 未测（需 frameset 页）
+- **Q4 `window[i]` 顺序**：方法：五个跨域 owner，文档顺序 e0(embed)、i1(iframe)、o1(object)、e1(embed)、i2(iframe)，分别解析器插入、同一任务脚本插入、分任务（间隔 300ms）插入；`Page.getFrameTree` 不含跨域子 frame，故与 `Target.attachedToTarget` 顺序比。结果：`window.length` 都是 5；每条 hello 的 `event.source` 都 `===` 某个 `window[i]`。下标顺序：解析器 i1,i2,e1,o1,e0；同一任务 i1,e0,o1,i2,e1；分任务 e0,i1,o1,e1,i2（= 文档顺序）。三种情形下标顺序都与子目标通告顺序一致，与文档顺序在前两种下不一致（解析器插入时文档最前的 e0 排到最后）。影响：B 的前提「`window[i] === event.source`」成立；A 的顺序对应不可靠，再次确认不采用
+- **Q5 shadow 树**：方法：文档树 iframe i1、i2 之间放 open shadow root，内有跨域 iframe si、同域 embed se、跨域 embed sx。结果：`window.length` 为 2（i1 下标 0、i2 下标 1）；si、se、sx 的 hello 来源都不在 `window[i]` 里，si 的 `contentWindow` 不等于任何 `window[i]`。Chrome 仍给三者都建 frame：si、sx 各通告 `type: "iframe"` 子目标，DOM（`pierce`）里都带 `frameId`；同域 embed se 在父 `Page.getFrameTree` 里、DOM 带 `contentDocument`（`documentURL` 为其 URL）。影响：B 的前提「`window[i]` 只含文档树的子 frame」成立；差异 3 确认 Chrome 给 shadow 树里的同域 embed 建 frame，而页面拿不到它的窗口
+- **Q6 没有窗口的 embed**：方法：每页只放一个元素，看 `window.length` 与子目标。结果：跨域 html 基线 1（有子目标）；跨域图片 0；跨域 PDF（`type=application/pdf`）1，并通告 `type: "iframe"` 子目标（URL 为 PDF），无 hello；`display:none` 0；无 `src`/`type` 0；`<object data=跨域html>` 内的回退 embed 0（`window.length` 1 来自 object）。影响：图片、`display:none`、无 `src`/`type`、未显示的回退 embed 可从候选里剔除；PDF embed 有窗口但永远不 hello，B 下它算候选，会让同文档另有跨域 embed 时拒绝（不会认错）
+- **Q7 frame 名**：方法：`<embed name=foo id=bar src=跨域html>`。结果：子页 `window.name` 为 `"foo"`；父页 `window.foo === window[0]` 为 true；`window.bar` 返回 embed 元素本身（不是窗口）。影响：D 在有 `name` 的 embed 上可用，id 不行
+- **Q8 文档请求**：方法：同页跨域 embed 与跨域 iframe，父会话与子会话都 `Network.enable`。结果：两者的文档请求都只出现在父会话，`type: "Document"`、`initiator.type: "parser"`、`frameId` 为各自子 frame。影响：embed 的文档请求按 iframe 处理即可；我们的 `resourceType` 是否需要 `embed` 分支待对照我们侧
+
 ## 差异
 
 差异 1、2 开卡时已知（来自 roadmap）；3、4 是本轮读代码新发现的。都还没有实测，问题编号 Qn 见「进度」。
 
 ### 1. 跨域 `<embed>` 的文档不作为子目标
-- Chrome：<待实测>（Q1）。roadmap 写 Chrome 会像 iframe 一样给它建子目标，未注明实测；旁证只有前端会给带 `frameId` 的 EMBED 嫁接子目标文档（见「现状对照」）
+- Chrome（实测 Q1）：建子目标，`type: "iframe"`、`parentFrameId` 为父 frame；父会话 `frameAttached` 后 `frameDetached`（`swap`）；EMBED 节点带 `frameId`、无 `contentDocument`；`DOM.getFrameOwner` 返回该 EMBED
 - 我们（路径相对 `packages/devtools-anywhere/src/`）：
   - 认不出窗口：`<embed>` 没有 `contentWindow`；`contentWindowOf` 读父文档各子窗口 `window[i]` 的 `frameElement`，跨域的抛错被吞，返回 null（`cdp-agent/core/realm.ts:90-101`）
   - 握手：父页按 `event.source` 找 owner（`frame-links/parent.ts:81-82`、`cdp-agent/frame-owners.ts:16-34`），找不到就静默不答；子页只在启动、被 ping、从 bfcache 回来时 hello（`frame-links/child.ts:109-118,131-139`），于是一直不链接
@@ -52,12 +65,12 @@
 - 用户可感知：<待实测>。按代码，我们这边：Elements 里这个 embed 展不开；Console 的上下文里没有它，它的日志、请求、源码不进父页的 DevTools；子页若配了自己的前端，F12 按钮一直在（链接时才藏，`frame-links/frame-links.test.ts:330`）
 - 能否做、成本：部分能（「方案评估」B）：每个文档至多一个跨域 embed 时可以确定认出；多个时，页面 JS 没有不扰动页面的确定办法（A、C–E）。改动都在 bundle，不涉及探针体积；量中等：`parent.ts` 的 hello 与 ping、`contentWindowOf` 取认出的窗口、`input.ts` 按下聚焦，加两源测试页与对照测试
 - 做错的代价：认错高：A 文档嫁接到 B 元素下，输入按 B 的位置送进 A，滚动和高亮落在错的元素上，而且静默；代码可回退。只写 limitations 的代价低，日后可改
-- 推荐：<实测后定>。按目前的分析倾向：做 B（含 ping 未认领窗口），多候选与 shadow 树里的不链接并写进 limitations；不做 A。理由：B 在 Q4、Q5 成立时不会认错，A 依赖 Chrome 建 frame 的时机，且没有窗口的 embed 会让它整体错位。Q4、Q5 不成立则整项写进 limitations
-- 处理：待拍板（部分支持是产品取舍；先实测 Q1、Q4、Q5）
+- 推荐：做 B（含 ping 未认领窗口），多候选与 shadow 树里的不链接并写进 limitations；不做 A。实测后 B 的前提成立：Q4 `window[i] === event.source`，Q5 `window[i]` 不含 shadow 树里的 frame；A 被 Q4 否定（解析器插入时 `window[i]` 顺序与文档顺序不同）。Q6：图片、`display:none`、无 `src`/`type`、未显示的回退 embed 没有窗口，可剔出候选；PDF embed 有窗口但不 hello，留作候选（只会拒绝）。Q7：有 `name` 的 embed 可用 D 作加试
+- 处理：待拍板（部分支持是产品取舍；Q1、Q4、Q5 已实测）
 - 决定：
 
 ### 2. 跨域 `<embed>` 里的 `scrollIntoViewIfNeeded` 不滚动父页
-- Chrome：<待实测>（Q2）
+- Chrome（实测 Q2）：与 iframe 相同，子页滚动且继续滚动父页（父 `scrollY` 0→888，子 0→1822）
 - 我们：不滚动父页。子页的 `DOM.scrollIntoViewIfNeeded` 只在已链接父页时发 `DevtoolsAnywhere.scrollParent`（`cdp-agent/domains/dom/dom.ts:960-965`），embed 里的文档从不链接，所以不发；父页也只在已链接的端上收（`frame-links/parent.ts:140-146`）。父页这一段不分 owner 种类：`scrollFrameAreaIntoView` 按元素的盒子映射（`cdp-agent/core/frames/geometry.ts:227-234,398-401`），链接上就适用于 embed（读代码得出，未实测）
 - 用户可感知：<待实测>
 - 能否做、成本：随差异 1：链接上就可用，只需补 embed 版对照测试
@@ -67,17 +80,17 @@
 - 决定：
 
 ### 3. shadow 树里的同域 `<embed>` 不算 frame（新发现）
-- Chrome：<待实测>（Q5：是否给 shadow 树里的 `<embed>` 建 frame；`window[i]` 含不含 shadow 树里的 frame）
+- Chrome（实测 Q5）：给 shadow 树里的同域 `<embed>` 建 frame（在 `Page.getFrameTree` 里，DOM 带 `contentDocument`）；`window[i]` 不含 shadow 树里的任何 frame（iframe、embed 都不含）
 - 我们：`walkFrameOwners` 进 shadow 树访问得到它（`cdp-agent/core/frames/frames.ts:106-127`），但 `contentWindowOf` 只在 `ownerDocument.defaultView[i]` 里找（`cdp-agent/core/realm.ts:90-101`）。若 `window[i]` 不含 shadow 树里的 frame（HTML 规范如此，凭记忆，待对照原文），就找不到窗口，`#syncChildren` 跳过它（`frames.ts:500`）：没有 Page 树项、`contentDocument`、执行上下文。iframe 有 `contentWindow`，不受影响（`cdp-agent/core/frames/frames-shadow.conformance.test.ts` 已对照）
 - 用户可感知：<待实测>
-- 能否做、成本：若 Chrome 给它建 frame，页面拿不到它的窗口：embed 没有 `contentWindow`，它不在 `window[i]` 里，`getSVGDocument()` 只给 SVG 文档。倾向做不到；实测确认后当场写进 limitations
+- 能否做、成本：若 Chrome 给它建 frame，页面拿不到它的窗口：embed 没有 `contentWindow`，它不在 `window[i]` 里，`getSVGDocument()` 只给 SVG 文档。实测已确认（Q5）：做不到，待写进 limitations（本轮只改卡片，未写）
 - 做错的代价：低（文档）
-- 推荐：<实测后定>（倾向写进 limitations）
-- 处理：待实测
-- 决定：
+- 推荐：写进 limitations
+- 处理：已按推荐写进 limitations（同源 iframe 一节）
+- 决定：写进 limitations（已做）
 
 ### 4. 链接的跨域 `<object>`、`<frame>` 按下时不先给 frame 焦点（新发现）
-- Chrome：<待实测>（Q3）
+- Chrome（实测 Q3）：父会话的按下落在跨域 embed、object 上，与 iframe 一样送进其文档，里面的 input 获焦（子页 `hasFocus()` 为 true），随后键入进得去；`<frame>` 未测
 - 我们：把按下转发进跨域 frame 前，只对 `<iframe>` 先 `contentWindow.focus()`（`cdp-agent/domains/input/input.ts:270-273`），注释说自 Chrome 158 起，跨域 frame 的页面要在其 frame 有焦点时才能把焦点给元素；`<object>`、`<frame>`（以及日后链接的 `<embed>`）走不到这一步
 - 用户可感知：<待实测>（按代码推断：点进链接的跨域 `<object>` 里的输入框后，键入可能进不去）
 - 能否做、成本：能：object、frame 用 `contentWindowOf(target)?.focus()`，embed 用认出的窗口；改一处加对照测试，成本低，不涉及探针
@@ -116,7 +129,7 @@
 ## 进度
 
 - 下一步：
-  1. 实测（基准版本的无头 Chrome for Testing，`launchOopif()`），每题写成 `chrome:` 对照测试（「验收」所列文件）：
+  1. 把 Q1–Q8 的实测（见「实测结果」，已完成）写成 `chrome:` 对照测试；补测 `<frame>` 的按下聚焦（Q3 未覆盖）。原计划：实测（基准版本的无头 Chrome for Testing，`launchOopif()`），每题写成 `chrome:` 对照测试（「验收」所列文件）：
      - Q1 跨站 `<embed src=…html>` 是否为子目标：父会话 `Target.attachedToTarget` 的 `type`、`parentFrameId`；DOM 里 EMBED 是否带 `frameId`、无 `contentDocument`；`DOM.getFrameOwner` 是否返回 EMBED；父会话的 `Page.frameAttached`、`frameDetached`（`swap`）是否同 iframe
      - Q2 embed 里的 `DOM.scrollIntoViewIfNeeded` 是否继续滚动父页（同 `dom-oopif-scroll.conformance.test.ts` 的做法）
      - Q3 父会话的鼠标事件落在跨域 embed、跨域 `<object>` 上，是否送进其文档；按下后里面的 `<input>` 是否获焦，随后的键入是否进得去
@@ -128,4 +141,4 @@
   2. 对照源码：本机没有 Chromium 检出（未联网下载），以下待对照基准版本标签的源码（路径凭记忆，待核对）：`third_party/blink/renderer/core/page/frame_tree.cc`（子 frame 顺序，`window[i]` 是否跳过 shadow 树）、`core/html/html_plugin_element.cc` 与 `html_embed_element.cc`（何时建 frame、frame 名、图片与插件的判定）、`core/frame/local_frame_view.cc`（插件更新的先后）、Window 命名访问的绑定代码（跨域子 frame）、`content/browser/devtools/render_frame_devtools_agent_host.cc`（子 frame 目标的类型）
   3. 按结果补全各差异的 Chrome 与用户可感知，差异 1 交拍板；确定 JS 做不到的（差异 3，或差异 1 的多候选部分）当场写进 limitations 中英文
 - 卡住：无
-- 已完成：2026-11-30 读代码：现状、方案评估、待实测清单写入本卡（未实测，未提交）
+- 已完成：2026-11-30 读代码：现状、方案评估、待实测清单写入本卡（未提交）；2026-11-30 实测 Q1–Q8，结果写入「实测结果」与各差异的 Chrome 栏（未写对照测试，未提交）

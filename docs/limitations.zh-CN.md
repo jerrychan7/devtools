@@ -220,6 +220,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 
 - **Chrome**：iframe 的导航一开始就发现。
 - **devtools-anywhere**：iframe 的导航要到 load 事件才发现，比 Chrome 晚：在此之前的日志和请求拿不到，srcdoc 和空 iframe 除外；在此之前 iframe 脚本附加的 closed shadow root 也拿不到。iframe 的文档自己引入了探针时例外：日志和请求由它自己的探针留着，都能拿到；但它在 agent 加载前附加的 closed shadow root 仍拿不到。原因：它的探针把它们存在别的脚本列举不了的地方。
+- **shadow 树里的 `<embed>`**：Chrome 给 shadow 树里的同源 `<embed>` 建 frame（出现在 `Page.getFrameTree` 里，带 `contentDocument`；Chrome 159 实测）。这里它不算 frame：没有 frame 树项、内容文档和执行上下文。原因：`<embed>` 没有 `contentWindow`，只能在页面的子窗口（`window[i]`）里找它的窗口，而子窗口不含 shadow 树里的任何 frame（实测）。那里的 `<iframe>` 有 `contentWindow`，不受影响。
 
 <a id="sandboxed-iframes"></a>
 
