@@ -75,6 +75,11 @@ export const SNAPDOM_SCRIPT = 'snapdom.js';
  * stored ignore-list rule names those three, and users keep it in their settings.
  */
 export const ACCESSIBILITY_SCRIPT = 'accessibility.js';
+/**
+ * Chrome's overlay drawing code, which draws the overlays in an iframe of their own, loaded on
+ * demand. Not in OWN_SCRIPTS, for the same reason.
+ */
+export const INSPECTOR_OVERLAY_SCRIPT = 'inspector-overlay.js';
 export const OWN_SCRIPTS: readonly string[] = [PROBE_SCRIPT, BUNDLE_SCRIPT, EARLY_SCRIPT, SNAPDOM_SCRIPT];
 
 /** What the embedder passes the frontend in its URL's hash (`#?embedded=…&dock=…`). */

@@ -39,7 +39,8 @@
     "./devtools-anywhere-service-worker.js": "./dist/devtools-anywhere-service-worker.js",
     "./devtools-anywhere-worker.js": "./dist/devtools-anywhere-worker.js",
     "./snapdom.js": "./dist/snapdom.js",
-    "./accessibility.js": "./dist/accessibility.js"
+    "./accessibility.js": "./dist/accessibility.js",
+    "./inspector-overlay.js": "./dist/inspector-overlay.js"
   },
   "scripts": {
     "build": "node build.ts && tsc -p tsconfig.json --emitDeclarationOnly && node ../../scripts/api-extract.ts",

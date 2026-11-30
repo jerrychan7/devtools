@@ -338,6 +338,13 @@ for (const name of fs.readdirSync(path.join(gen, LOCALES)).filter(f => f.endsWit
 fs.writeFileSync(path.join(localesDist, 'REVISION'), revision + '\n');
 
 fs.writeFileSync(path.join(release, 'REVISION'), revision + '\n');
+
+// Chrome's overlay drawing code (inspector_overlay, built along with the release files), which
+// devtools-anywhere runs in the page to draw its overlays: copied unchanged next to the code that
+// loads it, and committed, so that devtools-anywhere builds without the frontend.
+const overlay = path.join(pkg, '../devtools-anywhere/src/cdp-agent/domains/overlay/inspector-overlay');
+fs.copyFileSync(path.join(out, 'resources/inspector_overlay/main.js'), path.join(overlay, 'main.js'));
+fs.writeFileSync(path.join(overlay, 'REVISION'), revision + '\n');
 // Which third_party libraries end up in dist/, for scripts/third-party-licenses.ts. Next to
 // dist/ rather than in it: it is not part of the package.
 const thirdParty = await bundle(release, dist);

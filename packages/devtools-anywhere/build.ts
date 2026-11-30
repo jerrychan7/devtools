@@ -2,8 +2,16 @@
 // `--watch` rebuilds on every change (`pnpm dev`).
 import { context, type BuildOptions } from 'esbuild';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { ACCESSIBILITY_SCRIPT, BUNDLE_SCRIPT, EARLY_SCRIPT, PROBE_SCRIPT, SNAPDOM_SCRIPT } from './src/embedder.ts';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  ACCESSIBILITY_SCRIPT,
+  BUNDLE_SCRIPT,
+  EARLY_SCRIPT,
+  INSPECTOR_OVERLAY_SCRIPT,
+  PROBE_SCRIPT,
+  SNAPDOM_SCRIPT,
+} from './src/embedder.ts';
+import { wrapInspectorOverlay } from './scripts/inspector-overlay.ts';
 import { WORKER_SCRIPT } from './src/cdp-agent/worker/protocol.ts';
 
 const watch = process.argv.includes('--watch');
@@ -87,6 +95,20 @@ copyFileSync(`${userAgent}/COPYING.LIB`, 'dist/chromium-html.LICENSE.txt');
 const pinned: unknown = JSON.parse(readFileSync('package.json', 'utf8')).chrome;
 if (readFileSync(`${userAgent}/CHROME_VERSION`, 'utf8').trim() !== pinned)
   console.warn(`${userAgent}/html.css is not Chrome ${String(pinned)}'s: run scripts/sync-user-agent-css.ts`);
+
+// Chrome's overlay drawing code, made into the module the overlay loads on demand
+// (src/cdp-agent/domains/overlay/inspector-overlay/README.md); it must be that of the pinned frontend.
+const inspectorOverlay = 'src/cdp-agent/domains/overlay/inspector-overlay';
+writeFileSync(
+  `dist/${INSPECTOR_OVERLAY_SCRIPT}`,
+  wrapInspectorOverlay(readFileSync(`${inspectorOverlay}/main.js`, 'utf8'))
+);
+copyFileSync(`${inspectorOverlay}/LICENSE`, 'dist/inspector-overlay.LICENSE.txt');
+if (
+  readFileSync(`${inspectorOverlay}/REVISION`, 'utf8').trim() !==
+  readFileSync('../devtools-frontend/REVISION', 'utf8').trim()
+)
+  console.warn(`${inspectorOverlay}/main.js is not the pinned frontend's: build the frontend (it copies it there)`);
 
 const contexts = await Promise.all(builds.map(options => context(options)));
 if (watch) {
