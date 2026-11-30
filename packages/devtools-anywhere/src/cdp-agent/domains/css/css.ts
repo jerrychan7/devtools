@@ -186,6 +186,21 @@ export function registerCss(ctx: Context) {
     }
     return styles;
   };
+  ctx.declaredValue = (el, property) => {
+    const inline = (el as Partial<ElementCSSInlineStyle>).style;
+    const declarations: CSSStyleDeclaration[] = inline ? [inline] : [];
+    for (const { rule } of cascade.matchedRules(el).reverse()) {
+      if (rule.origin === 'user-agent' || !rule.styleSheetId || !rule.style.range) continue;
+      try {
+        declarations.push(ownStyle(sheets.findRule(sheets.get(rule.styleSheetId), rule.style.range, 'style')));
+      } catch {}
+    }
+    // Highest priority first: an important declaration wins over normal ones.
+    const winner =
+      declarations.find(d => d.getPropertyPriority(property) === 'important') ??
+      declarations.find(d => d.getPropertyValue(property) !== '');
+    return winner?.getPropertyValue(property) || null;
+  };
   const updates = new ComputedStyleUpdates(
     nodes,
     () => [...documents(), ...shadowRoots()],

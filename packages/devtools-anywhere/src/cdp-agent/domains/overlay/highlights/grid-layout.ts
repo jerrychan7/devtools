@@ -1,0 +1,531 @@
+// A grid container's tracks as Blink's layout gives them to its overlay (inspector_highlight.cc reads
+// LayoutGrid), worked out from what the page's styles tell: the resolved track sizes, gaps and
+// alignment, the templates' line names and areas, the items' placement.
+import { realmOf } from '../../../core/realm';
+
+/** One axis of a grid: columns (inline) or rows (block). */
+export interface GridAxis {
+  /**
+   * Where each track starts, then where the last one ends: Blink's GridTrackPositions, in px from
+   * the border box's start edge along the axis (logical: the right one for columns right to left).
+   */
+  positions: number[];
+  /** The gutter: the gap and the space content distribution adds between tracks (Blink's GridGap). */
+  gap: number;
+  /** The implicit tracks before the explicit grid (Blink's ExplicitGridStartForDirection). */
+  explicitStart: number;
+  /** The explicit grid's end, from the first track (Blink's ExplicitGridEndForDirection). */
+  explicitEnd: number;
+  /** The template's explicit line names, at their lines from the explicit grid's start. */
+  names: Map<string, number[]>;
+  /** The lines `grid-template-areas` names (`a-start`, `a-end`). */
+  implicitNames: Map<string, number[]>;
+  /** Track sizes as authored, read when asked for (Blink's GetAuthoredGridTrackSizes). */
+  authored(): string[];
+}
+
+/** A named area, by its lines from the explicit grid's start. */
+export interface GridArea {
+  columns: [number, number];
+  rows: [number, number];
+}
+
+export interface GridLayout {
+  columns: GridAxis;
+  rows: GridAxis;
+  areas: Map<string, GridArea>;
+  /** The border box's inline size, and its border and padding at the inline end, for right to left. */
+  inlineSize: number;
+  inlineEndInset: number;
+  rtl: boolean;
+  writingMode: string;
+  /** The content box's top left, from the border box's (writingModeRoot, for vertical-lr). */
+  contentOffset: [number, number];
+}
+
+/** Where to read an element's declared value of a property (the CSS domain's cascade), if anywhere. */
+export type DeclaredValue = (el: Element, property: string) => string | null;
+
+/** A resolved length in px, 0 for `normal`, `auto` and the like. */
+const px = (value: string) => parseFloat(value) || 0;
+
+/** Splits a value at its top-level spaces, keeping `[…]` and `f(…)` whole. */
+export function tokens(value: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const ch of value.trim()) {
+    if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth--;
+    if (depth === 0 && /\s/.test(ch)) {
+      if (current) out.push(current);
+      current = '';
+    } else current += ch;
+  }
+  if (current) out.push(current);
+  return out;
+}
+
+const namesOf = (list: string) => list.slice(1, -1).trim().split(/\s+/).filter(Boolean);
+
+/** `repeat(<count>, <tracks>)` split up, or null for another token. */
+function repeatOf(token: string): { count: string; body: string[] } | null {
+  const match = /^repeat\((.*)\)$/is.exec(token);
+  if (!match) return null;
+  const inner = match[1] ?? '';
+  const comma = inner.indexOf(',');
+  return { count: inner.slice(0, comma).trim(), body: tokens(inner.slice(comma + 1)) };
+}
+
+/** A computed `grid-template-*` value read as Blink's line resolver does. */
+interface Template {
+  /** The track sizes, an auto repeat's once. */
+  sizes: string[];
+  /** The auto repeat's tracks and where they start among `sizes`. */
+  auto: { at: number; sizes: string[]; fit: boolean } | null;
+  names: Map<string, number[]>;
+  /** The lines a subgrid has (its line name lists), or null for no subgrid. */
+  subgridLines: number | null;
+}
+
+function addName(names: Map<string, number[]>, name: string, at: number) {
+  const list = names.get(name);
+  if (list) list.push(at);
+  else names.set(name, [at]);
+}
+
+function parseTemplate(value: string): Template {
+  const template: Template = { sizes: [], auto: null, names: new Map(), subgridLines: null };
+  const list = tokens(value);
+  if (list[0] === 'subgrid') {
+    let line = 0;
+    const lists = (items: string[]) => {
+      for (const item of items) {
+        const repeat = repeatOf(item);
+        if (repeat) {
+          // An auto repeat of line names: as many as there are lines left (counted once here).
+          const times = repeat.count.startsWith('auto') ? 1 : parseInt(repeat.count, 10) || 0;
+          for (let i = 0; i < times; i++) lists(repeat.body);
+        } else if (item.startsWith('[')) {
+          for (const name of namesOf(item)) addName(template.names, name, line);
+          line++;
+        }
+      }
+    };
+    lists(list.slice(1));
+    template.subgridLines = line;
+    return template;
+  }
+  if (value === 'none' || value === 'masonry') return template;
+  for (const token of list) {
+    const repeat = repeatOf(token);
+    if (token.startsWith('[')) for (const name of namesOf(token)) addName(template.names, name, template.sizes.length);
+    else if (repeat && /^auto-(fill|fit)$/i.test(repeat.count)) {
+      // Blink keeps an auto repeat's names apart, and counts its tracks once in the others' lines.
+      const sizes = repeat.body.filter(b => !b.startsWith('['));
+      template.auto = { at: template.sizes.length, sizes, fit: /fit/i.test(repeat.count) };
+      template.sizes.push(...sizes);
+    } else if (repeat) {
+      for (let i = 0; i < (parseInt(repeat.count, 10) || 0); i++)
+        for (const item of repeat.body)
+          if (item.startsWith('['))
+            for (const name of namesOf(item)) addName(template.names, name, template.sizes.length);
+          else template.sizes.push(item);
+    } else template.sizes.push(token);
+  }
+  return template;
+}
+
+/** A value's track sizes, `repeat()` expanded (an auto one `autoCount` times), as Blink lists them. */
+export function authoredSizes(value: string, autoCount: number): string[] {
+  const out: string[] = [];
+  // Blink reads a list of values: none with var(), which is substituted later.
+  if (/var\(/i.test(value)) return out;
+  for (const token of tokens(value)) {
+    if (token.startsWith('[')) continue;
+    const repeat = repeatOf(token);
+    const sizes = repeat?.body.filter(b => !b.startsWith('[')) ?? [];
+    const times = !repeat ? 0 : /^auto-(fill|fit)$/i.test(repeat.count) ? autoCount : parseInt(repeat.count, 10);
+    if (repeat) for (let i = 0; i < times; i++) out.push(...sizes);
+    else out.push(token);
+  }
+  return out;
+}
+
+/** A length of a computed value (px or a percentage of `basis`), or NaN for another. */
+function length(value: string, basis: number): number {
+  if (/^-?[\d.]+px$/.test(value)) return parseFloat(value);
+  if (/^-?[\d.]+%$/.test(value)) return (parseFloat(value) * basis) / 100;
+  return NaN;
+}
+
+/** A track's size for repeat counting: its max sizing function if definite, else its min one, else 0. */
+function fixedSize(size: string, basis: number): number {
+  const minmax = /^minmax\((.*)\)$/i.exec(size);
+  const [min = '', max = ''] = minmax ? (minmax[1] ?? '').split(',').map(s => s.trim()) : [size, size];
+  const value = length(max, basis);
+  if (!Number.isNaN(value)) return value;
+  const lower = length(min, basis);
+  return Number.isNaN(lower) ? 0 : lower;
+}
+
+/**
+ * How many times an auto repeat repeats: as many as fit the available space, at least one; one
+ * when the space is indefinite (css-grid-2 §7.2.3.2).
+ */
+function autoRepeatCount(template: Template, available: number | null, gap: number, basis: number): number {
+  const auto = template.auto;
+  if (!auto) return 0;
+  if (available === null) return 1;
+  const others = template.sizes.filter((_, i) => i < auto.at || i >= auto.at + auto.sizes.length);
+  const fixed = others.reduce((sum, size) => sum + fixedSize(size, basis), 0) + gap * others.length;
+  const each = auto.sizes.reduce((sum, size) => sum + fixedSize(size, basis), 0) + gap * auto.sizes.length;
+  return each > 0 ? Math.max(1, Math.floor((available + gap - fixed) / each)) : 1;
+}
+
+/** A numeric CSS value of the Typed OM in px, percentages of `basis`; NaN for what it cannot tell. */
+function numeric(value: unknown, basis: number): number {
+  const v = value as {
+    unit?: string;
+    value?: unknown;
+    operator?: string;
+    values?: Iterable<unknown>;
+    lower?: unknown;
+    upper?: unknown;
+  };
+  if (typeof v?.unit === 'string' && typeof v.value === 'number')
+    return v.unit === 'px'
+      ? v.value
+      : v.unit === 'percent'
+        ? (v.value * basis) / 100
+        : v.unit === 'number'
+          ? v.value
+          : NaN;
+  const all = () => [...(v.values ?? [])].map(item => numeric(item, basis));
+  switch (v?.operator) {
+    case 'sum':
+      return all().reduce((a, b) => a + b, 0);
+    case 'product':
+      return all().reduce((a, b) => a * b, 1);
+    case 'negate':
+      return -numeric(v.value, basis);
+    case 'invert':
+      return 1 / numeric(v.value, basis);
+    case 'min':
+      return Math.min(...all());
+    case 'max':
+      return Math.max(...all());
+    case 'clamp':
+      return Math.max(numeric(v.lower, basis), Math.min(numeric(v.value, basis), numeric(v.upper, basis)));
+  }
+  return NaN;
+}
+
+/** A gap's used size: `normal` is 0, a percentage of `basis`, calc() worked out. */
+function gapOf(el: Element, property: 'column-gap' | 'row-gap', basis: number): number {
+  const value = realmOf(el).getComputedStyle(el).getPropertyValue(property);
+  if (value === 'normal' || !value) return 0;
+  if (/^-?[\d.]+px$/.test(value)) return parseFloat(value);
+  try {
+    const used = numeric(el.computedStyleMap().get(property), basis);
+    return Number.isNaN(used) ? 0 : used;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Where the tracks start and how much space goes between them, by `align-content` or
+ * `justify-content` (css-align-3 §5.1), for `free` space left over by `count` tracks.
+ */
+function distribute(value: string, free: number, count: number): { offset: number; extra: number } {
+  const safe = /\bsafe\b/.test(value) && !/\bunsafe\b/.test(value);
+  const position = value.replace(/\b(un)?safe\b/, '').trim();
+  if (!count) return { offset: 0, extra: 0 };
+  switch (position) {
+    case 'space-between':
+      return free > 0 && count > 1 ? { offset: 0, extra: free / (count - 1) } : { offset: 0, extra: 0 };
+    case 'space-around':
+      return free > 0 ? { offset: free / count / 2, extra: free / count } : { offset: 0, extra: 0 };
+    case 'space-evenly':
+      return free > 0 ? { offset: free / (count + 1), extra: free / (count + 1) } : { offset: 0, extra: 0 };
+    case 'center':
+      return { offset: safe && free < 0 ? 0 : free / 2, extra: 0 };
+    case 'end':
+    case 'flex-end':
+      return { offset: safe && free < 0 ? 0 : free, extra: 0 };
+  }
+  return { offset: 0, extra: 0 };
+}
+
+interface LineSide {
+  span: number | null;
+  line: number | null;
+  name: string | null;
+}
+
+/** A computed `grid-{column,row}-{start,end}` value. */
+function lineSide(value: string): LineSide | null {
+  if (value === 'auto' || !value) return null;
+  const parts = value.split(/\s+/);
+  const span = parts.includes('span');
+  const int = parts.find(p => /^-?\d+$/.test(p));
+  const name = parts.find(p => p !== 'span' && !/^-?\d+$/.test(p)) ?? null;
+  const n = int ? parseInt(int, 10) : null;
+  return span ? { span: n ?? 1, line: null, name } : { span: null, line: n ?? 1, name };
+}
+
+/**
+ * The implicit tracks before the explicit grid along an axis: those the items' placements reach
+ * back to (a negative line past the start, a span back from a line near it). `lines` are the
+ * named lines, 1-based.
+ */
+function leadingTracks(el: Element, axis: 'column' | 'row', explicit: number, lines: Map<string, number[]>): number {
+  const named = (name: string, side: 'start' | 'end') => lines.get(name) ?? lines.get(`${name}-${side}`) ?? [];
+  const definite = (side: LineSide, which: 'start' | 'end'): number | null => {
+    if (side.line === null) return null;
+    if (!side.name) return side.line > 0 ? side.line : explicit + 2 + side.line;
+    const list = named(side.name, which);
+    const k = side.line;
+    if (k > 0) return k <= list.length ? (list[k - 1] ?? 1) : explicit + 1 + k - list.length;
+    // All implicit lines count as named: those before the start are 0, -1, …
+    return -k <= list.length ? (list[list.length + k] ?? 1) : 1 - (-k - list.length);
+  };
+  let lead = 0;
+  for (const item of items(el)) {
+    const style = realmOf(item).getComputedStyle(item);
+    const start = lineSide(style.getPropertyValue(`grid-${axis}-start`));
+    const end = lineSide(style.getPropertyValue(`grid-${axis}-end`));
+    let first = start ? definite(start, 'start') : null;
+    if (first === null && end) {
+      const last = definite(end, 'end');
+      if (last !== null) {
+        const span = start?.span ?? 1;
+        const before = start?.name ? named(start.name, 'start').filter(l => l < last) : null;
+        first = !before
+          ? last - span
+          : span <= before.length
+            ? (before[before.length - span] ?? 1)
+            : 1 - (span - before.length);
+      }
+    }
+    if (first !== null && first < 1) lead = Math.max(lead, 1 - first);
+  }
+  return lead;
+}
+
+/** A grid container's items: its element children, those of `display: contents` ones, not out of flow. */
+function items(el: Element): Element[] {
+  const out: Element[] = [];
+  for (const child of Array.from(el.children)) {
+    const style = realmOf(child).getComputedStyle(child);
+    if (style.display === 'contents') out.push(...items(child));
+    else if (style.display !== 'none' && style.position !== 'absolute' && style.position !== 'fixed') out.push(child);
+  }
+  return out;
+}
+
+/** The areas of a computed `grid-template-areas` value, and how many rows and columns it makes. */
+function parseAreas(value: string): { areas: Map<string, GridArea>; rows: number; columns: number } {
+  const areas = new Map<string, GridArea>();
+  const rows = [...value.matchAll(/"([^"]*)"/g)].map(m => (m[1] ?? '').trim().split(/\s+/));
+  rows.forEach((cells, row) =>
+    cells.forEach((cell, column) => {
+      if (/^\.+$/.test(cell)) return;
+      const area = areas.get(cell);
+      if (!area) areas.set(cell, { columns: [column, column + 1], rows: [row, row + 1] });
+      else {
+        area.columns[1] = Math.max(area.columns[1], column + 1);
+        area.rows[1] = Math.max(area.rows[1], row + 1);
+      }
+    })
+  );
+  return { areas, rows: rows.length, columns: rows[0]?.length ?? 0 };
+}
+
+const isVertical = (writingMode: string) => !writingMode.startsWith('horizontal');
+
+/** A grid container's layout as Blink's, or null for an element that is no grid container. */
+export function gridLayout(el: Element, declared?: DeclaredValue, width?: number, height?: number): GridLayout | null {
+  const realm = realmOf(el);
+  const style = realm.getComputedStyle(el);
+  if (!style.display.endsWith('grid')) return null;
+  const writingMode = style.writingMode;
+  const vertical = isVertical(writingMode);
+  const rtl = style.direction === 'rtl';
+  const side = (prefix: string, name: string) =>
+    px(style.getPropertyValue(`${prefix}-${name}${prefix === 'border' ? '-width' : ''}`));
+  const inset = (name: string) => side('border', name) + side('padding', name);
+  const rect = el.getBoundingClientRect();
+  const boxWidth = width ?? rect.width;
+  const boxHeight = height ?? rect.height;
+  // The sides each logical edge is on.
+  const inlineStart = vertical ? (rtl ? 'bottom' : 'top') : rtl ? 'right' : 'left';
+  const inlineEnd = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' }[inlineStart] ?? 'right';
+  const blockStart = !vertical
+    ? 'top'
+    : writingMode === 'vertical-rl' || writingMode === 'sideways-rl'
+      ? 'right'
+      : 'left';
+  // Scrollbars take from the content box.
+  const html = el instanceof realm.HTMLElement ? el : null;
+  const scrollbarX = html
+    ? Math.max(0, html.offsetWidth - html.clientWidth - side('border', 'left') - side('border', 'right'))
+    : 0;
+  const scrollbarY = html
+    ? Math.max(0, html.offsetHeight - html.clientHeight - side('border', 'top') - side('border', 'bottom'))
+    : 0;
+  const contentWidth = boxWidth - inset('left') - inset('right') - scrollbarX;
+  const contentHeight = boxHeight - inset('top') - inset('bottom') - scrollbarY;
+  const inlineContent = vertical ? contentHeight : contentWidth;
+  const blockContent = vertical ? contentWidth : contentHeight;
+  const { areas, rows: areaRows, columns: areaColumns } = parseAreas(style.gridTemplateAreas);
+  const typed = (() => {
+    try {
+      return el.computedStyleMap();
+    } catch {
+      return null;
+    }
+  })();
+  const computed = (property: string) => String(typed?.get(property) ?? style.getPropertyValue(property));
+  const definiteSize = (property: string) => {
+    const value = computed(property);
+    return value !== 'auto' && !/content|stretch/.test(value);
+  };
+  const shrinkToFit =
+    style.display.startsWith('inline') || style.cssFloat !== 'none' || /absolute|fixed/.test(style.position);
+
+  const axis = (kind: 'columns' | 'rows'): GridAxis => {
+    const inline = kind === 'columns';
+    const property = inline ? 'grid-template-columns' : 'grid-template-rows';
+    const contentSize = inline ? inlineContent : blockContent;
+    const gapProperty = inline ? 'column-gap' : 'row-gap';
+    const gap = gapOf(el, gapProperty, contentSize);
+    const resolved = inline ? style.gridTemplateColumns : style.gridTemplateRows;
+    // A subgrid's computed value names no lines; its resolved one lists them all.
+    const template = parseTemplate(resolved.startsWith('subgrid') ? resolved : computed(property));
+    const implicitNames = new Map<string, number[]>();
+    for (const [name, area] of areas) {
+      addName(implicitNames, `${name}-start`, (inline ? area.columns : area.rows)[0]);
+      addName(implicitNames, `${name}-end`, (inline ? area.columns : area.rows)[1]);
+    }
+    const startInset = inset(inline ? inlineStart : blockStart);
+    if (template.subgridLines !== null) {
+      const own = realmOf(el).getComputedStyle(el).getPropertyValue(gapProperty) === 'normal' ? null : gap;
+      const fromParent = subgridAxis(el, inline, template.subgridLines - 1, rtl, vertical, own, declared);
+      if (fromParent)
+        return {
+          ...fromParent,
+          explicitStart: 0,
+          explicitEnd: template.subgridLines - 1,
+          names: template.names,
+          implicitNames,
+          authored: () => authoredSizes(declared?.(el, property) ?? '', 0),
+        };
+    }
+    const sizes = resolved
+      .replace(/\[[^\]]*\]/g, ' ')
+      .split(/\s+/)
+      .filter(v => v.endsWith('px'))
+      .map(px);
+    const physical = vertical === inline ? 'height' : 'width';
+    const available =
+      definiteSize(physical) || (inline && !shrinkToFit)
+        ? contentSize
+        : computed(`max-${physical}`).endsWith('px')
+          ? px(computed(`max-${physical}`))
+          : null;
+    const autoCount = autoRepeatCount(template, available, gap, contentSize);
+    const autoTracks = template.auto?.sizes.length ?? 0;
+    const explicit = Math.max(
+      template.sizes.length - autoTracks + autoCount * autoTracks,
+      inline ? areaColumns : areaRows
+    );
+    const oneBased = new Map<string, number[]>();
+    for (const map of [template.names, implicitNames])
+      for (const [name, lines] of map) for (const line of lines) addName(oneBased, name, line + 1);
+    const lead = leadingTracks(el, inline ? 'column' : 'row', explicit, oneBased);
+    // auto-fit's empty tracks collapse, and so do the gutters after them: what is left of an
+    // auto-fit repeat at 0px (its tracks have fixed sizes, so only collapsed ones are).
+    const autoFrom = lead + (template.auto?.at ?? 0);
+    const collapsed = (i: number) =>
+      !!template.auto?.fit && i >= autoFrom && i < autoFrom + autoCount * autoTracks && sizes[i] === 0;
+    const kept = sizes.filter((_, i) => !collapsed(i));
+    const used = kept.reduce((sum, size) => sum + size, 0) + gap * Math.max(kept.length - 1, 0);
+    const alignment = style.getPropertyValue(inline ? 'justify-content' : 'align-content');
+    const { offset, extra } = distribute(alignment, contentSize - used, kept.length);
+    const positions = [startInset + offset];
+    sizes.forEach((size, i) =>
+      positions.push((positions[i] ?? 0) + size + (i < sizes.length - 1 && !collapsed(i) ? gap + extra : 0))
+    );
+    let authored: string[] | null = null;
+    return {
+      positions,
+      gap: gap + extra,
+      explicitStart: lead,
+      explicitEnd: lead + explicit,
+      names: template.names,
+      implicitNames,
+      authored: () => (authored ??= authoredSizes(declared?.(el, property) ?? '', autoCount)),
+    };
+  };
+
+  const physicalSize = vertical ? boxHeight : boxWidth;
+  return {
+    columns: axis('columns'),
+    rows: axis('rows'),
+    areas,
+    inlineSize: physicalSize,
+    inlineEndInset: inset(inlineEnd),
+    rtl,
+    writingMode,
+    contentOffset: [inset('left'), inset('top')],
+  };
+}
+
+/**
+ * A subgrid's tracks along an axis: its parent grid's, those its `count` tracks span, in its own
+ * coordinates (both in the same writing mode and direction).
+ */
+function subgridAxis(
+  el: Element,
+  inline: boolean,
+  count: number,
+  rtl: boolean,
+  vertical: boolean,
+  ownGap: number | null,
+  declared?: DeclaredValue
+): Pick<GridAxis, 'positions' | 'gap'> | null {
+  const parent = el.parentElement;
+  const parentLayout = parent && gridLayout(parent, declared);
+  if (!parent || !parentLayout) return null;
+  const axis = inline ? parentLayout.columns : parentLayout.rows;
+  const own = el.getBoundingClientRect();
+  const theirs = parent.getBoundingClientRect();
+  // The subgrid's start edge along the axis, from the parent's border box start edge.
+  const horizontal = inline !== vertical;
+  const offset = horizontal
+    ? inline && rtl
+      ? theirs.right - own.right
+      : own.left - theirs.left
+    : inline && rtl
+      ? theirs.bottom - own.bottom
+      : own.top - theirs.top;
+  const p = axis.positions;
+  let first = 0;
+  p.forEach((at, i) => {
+    if (Math.abs(at - offset) < Math.abs((p[first] ?? 0) - offset)) first = i;
+  });
+  const last = Math.min(first + count, p.length - 1);
+  // A gap of its own takes the parent's gutters' place, their tracks growing by what is left on
+  // each side.
+  const gap = ownGap ?? axis.gap;
+  const grow = (axis.gap - gap) / 2;
+  const positions = p
+    .slice(first, last + 1)
+    .map((at, i, all) => (i === 0 ? at - offset : i < all.length - 1 ? at - offset - grow : at - offset));
+  // The last line's position is the end of the last track, not the start of the next one.
+  if (last < p.length - 1 && positions.length > 1)
+    positions[positions.length - 1] = (positions[positions.length - 1] ?? 0) - axis.gap;
+  return { positions, gap };
+}

@@ -292,7 +292,7 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
     const calls: DrawCall[] = [];
     const live = <T>(map: Map<Element, T>) => Array.from(map).filter(([el]) => el.isConnected);
     for (const [el, config] of live(tools.grid)) {
-      const highlight = gridHighlight(el, config);
+      const highlight = gridHighlight(el, config, ctx.declaredValue);
       if (highlight) calls.push(['drawGridHighlight', highlight]);
     }
     for (const [el, config] of live(tools.flex)) {

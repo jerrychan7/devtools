@@ -38,6 +38,12 @@ export interface Context {
    * DOM has nodes for. Set by the CSS domain, enabled or not.
    */
   matchingStyles?: (el: Element, pseudo: string | null) => MatchingStyle[];
+  /**
+   * The value of a property the cascade gives an element, as declared (`1fr`, `2em`, not resolved),
+   * like Blink's CascadedValuesForElement; null where nothing declares it, or only the user agent
+   * does. Set by the CSS domain, enabled or not.
+   */
+  declaredValue?: (el: Element, property: string) => string | null;
 }
 
 /** The top frame's id; its execution context is EXECUTION_CONTEXT_ID (core/frames/frames.ts). @internal */
