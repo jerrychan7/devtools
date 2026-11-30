@@ -2,10 +2,10 @@
 
 - 目标：祖先带 transform（2D 或 3D）时，文本节点的 `DOM.getContentQuads` 与 Chrome 一样返回变换后的四边形
 - 验收：`domains/dom/box-model-zoom.conformance.test.ts` 里「getContentQuads of a text node matches Chrome under zoom」去掉 todo 后通过；另在 `box-model.conformance.test.ts` 加不带 zoom 的 2D、3D 变换下文本节点的对照
-- 状态：未开始
-- 负责会话：<未领取>
-- 基准版本：<开工时填>
-- 开始：<未开始>　最后更新：2026-11-30
+- 状态：进行中
+- 负责会话：dom-text-quads（worktree dom-text-quads-5cd387）
+- 基准版本：159.0.8154.13
+- 开始：2026-11-30　最后更新：2026-11-30
 
 ## 复现与截图
 
