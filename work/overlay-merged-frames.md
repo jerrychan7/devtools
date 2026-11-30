@@ -1,7 +1,7 @@
 # overlay-merged-frames
 
 - 目标：并入的沙箱 iframe 里也能显示常驻叠加层，连带 grid、flex 及其他常驻叠加层的转发
-- 验收：扩充 `overlay-sandboxed.conformance.test.ts` 全绿
+- 验收：扩充 `overlay-sandboxed.conformance.test.ts` 全绿（11 例）；`dom-sandboxed.conformance.test.ts` 的 zoom 一例
 - 状态：进行中
 - 负责会话：overlay-merged-frames（local 会话，worktree overlay-merged-frames-e1ffff）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
@@ -11,40 +11,56 @@
 
 路径缩写：`agent/` = `packages/devtools-anywhere/src/cdp-agent/`，`overlay/` = `agent/domains/overlay/`，`support/` = `packages/devtools-anywhere/test-support/`；`fe/` = `devtools-frontend.ignore/devtools-frontend/front_end/`，`io/` = `devtools-frontend.ignore/devtools-frontend/inspector_overlay/`（Chrome 叠加层页面的绘制 JS，随 Chrome 发布；路径和盒子由 Blink 的 C++ 算好传给它），`pdl/` = `devtools-frontend.ignore/devtools-frontend/third_party/blink/public/devtools_protocol/domains/`。后三者在本地前端 checkout 里，行号以 `REVISION` 3d48567555b6 为准。
 
+## 复现与截图
+
+截图不入库。测试页 `support/frames/sandboxed-overlays.html`：每种常驻叠加层一个容器（grid、flex、容器查询、scroll-snap、隔离），另有一个越出 iframe 右边的 grid（`#wide`）。它放在 `support/frames/frame-link-parent.html` 里（iframe 400×300，`sandbox="allow-scripts"`，无 allow-same-origin，同源），两侧用 `support/oopif/merged-sides.ts` 的 `chromeSide`、`oursSide`（`{ child, viewport, zoom }`，另有 `screenshot()`、`mouse()`）。Chrome 一侧先 `Overlay.enable`（不 enable 什么也不画），发 `setShow*`，`Page.captureScreenshot`；我们一侧同样的命令，puppeteer 截图，`support/png-pixels.ts` 比像素。步骤都在 `overlay-sandboxed.conformance.test.ts` 里。
+
+## 协议字段对照
+
+由 overlay-others 卡抄来本卡相关的行（其余见该卡）。
+
+| 命令 | 字段 | 我们 | 依据 |
+|---|---|---|---|
+| `setShowGridOverlays`、`setShowFlexOverlays`、`setShowContainerQueryOverlays`、`setShowScrollSnapOverlays`、`setShowIsolatedElements` | `…[].nodeId`（并入沙箱 iframe 的节点） | 支持：交给 iframe 的代理校验（一个错整条失败、什么都不改），每帧向它要数据，换算到页面视口后在页面上画，越出 iframe 边界不裁 | `overlay/tools.ts` 的 `set`、`syncRemotes`，`overlay/merged.ts` |
+| `highlightNode` | `highlightConfig.gridHighlightConfig`、`flexContainerHighlightConfig`、`flexItemHighlightConfig`、`containerQueryContainerHighlightConfig`（并入 iframe 的节点） | 支持：同上向 iframe 代理要数据 | `overlay/overlay.ts` 的 `highlightMerged` |
+| `DOM.getBoxModel`、`DOM.getContentQuads` | 并入 iframe 的节点，iframe 带 zoom | 支持：同 Chrome，除以 iframe 的缩放 | `domains/dom/merged.ts` 的 `quadsIn` |
+
 ## 差异
 
 ### 并入的沙箱 iframe 里的常驻叠加层
-- Chrome：<待实测>。要测：画不画；画在 iframe 边界之外还是被 iframe 裁掉（现有注释说 Chrome 把这种 iframe 里节点的 highlightNode 画在页面上、可越出 iframe 边，`overlay/overlay.ts:460-463`）
-- 我们：
-  - `elements()` 跳过属于并入 iframe 的节点 id，命令照样成功，什么也不画（`overlay/tools.ts:385-395`）
-  - Overlay 域只把 enable、disable、setInspectMode、hideHighlight 扇出给 iframe 的代理（`overlay/overlay.ts:287-295`），`setShow*` 不转
-  - 就算转过去，iframe 代理自己的节点 id 从 ns×2^32 起（`agent/core/nodes/nodes.ts:128-133`），`ownerOfId` 只看数值（`agent/core/frames/merged-frames.ts:64-75`），它的 `elements()` 也会把自己的节点当成别人的跳过
-  - grid、flex 同样如此；overlay-grid、overlay-flex 两卡已写明这一条归本卡
-  - 悬停也一样：`Highlighter.remote()` 只画 iframe 代理报来的盒模型，清掉悬停的 grid 层（overlay-grid 卡，2026-11-30），并入 iframe 里 grid 容器的 highlightNode 不画网格；roadmap「Remaining gaps of the persistent overlays」已记
-- 用户可感知：页面的 `data-frame-origins` 含 `sandboxed` 时，Elements 面板里沙箱 iframe 中元素的 grid、flex、container、scroll-snap 徽章照常出现（计算样式已转给 iframe 的代理，`agent/domains/css/css.ts:90-94`），点了没有叠加层，也不报错
-- 能否做、成本：能（估计 100–150 行加测试）。两条路：
-  - (a) 按命名空间拆开配置，经 `mergedFrames.forSession(session).ask(ns, …)`（`agent/core/frames/merged-frames.ts:261`）交给 iframe 的代理在 iframe 里画，会被 iframe 的视口裁掉；要记住每个 iframe 上次发的列表以便清空，`elements()` 改成只跳过别的命名空间，「一个 id 错就全不改」要先问 iframe 代理校验；iframe 重载后前端会按路径重发（`fe/core/sdk/OverlayPersistentHighlighter.ts:393-441`）
-  - (b) 每帧向 iframe 代理要几何，在页面上画：异步，开销大
-  - 都不进探针
-- 做错的代价：低到中（转发出错会连带 iframe 的其他叠加层），可改回
-- 推荐：实测后定，倾向 (a)，理由：沿用现有转发机制，开销小。五种常驻层（含 grid、flex）的转发一起做
-- 处理：<待定>（若 Chrome 画到 iframe 外，(a) 只能部分一致，需拍板）
-- 决定：
+- Chrome（实测，无头 Chrome for Testing 159.0.8154.13）：画，画在页面上（页面视口坐标，`getGridHighlightObjectsForTest` 给的就是页面坐标），越出 iframe 边界不被裁剪（iframe 的内容被裁，叠加层不裁）；grid、flex、容器查询、scroll-snap、隔离都如此；隔离的遮罩盖满整页，手柄能拖；`getHighlightObjectForTest` 对 iframe 里的 grid、flex 容器给出页面坐标的 `gridInfo`、`flexInfo`；一条命令里混一个坏 id：报「Could not find node with given id」，已显示的不变；iframe 重载后这些叠加层全部消失
+- 我们（原）：`elements()` 跳过并入 iframe 的 id，命令成功、什么也不画；悬停只画盒模型；iframe 代理自己的 id 从 ns×2^32 起，也被它自己当成别人的跳过
+- 用户可感知：Elements 面板里沙箱 iframe 中元素的 grid、flex、container、scroll-snap 徽章点了没有叠加层，悬停 grid、flex 容器不画网格、flex 部分
+- 能否做、成本：能。(a) 转给 iframe 的代理在 iframe 里画：会被 iframe 裁剪，与 Chrome 不一致；(b) 在页面上画，数据由 iframe 代理每帧算好传来：与 Chrome 一致
+- 做错的代价：低到中，可改回
+- 推荐：(b)，理由：Chrome 不裁，(a) 只能部分一致
+- 处理：已按推荐（(b) 能完全一致，不属需拍板的「部分一致」）
+- 决定：做了（bd2896b4）。页面代理把并入节点按命令顺序留在列表里，每帧经 `DevtoolsAnywhere.mergedHighlights`（`overlay/merged.ts`，只有并入的 iframe 代理作答）要数据，按 iframe 内容盒换算后和自己的一起画；`setShow*` 先让 iframe 代理校验 id，后续命令排队，期间 disable 为准；link 换了（重载）就丢掉；隔离的遮罩和手柄在页面上画，拖动经 iframe 代理改尺寸。只跳过本代理连着的并入 frame 的 id，iframe 代理能解析自己的。limitations 写了晚一帧左右（c629fcb4）
 
+### 带 zoom 的并入 frame 里节点的 `DOM.getBoxModel`
+- Chrome（实测，iframe `zoom: 2`）：并入的沙箱 iframe 也一样，四边形先映射到屏幕位置，再除以 iframe 的缩放
+- 我们（原）：`domains/dom/merged.ts` 只映射到屏幕位置，大一倍
+- 用户可感知：只在 owner 带 zoom 时，按 `getBoxModel`、`getContentQuads` 数值工作的工具偏
+- 能否做、成本：能，小
+- 做错的代价：低
+- 推荐：做
+- 处理：已按推荐
+- 决定：做了（a0cc0105），`dom-sandboxed.conformance.test.ts` 有对照
 
-### 带 zoom 的并入 frame 里节点的 `DOM.getBoxModel`（待实测）
-- Chrome：同进程 iframe 带 zoom 时，iframe 里节点的四边形先映射到屏幕位置，再除以 iframe 的 zoom 给子文档的缩放（`devicePixelRatio`）后报告（dom-box-model-zoom 卡实测，159.0.8154.13）；并入的沙箱或跨域 frame 是否一样未测。
-- 我们：`domains/dom/merged.ts` 用 `ownerContentToTop` 映射并入 frame 报来的四边形，现在包含 owner 的 zoom 缩放（屏幕位置，叠加层用这个对）；`DOM.getBoxModel` 回复里没像同进程路径（`box-model.ts` 的 `reportedBoxModel`）那样再除以缩放。
-- 用户可感知：只在 owner 带 zoom 时，按 `getBoxModel` 数值工作的工具（例如点击位置）偏；高亮不受影响。
-- 能否做、成本：能，小：实测后在合并路径的 `getBoxModel` 回复里按 `frameScale` 处理。
-- 做错的代价：低。
-- 推荐：先实测再做。
-- 处理：<待定>
-- 决定：
+### 子页面自己加载 `inspector-overlay.js`
+- 实测：不透明源（`origin=null`）的页面 `import()` 页面同源的 `inspector-overlay.js` 失败（测试服务器不发 CORS 头）
+- 影响：只在 iframe 代理给自己的客户端（它自己的面板）画 grid、flex、scroll-snap、容器查询时；并入后由父页画，不受影响
+- 推荐：写进 limitations（服务器配置问题，页面做不到）
+- 处理：已按推荐
+- 决定：已写（c629fcb4）
+
+## 范围外发现（已写进 overlay-others 卡）
+
+- Chrome 的隔离手柄宽 20px（我们 16px）；Chrome 的遮罩盖在其他常驻叠加层之上，我们的盖不住
+- 我们的 Input 域命中测试跳过自己的层：`Input.dispatchMouseEvent` 按在并入 iframe 上方的隔离手柄上会进 iframe
 
 ## 进度
 
-- 下一步：实测本卡各条，写成会失败的对照测试
+- 下一步：多角度复审
 - 卡住：无
-- 绘制层已就绪（overlay-drawing 完成，2026-11-30）：并入 iframe 里的节点由其代理算出 Blink 格式的数据（`domains/overlay/highlights/` 的函数），坐标经 `ownerContentToTop` 换到顶层后交给顶层这个绘制层（实测 Chrome 的 `Overlay.getHighlightObjectForTest` 等取样），在 `tools.ts` 的 `draw()` 里作为 `DrawCall`（`['drawXxxHighlight', data]`，方法名见 `inspector_overlay/tool_persistent.ts`）交给 `OverlayDrawing`；grid、flex 是样例。迁过去后本工具就不再走 SVG 层；SVG 层的 `svg.innerHTML` 在要求 Trusted Types 的页面上被拦（实测），迁移顺带解决。
-- 已完成：无
+- 已完成：认领（2c6537d2）；实测；对照测试（78cc3a04，改前 8 例失败）；实现（bd2896b4）；limitations（c629fcb4）；CHANGELOG、roadmap（37ffdc66）；zoom 的 getBoxModel（a0cc0105）；overlay 对照测试 107 例、sandboxed 三个文件 21 例通过

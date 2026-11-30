@@ -28,7 +28,7 @@
 
 | 命令 | 字段 | 我们 | 依据 |
 |---|---|---|---|
-| `setShowContainerQueryOverlays` | `containerQueryHighlightConfigs[].nodeId` | 支持：未知 id 报「Could not find node with given id」（有对照测试）；先解析全部 id，一个错就不改；非元素跳过；并入沙箱 iframe 的 id 跳过 | `tools.ts:385-395, 424-428` |
+| `setShowContainerQueryOverlays` | `containerQueryHighlightConfigs[].nodeId` | 支持：未知 id 报「Could not find node with given id」（有对照测试）；先解析全部 id，一个错就不改；非元素跳过；并入沙箱 iframe 的 id 交给其代理校验、在页面上画（overlay-merged-frames 卡） | `tools.ts` 的 `set` |
 | | `containerQueryContainerHighlightConfig.containerBorder`、`descendantBorder` | 支持：由 Chrome 的绘制代码画，数据同 Blink（overlay-container-query 卡，2026-11-30） | `highlights/container-query.ts` |
 | `setShowScrollSnapOverlays` | `scrollSnapHighlightConfigs[].nodeId` | 支持，同上 | `tools.ts` 的 `setShowScrollSnapOverlays` |
 | | `scrollSnapContainerHighlightConfig` 的 `snapportBorder`、`snapAreaBorder`、`scrollMarginColor`、`scrollPaddingColor` | 支持：由 Chrome 的绘制代码画，数据同 Blink（overlay-scroll-snap 卡，2026-11-30） | `highlights/scroll-snap.ts` |
@@ -78,7 +78,20 @@
 - 推荐：修尺寸跳变和结束条件，几何细节推迟到 roadmap，理由：前端无入口
 - 补充（overlay-device 会话实测，2026-11-30）：600×400 视口、`maskColor` 半透明绿时，我们与 Chrome 的截图差约 23.7 万像素（几乎整屏），未细查原因；SVG 层的形状已改用 `createElementNS` 逐个建，要求 Trusted Types 的页面上也能画
 - 补充（overlay-drawing 后，2026-11-30）：若改由 inspector_overlay 包画（`drawIsolatedElementHighlight`），拖拽结果经 `window.InspectorOverlayHost.send` 回传；`drawing.ts` 现在只挂了空的 `send`，要接成真实的回调（改内联 width/height），且叠加层 iframe 是 `pointer-events: none`，手柄要单独开放点击。
+- 补充（overlay-merged-frames 卡，2026-11-30）：
+  - 实测（无头 Chrome for Testing 159.0.8154.13，并入沙箱 iframe 里的元素，与顶层同一套绘制）：Chrome 的手柄宽 20px（我们 16px）；Chrome 的遮罩盖在 grid、flex、scroll-snap、容器查询等其他常驻叠加层之上，我们的遮罩在 SVG 层，排在绘制层之下，盖不住它们。`overlay-sandboxed.conformance.test.ts` 的隔离用例因此只看隔离本身
+  - 「我们」的行号已过时：现为 `tools.ts` 的 `isolate`、`dragHandle`、`IsolatedBox`；手柄改尺寸经 `resize` 回调（自己的元素直接写内联样式，并入 iframe 的元素经其代理，`merged.ts` 的 `resizeIsolated`）；按在手柄 div 上时 `setPointerCapture`，之后的 pointermove 归它（不这样的话，手柄在并入 iframe 上方时按下后的移动全进了 iframe，实测）
 - 处理：<待定>
+- 决定：
+
+### 我们的 Input 域在叠加层手柄上
+- Chrome：`Input.dispatchMouseEvent` 是真实输入，按在隔离手柄上就拖动它（实测，并入沙箱 iframe 里的元素，159.0.8154.13）
+- 我们：`domains/input/input.ts` 的命中测试跳过我们自己的元素（`closestOwn`），落到其下的页面元素；在并入 iframe 上方时事件转进 iframe，手柄拖不动。顶层页面上碰巧能拖（窗口捕获阶段按坐标找手柄）
+- 用户可感知：只有直接发 CDP 拖隔离手柄的脚本（前端无隔离入口）
+- 能否做、成本：能，小：命中测试遇到我们开放点击的手柄时交给它
+- 做错的代价：低
+- 推荐：随隔离模式一起做
+- 处理：<待定>（overlay-merged-frames 卡发现，不在其范围内）
 - 决定：
 
 ### 框架（highlightFrame）
