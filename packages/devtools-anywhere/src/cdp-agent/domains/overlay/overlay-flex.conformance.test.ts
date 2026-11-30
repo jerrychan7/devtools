@@ -43,7 +43,10 @@ const PAGE = `<style>
 <div id=order class=x style="flex-wrap:wrap;width:100px"><b style="order:2;width:60px">a</b><b style="width:60px">b</b><b style="width:30px">c</b></div>
 <div id=reverse class=x style="flex-direction:row-reverse;flex-wrap:wrap;width:100px"><b style="width:60px">a</b><b style="width:30px">b</b><b style="width:20px">c</b></div>
 <button id=button style="display:flex;width:200px"><b>1</b><b>2</b></button>
-<img id=img style="display:flex;width:20px;height:20px"><input id=input style="display:flex"><fieldset id=fieldset style="display:flex;width:200px"><b>1</b><b>2</b></fieldset>
+<img id=img style="display:flex;width:20px;height:20px"><input id=input style="display:flex"><textarea id=textarea style="display:flex"></textarea><video id=video style="display:flex;width:20px;height:20px"></video><canvas id=canvas style="display:flex;width:20px;height:20px"></canvas>
+<div id=nowrap class=x><b>1</b><b style="position:relative;left:-40px">2</b><b style="transform:translateX(-120%)">3</b></div>
+<div id=host class=x></div>
+<fieldset id=fieldset style="display:flex;width:200px"><b>1</b><b>2</b></fieldset>
 <style>#scroll::-webkit-scrollbar { width: 15px; height: 15px; background: #eee }</style>
 <div id=scroll class=x style="overflow:scroll;height:50px"><b style="height:100px;width:400px;flex:none">1</b></div>
 <div id=webkit style="display:-webkit-box;width:200px"><b>1</b><b>2</b></div>
@@ -57,7 +60,14 @@ setUpAndTearDown(
     env = await launch();
     t = await openPage(env, [], undefined, { testBundle: true });
     await t.page.setViewport({ width: 900, height: 1300, deviceScaleFactor: 1 });
-    await t.page.evaluate(html => document.body.insertAdjacentHTML('beforeend', html), PAGE);
+    await t.page.evaluate(html => {
+      document.body.insertAdjacentHTML('beforeend', html);
+      // A web component: its shadow tree's children, and a slot's assigned ones, are the items.
+      const host = document.getElementById('host');
+      host?.insertAdjacentHTML('beforeend', '<b id=slotted>s</b>');
+      const root = host?.attachShadow({ mode: 'open' });
+      if (root) root.innerHTML = '<b style="display:block">a</b><slot></slot><b style="display:block">z</b>';
+    }, PAGE);
     await t.chrome.send('DOM.enable');
     await t.chrome.send('Overlay.enable');
     await t.ours.send('Overlay.enable');
@@ -173,6 +183,8 @@ for (const [id, what, step] of [
   ['button', 'a button', 0.1],
   ['order', 'items moved by order, over lines', 0.1],
   ['reverse', 'a reversed row over lines', 0.1],
+  ['nowrap', 'one line, whatever relative offsets and transforms do', 0.1],
+  ['host', "a shadow tree's children and a slot's assigned ones", 0.1],
 ] as const) {
   test(`the flex data is Blink's: ${what} (#${id})`, async () => {
     const chrome = await chromeData(id);
@@ -188,7 +200,7 @@ test('-webkit-box is no flex container, as in Chrome', async () => {
   assert.equal((await ourData('webkit')).flex, undefined);
 });
 
-for (const id of ['img', 'input', 'fieldset', 'scroll'])
+for (const id of ['img', 'input', 'textarea', 'video', 'canvas', 'fieldset', 'scroll'])
   test(`a flex container is one as in Chrome (#${id})`, async () => {
     const chrome = await chromeData(id);
     const ours = await ourData(id);
@@ -199,7 +211,7 @@ for (const id of ['img', 'input', 'fieldset', 'scroll'])
   });
 
 test("a flex item's base size is Blink's: given by the styles, or {} when its content gives it", async () => {
-  for (const id of ['basis', 'width', 'border', 'content', 'percent', 'em', 'both']) {
+  for (const id of ['basis', 'width', 'border', 'content', 'percent', 'em', 'both', 'slotted']) {
     const chrome = await chromeData(id);
     const ours = await ourData(id);
     const pick = (item: Record<string, unknown> | undefined) => {

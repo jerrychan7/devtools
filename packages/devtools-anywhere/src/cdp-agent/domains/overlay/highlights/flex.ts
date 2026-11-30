@@ -6,7 +6,15 @@ import type { Box } from '../../../core/frames/geometry';
 import { styleOf } from '../../../core/realm';
 import { borderBoxToTop } from '../../dom/dom';
 import { convert, rectPath, type PathCommands } from './common';
-import { elementBaseline, flexChildren, pseudoBaseline, textItem, toFrame, type FlexChild } from './flex-items';
+import {
+  elementBaseline,
+  flatParent,
+  flexChildren,
+  pseudoBaseline,
+  textItem,
+  toFrame,
+  type FlexChild,
+} from './flex-items';
 
 const px = (value: string) => parseFloat(value) || 0;
 
@@ -30,6 +38,36 @@ function marginBox(style: CSSStyleDeclaration, width: number, height: number): B
     right: width + px(style.marginRight),
     bottom: height + px(style.marginBottom),
   };
+}
+
+/**
+ * Where an item is laid out, from where it is drawn: without its own transforms and relative
+ * offset, which Blink's item boxes leave out (`m` maps its border box to the top viewport).
+ */
+function layoutMatrix(m: DOMMatrix, style: CSSStyleDeclaration): DOMMatrix {
+  let own = new DOMMatrix();
+  const [ox = 0, oy = 0] = style.transformOrigin.split(' ').map(px);
+  const [tx = 0, ty = 0] = style.translate === 'none' ? [] : style.translate.split(' ').map(px);
+  own = own.translate(ox, oy).translate(tx, ty);
+  if (style.rotate !== 'none') {
+    const angle = style.rotate.split(' ').pop() ?? '0deg';
+    // Only 2D rotations (`45deg`); an axis given in 3D is left as it is.
+    if (style.rotate.split(' ').length === 1)
+      own = own.rotate(px(angle) * (angle.endsWith('rad') ? 180 / Math.PI : angle.endsWith('turn') ? 360 : 1));
+  }
+  if (style.scale !== 'none') {
+    const [sx = 1, sy = sx] = style.scale.split(' ').map(Number);
+    own = own.scale(sx, sy);
+  }
+  if (style.transform !== 'none') own = own.multiply(new DOMMatrix(style.transform));
+  own = own.translate(-ox, -oy);
+  let layout = own.is2D && Math.abs(own.a * own.d - own.b * own.c) > 1e-9 ? m.multiply(own.inverse()) : m;
+  if (style.position === 'relative') {
+    const dx = style.left !== 'auto' ? px(style.left) : -px(style.right);
+    const dy = style.top !== 'auto' ? px(style.top) : -px(style.bottom);
+    layout = layout.translate(-dx, -dy);
+  }
+  return layout;
 }
 
 /** The bounds of a path's points, mapped through `m`. */
@@ -64,6 +102,8 @@ export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContaine
   // Not rendered (in a hidden iframe, say): nothing to draw, as in Chrome.
   if (!el.getClientRects().length) return null;
   const container = borderBoxToTop(el);
+  // Flattened to nothing (scale(0), say): nothing to draw.
+  if (Math.abs(container.m.a * container.m.d - container.m.b * container.m.c) < 1e-9) return null;
   const horizontal = horizontalFlow(style);
   const row = style.flexDirection.startsWith('row');
   const reverse = style.flexDirection.endsWith('-reverse');
@@ -101,7 +141,8 @@ export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContaine
 
   const placed: Placed[] = flexChildren(el).map(child => {
     if (child.kind === 'element') {
-      const { m, width, height } = borderBoxToTop(child.el);
+      const { m: placedAt, width, height } = borderBoxToTop(child.el);
+      const m = layoutMatrix(placedAt, child.style);
       const b = marginBox(child.style, width, height);
       const itemBorder = rectPath(m, b.left, b.top, b.right, b.bottom);
       const baseline = row
@@ -214,7 +255,8 @@ export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContaine
     // a line (a negative margin's box starts where the item before it ends).
     const [start, stop] = along(main(p.local));
     const line = lines[lines.length - 1];
-    if (line && (start ?? 0) >= end - 0.5) line.push({ itemBorder, baseline: p.baseline });
+    // A single-line container has one line, whatever relative offsets or transforms do to items.
+    if (line && (single || (start ?? 0) >= end - 0.5)) line.push({ itemBorder, baseline: p.baseline });
     else lines.push([{ itemBorder, baseline: p.baseline }]);
     end = stop ?? 0;
   }
@@ -234,8 +276,8 @@ export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContaine
 
 /** The parent an element is laid out in: past `display: contents` ancestors. */
 function layoutParent(el: Element): Element | null {
-  let parent = el.parentElement;
-  while (parent && styleOf(parent).display === 'contents') parent = parent.parentElement;
+  let parent = flatParent(el);
+  while (parent && styleOf(parent).display === 'contents') parent = flatParent(parent);
   return parent;
 }
 

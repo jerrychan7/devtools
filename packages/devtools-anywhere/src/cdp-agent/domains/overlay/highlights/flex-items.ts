@@ -46,7 +46,7 @@ export function flexChildren(container: Element): FlexChild[] {
     run = [];
   };
   const walk = (parent: Node) => {
-    for (const node of Array.from(parent.childNodes)) {
+    for (const node of flatChildren(parent)) {
       if (isText(node)) run.push(node);
       if (!isElement(node)) continue;
       const style = styleOf(node);
@@ -66,16 +66,43 @@ export function flexChildren(container: Element): FlexChild[] {
   return found.sort((a, b) => a.order - b.order || a.index - b.index).map(({ child }) => child);
 }
 
+/** A node's children in the flat tree: its shadow root's, a slot's assigned nodes. */
+export function flatChildren(parent: Node): Node[] {
+  if (isElement(parent) && parent.shadowRoot) return Array.from(parent.shadowRoot.childNodes);
+  if (isElement(parent) && parent.localName === 'slot' && 'assignedNodes' in parent) {
+    const assigned = (parent as HTMLSlotElement).assignedNodes();
+    if (assigned.length) return assigned;
+  }
+  return Array.from(parent.childNodes);
+}
+
+/** An element's parent in the flat tree: its slot, or its shadow root's host. */
+export function flatParent(el: Element): Element | null {
+  if (el.assignedSlot) return el.assignedSlot;
+  const parent = el.parentNode;
+  if (parent && isElement(parent)) return parent;
+  return parent && 'host' in parent && isElement(parent.host as Node) ? (parent.host as Element) : null;
+}
+
 let context: OffscreenCanvasRenderingContext2D | null | undefined;
+/** Metrics by font: measured once each. */
+const fonts = new Map<string, { ascent: number; descent: number }>();
 
 /** A font's ascent and descent, rounded to whole pixels as Blink rounds them. */
 export function fontMetrics(style: CSSStyleDeclaration): { ascent: number; descent: number } {
   context ??= typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1).getContext('2d') : null;
   const size = px(style.fontSize);
   if (!context) return { ascent: Math.round(size * 0.8), descent: Math.round(size * 0.2) };
-  context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-  const m = context.measureText('');
-  return { ascent: Math.round(m.fontBoundingBoxAscent), descent: Math.round(m.fontBoundingBoxDescent) };
+  const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  let metrics = fonts.get(font);
+  if (!metrics) {
+    context.font = font;
+    const m = context.measureText('');
+    metrics = { ascent: Math.round(m.fontBoundingBoxAscent), descent: Math.round(m.fontBoundingBoxDescent) };
+    if (fonts.size > 100) fonts.clear();
+    fonts.set(font, metrics);
+  }
+  return metrics;
 }
 
 /** The height of a line of a block: its line-height, or the font's for `normal`. */
@@ -102,7 +129,7 @@ function baselineIn(el: Element, m: DOMMatrix, width: number, height: number, la
   const upright = !vertical(styleOf(el));
   const unmap = (rect: DOMRect): Box | undefined => unmapRects(m, [rect])?.[0];
   const find = (parent: Node): number | null => {
-    const nodes = Array.from(parent.childNodes);
+    const nodes = flatChildren(parent);
     for (const node of last ? nodes.reverse() : nodes) {
       if (isText(node)) {
         const rects = textRects([node]);
