@@ -20,7 +20,7 @@ const STYLE = `<style>body { margin: 0 } .g { display: grid; position: absolute;
  * after, areas, alignment, right to left, the vertical writing modes, a scrolled container,
  * percentage and calc() gaps, subgrids, auto-fill and auto-fit, sizes in em or var(), rotated and
  * zoomed grids, uneven borders and padding, subgrids with their own margin, border and padding,
- * `justify-content: right`, auto-fill up to a min-width, an area's name as a line.
+ * `justify-content: right`, auto-fill up to a min-width or a max-height (under border-box sizing too), an area's name as a line.
  */
 const PAGE = `<div id=basic class=g style="left:10px;top:10px;width:400px;grid-template-columns:100px 1fr 120px;grid-template-rows:60px 80px;gap:10px 20px"><i>a</i><i>b</i><i>c</i><i>d</i></div>
 <div id=fns class=g style="left:450px;top:10px;width:400px;grid-template-columns:repeat(2,50px) minmax(30px,1fr) auto;grid-template-rows:[top a] 20px [mid] repeat(2, [r] 30px) [end];gap:4px"><i>a</i></div>
@@ -55,6 +55,8 @@ const PAGE = `<div id=basic class=g style="left:10px;top:10px;width:400px;grid-t
 <div id=jrr dir=rtl class=g style="left:800px;top:750px;width:150px;grid-template-columns:50px;justify-content:right"></div>
 <div id=mw class=g style="display:inline-grid;left:800px;top:780px;min-width:150px;grid-template-columns:repeat(auto-fill,50px)"></div>
 <div id=bare class=g style="left:450px;top:800px;width:300px;grid-template-columns:[a] 50px 50px;grid-template-areas:'. a'"><i style="grid-column:span 3 / a">x</i></div>
+<div id=mwb class=g style="display:inline-grid;left:800px;top:820px;box-sizing:border-box;min-width:160px;padding:0 10px;border:0;grid-template-columns:repeat(auto-fill,50px)"></div>
+<div id=mxb class=g style="left:800px;top:860px;box-sizing:border-box;max-height:160px;padding:10px 0;border:0;width:100px;grid-template-rows:repeat(auto-fill,50px)"></div>
 <div id=lead2 class=g style="left:450px;top:720px;width:300px;grid-template-columns:40px 40px;gap:4px"><i style="grid-column:span 3 / 2">a</i><i style="grid-column:x -2">b</i></div>
 </div>`;
 

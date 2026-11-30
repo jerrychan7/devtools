@@ -155,7 +155,10 @@ export function authoredSizes(value: string, autoCount: number): string[] {
 /** A template as declared, if it can stand for the computed one (no var(), which is substituted later). */
 function declaredTemplate(el: Element, property: string, declared?: DeclaredValue): string | null {
   const value = declared?.(el, property);
-  return value && !/var\(/i.test(value) ? value : null;
+  // CSS-wide keywords neither: they name no tracks.
+  return value && !/var\(/i.test(value) && !/^(inherit|initial|unset|revert(-layer)?)$/i.test(value.trim())
+    ? value
+    : null;
 }
 
 /** The last authored sizes read, by element and property, with what they were read for. */
