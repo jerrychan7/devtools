@@ -6,6 +6,7 @@
 
 基于 Chrome 159（159.0.8154.13）。
 
+- 叠加层里报错或停摆的命令现在与 Chrome 159 一致。`DOM.getContainerForNode` 有了应答，Styles 里每条 `@container` 规则都链到它的容器，不再报错。`Overlay.setShowWindowControlsOverlay`（Application > Manifest 的「Emulate Window Controls Overlay」）返回成功，暂不画标题栏（见[路线图](docs/roadmap.zh-CN.md)）。缺矩形的铰链按无效参数报错，不再让所有常驻叠加层停摆；铰链缺省填深灰、描 2px 边，宽为 0 时也画出来（折叠屏设备的折痕就是这样）；不合法的铰链和刘海按 Chrome 的错误码报错。
 - Application 面板的 IndexedDB 和 Cache Storage 视图现在也会随页面窗口之外的写入刷新：页面的 Service Worker（比如 Workbox 写入 Cache Storage）、其他 worker 和其他标签页。面板跟踪存储期间，代理比较每个存储桶的数据库（名称和版本）和缓存（名称和请求 URL）：页面可见时每三秒一次、窗口获得焦点或变为可见时，以及页面自己写入后 300 毫秒；比较时调用浏览器原生的方法，页面包装的同名方法既看不到也影响不了轮询；只在跟踪 Cache Storage 时才读取各缓存的条目。数据库里的内容不做比较，所以别处写入的 IndexedDB 内容要刷新才能看到。DevTools 断开后跟踪随之停止。
 - Application 面板列出具名存储桶（`navigator.storageBuckets`，仅 Chromium），按 Chrome 159 的方式报告，带数字 id、过期时间、持久化和配额，删除也会报告。指明存储桶的 IndexedDB 和 CacheStorage 命令读写该桶，缓存 id 采用 Chrome 的格式。不会创建不存在的桶：CacheStorage 返回 Chrome 的错误，IndexedDB 在 Chrome 不应答的情况下返回错误。
 - 对不存在的缓存，CacheStorage 命令的行为与 Chrome 159 一致：`requestEntries` 创建它并列为空，`deleteEntry` 创建它后按条目不存在报错，`requestCachedResponse` 报错且不创建；错误信息和列表事件都与 Chrome 相同。
