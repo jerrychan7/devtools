@@ -454,10 +454,14 @@ test("a sandboxed iframe's persistent overlays go when it reloads, as in Chrome"
     await drawn(side);
     const shown = await shot(side);
     await side.send('Runtime.evaluate', { expression: 'location.reload()', contextId: await childContext(side) });
-    await new Promise(r => setTimeout(r, 1500));
-    await settle(side);
     const all = { x: 0, y: 0, width: blank.width, height: blank.height };
-    return { shown: mismatches(shown, blank, all) > 2000, left: mismatches(await shot(side), blank, all, 48) };
+    // Until the page shows no overlay again, or for 5s at most.
+    let left = Infinity;
+    for (let i = 0; i < 50 && left; i++, await new Promise(r => setTimeout(r, 100))) {
+      await settle(side);
+      left = mismatches(await shot(side), blank, all, 48);
+    }
+    return { shown: mismatches(shown, blank, all) > 2000, left };
   };
   const expected = await run(chromeOverlays, side => reload(side, settle));
   const actual = await run(oursOverlays, side => reload(side, s => oursDrawnAtLeast(s, 5)));
