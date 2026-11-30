@@ -407,8 +407,11 @@ export function registerOverlay(
   );
   // Drawn again on resizes, as Chrome's overlay is, for the package's canvas to take the new size.
   let windowControlsCalls: DrawCall[] = [];
+  /** Bumped by every show and end of the title bar, as the highlighter's generation. */
+  let windowControlsGeneration = 0;
   const redrawWindowControls = () => windowControls.draw(windowControlsCalls);
   const showWindowControls = (calls: DrawCall[]) => {
+    windowControlsGeneration++;
     windowControlsCalls = calls;
     if (calls.length) addEventListener('resize', redrawWindowControls);
     else removeEventListener('resize', redrawWindowControls);
@@ -587,16 +590,19 @@ export function registerOverlay(
   // (PickTheRightTool), an empty list or not: the title bar and highlightNode's highlight go (in
   // inspect mode, till the mouse moves again). Once a merged iframe's agent has checked its ids,
   // for a command naming its nodes, and only if they are.
-  const picked = () => {
-    endWindowControls();
-    highlighter.hide();
+  // A highlight or a title bar shown after the command, while it waited, stays: in Chrome it came after.
+  const picked = (highlight: number, titleBar: number) => {
+    if (windowControlsGeneration === titleBar) endWindowControls();
+    if (highlighter.generation === highlight) highlighter.hide();
   };
   const thenEnd =
     <P>(run: (params: P) => unknown) =>
     (params: P) => {
+      const highlight = highlighter.generation;
+      const titleBar = windowControlsGeneration;
       const result = run(params);
-      if (!(result instanceof Promise)) return void picked();
-      return result.then(() => picked());
+      if (!(result instanceof Promise)) return void picked(highlight, titleBar);
+      return result.then(() => picked(highlight, titleBar));
     };
   const tool = overlayTools.commands;
   const persistentCommands = {
