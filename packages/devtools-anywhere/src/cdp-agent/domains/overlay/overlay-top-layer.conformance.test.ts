@@ -192,29 +192,23 @@ for (const [what, style] of [
     ['persistent overlay', persistent],
     ['highlight', highlight],
   ] as const)
-    test(
-      `the ${kind} is where Chrome draws it when the root is ${what} and the page scrolled`,
-      // The highlight's padding and content boxes are DOM.getBoxModel's, not scaled by an
-      // ancestor's zoom yet: card work/dom-box-model-zoom.md.
-      { todo: kind === 'highlight' && what === 'zoomed' ? 'DOM.getBoxModel under zoom' : false },
-      async () => {
-        await t.page.evaluate(style => {
-          document.documentElement.setAttribute('style', `${style}; height: 3000px`);
-          scrollTo(0, 15);
-        }, style);
-        try {
-          await frames();
-          const { covered, missed } = await compare(how, 'g');
-          assert.ok(covered > 3000, `Chrome's overlay covers ${covered} pixels`);
-          assert.ok(missed < covered / 100, `${missed} of the ${covered} pixels differ`);
-        } finally {
-          await t.page.evaluate(() => {
-            document.documentElement.removeAttribute('style');
-            scrollTo(0, 0);
-          });
-        }
+    test(`the ${kind} is where Chrome draws it when the root is ${what} and the page scrolled`, async () => {
+      await t.page.evaluate(style => {
+        document.documentElement.setAttribute('style', `${style}; height: 3000px`);
+        scrollTo(0, 15);
+      }, style);
+      try {
+        await frames();
+        const { covered, missed } = await compare(how, 'g');
+        assert.ok(covered > 3000, `Chrome's overlay covers ${covered} pixels`);
+        assert.ok(missed < covered / 100, `${missed} of the ${covered} pixels differ`);
+      } finally {
+        await t.page.evaluate(() => {
+          document.documentElement.removeAttribute('style');
+          scrollTo(0, 0);
+        });
       }
-    );
+    });
 
 for (const [kind, how] of [
   ['persistent overlay', persistent],
