@@ -28,6 +28,9 @@ const ELEMENTS: Record<string, string> = {
   scroller: 'left:460px;top:150px;width:90px;height:70px;padding:6px;border:2px solid #888;overflow:scroll',
 };
 
+/** An element whose height resizer is over the page's iframe below it. */
+const OVER = 'left:30px;top:290px;width:100px;height:30px';
+
 // #scroller's scrollbars styled, so that they take room on every platform (the Mac's overlay ones do not).
 const PAGE = `<style>body { margin: 0 } .b { position: absolute; background: #ddd }
 #scroller::-webkit-scrollbar { width: 15px; height: 15px; background: #aaa }</style>
@@ -36,7 +39,9 @@ ${Object.entries(ELEMENTS)
   .map(([id, style]) => `<div id=${id} class=b style="${style}"></div>`)
   .join('\n')}
 <span id=inline style="font-size:30px;padding:4px">inline text</span>
-<svg style="position:absolute;left:200px;top:300px" width=120 height=80><rect id=svgrect x=10 y=10 width=80 height=50 fill=#ccc /></svg>`;
+<svg style="position:absolute;left:200px;top:300px" width=120 height=80><rect id=svgrect x=10 y=10 width=80 height=50 fill=#ccc /></svg>
+<div id=over class=b style="${OVER}"></div>
+<iframe id=frame srcdoc="frame" style="position:absolute;left:20px;top:325px;width:160px;height:60px;border:0"></iframe>`;
 
 setUpAndTearDown(
   async () => {
@@ -447,4 +452,50 @@ test("the browser's own mouse drags a resizer as Chrome's, the page seeing nothi
     await t.page.mouse.move(1, 399);
     return { events, style };
   });
+});
+
+test("the browser's own mouse dragging a resizer over an iframe of the page keeps it as Chrome's", async () => {
+  // The resizers move as the element grows, redrawn between the moves; over the iframe, the moves
+  // and the release are still the overlay's, and the next press is the page's again. #cb's width
+  // resizer dragged onto the iframe, and #over's height resizer, over the iframe from the press.
+  for (const [id, resizer, moves] of [
+    [
+      'cb',
+      'width',
+      [
+        [5, 100],
+        [10, 270],
+        [20, 280],
+      ],
+    ],
+    [
+      'over',
+      'height',
+      [
+        [3, 5],
+        [6, 15],
+        [10, 30],
+      ],
+    ],
+  ] as const)
+    await both(async side => {
+      await show(side, [id]);
+      const start = await contentPoint(id, RESIZERS[resizer]);
+      await t.page.mouse.move(start.x, start.y);
+      await t.page.mouse.down();
+      for (const [dx, dy] of moves) {
+        await t.page.mouse.move(start.x + dx, start.y + dy);
+        await frames();
+      }
+      await t.page.mouse.up();
+      await frames();
+      const style = await t.page.evaluate(id => document.getElementById(id)?.style.cssText, id);
+      await hide(side);
+      await t.page.evaluate(style => document.getElementById('over')?.setAttribute('style', style), OVER);
+      await record();
+      await t.page.mouse.click(400, 380);
+      const events = (await recorded()).filter(e => /^(mousedown|mouseup|click) /.test(e));
+      await t.page.mouse.move(1, 399);
+      return { style, events };
+    });
 });
