@@ -187,7 +187,13 @@ const record = () =>
     w.__log = [];
     if (w.__logging) return;
     w.__logging = true;
-    for (const type of types) document.addEventListener(type, e => w.__log?.push(e.type), true);
+    // With the target: an element of ours would be no page element.
+    for (const type of types)
+      document.addEventListener(
+        type,
+        e => w.__log?.push(`${e.type} ${(e.target as Element).localName}#${(e.target as Element).id}`),
+        true
+      );
   }, EVENTS);
 const recorded = () => t.page.evaluate(() => (window as unknown as { __log: string[] }).__log.splice(0));
 
@@ -323,7 +329,7 @@ test("a press off the resizers goes to the page, as Chrome's", async () => {
   // The hole and the mask alike: the page under them gets the press.
   for (const [dx, dy] of [
     [-40, 0],
-    [-200, 100],
+    [-60, 100],
   ] as Move[])
     await both(async side => {
       await show(side, ['cb']);
@@ -333,7 +339,7 @@ test("a press off the resizers goes to the page, as Chrome's", async () => {
         await side.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
       const events = await recorded();
       await hide(side);
-      return events.filter(e => !e.endsWith('over') && !e.endsWith('out') && !e.endsWith('move'));
+      return events.filter(e => !/^\w+(over|out|move) /.test(e));
     });
 });
 
@@ -347,7 +353,11 @@ test("the browser's own mouse drags a resizer as Chrome's, the page seeing nothi
     await t.page.mouse.move(start.x + 15, start.y + 5);
     await t.page.mouse.move(start.x + 30, start.y + 20);
     await t.page.mouse.up();
-    const events = await recorded();
+    // Without the boundary events: the element grows under the pointer, and the page's hover
+    // follows it when the browser next hit-tests after the layout changed, in Chrome as in ours,
+    // whenever that is (before the release or after). Their target differs: the page's element
+    // under the resizer in Chrome, ours over it in ours (docs/limitations.md, layout-overlays).
+    const events = (await recorded()).filter(e => !/^\w+(over|out|enter|leave) /.test(e));
     const style = await t.page.evaluate(() => document.getElementById('rot')?.style.cssText);
     await hide(side);
     await t.page.mouse.move(1, 399);
