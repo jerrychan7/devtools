@@ -25,6 +25,10 @@ const PAGE = `<style>
   style="width:100px">y</b><b style="width:90px">z</b><b style="position:absolute">abs</b></div>
 <div id=c style="position:absolute;left:10px;top:380px;display:flex;flex-direction:column;align-items:center;
   height:120px;width:200px;gap:9px"><b>p</b><b>q</b></div>
+<div id=z class=g style="left:250px;top:400px;zoom:0.5"><i>a</i></div>
+<div id=a style="position:absolute;left:250px;top:250px;display:flex;width:200px;height:120px">
+  <b style="height:10px;width:30px;align-self:flex-start"></b><b style="height:10px;width:30px;align-self:flex-end"></b>
+  <b style="height:100px;width:30px"></b><b style="width:0;height:0"></b></div>
 <iframe id=fr style="position:absolute;left:420px;top:320px;width:300px;height:200px;border:4px solid;padding:6px"
   srcdoc="<body style=margin:0><div id=ig style='display:grid;grid-template-columns:50px 70px;grid-template-rows:30px 30px;gap:5px;margin:7px'><i>a</i></div>"></iframe>`;
 
@@ -157,8 +161,8 @@ const pick = (from: unknown, keys: string[]) =>
 const GRID_KEYS = ['rotationAngle', 'rows', 'rowGaps', 'columns', 'columnGaps', 'gridBorder'];
 const FLEX_KEYS = ['containerBorder', 'isHorizontalFlow', 'isReverse', 'alignItemsStyle', 'mainGap', 'crossGap'];
 
-test('the grid data is what Blink gives Chrome: in the page, rotated, in an iframe', async () => {
-  const ids = ['g', 'r', 'ig'];
+test('the grid data is what Blink gives Chrome: in the page, rotated, zoomed, in an iframe', async () => {
+  const ids = ['g', 'r', 'z', 'ig'];
   // One at a time: Chrome does not give them in the order asked.
   const chrome: unknown[] = [];
   for (const id of ids) {
@@ -177,7 +181,8 @@ test('the grid data is what Blink gives Chrome: in the page, rotated, in an ifra
 });
 
 test('the flex data is what Blink gives Chrome: lines, items, axes, gaps', async () => {
-  for (const id of ['f', 'c']) {
+  // Wrapping; a column; one line of items aligned apart, one of them empty.
+  for (const id of ['f', 'c', 'a']) {
     const [node = 0] = await nodeIds(t.chrome, [id]);
     const { highlight } = await t.chrome.send('Overlay.getHighlightObjectForTest', { nodeId: node });
     const chrome: unknown = Reflect.get(highlight, 'flexInfo')?.[0];

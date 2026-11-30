@@ -44,16 +44,27 @@ function walk(node: AnyNode, visit: (node: AnyNode, parent: AnyNode | null, key:
   }
 }
 
-/** The names a pattern (a parameter, a declarator's id, …) binds. */
+/** The names a pattern (a parameter, a declarator's id, …) binds; not those its defaults or computed keys read. */
 function bindings(pattern: AnyNode, out: Set<string>) {
-  walk(pattern, (n, parent, key) => {
-    if (n.type !== 'Identifier') return;
-    // `{a: b}` binds b; `{a = 1}` binds a; a default's value binds nothing.
-    if (parent?.type === 'Property' && key === 'key' && !parent['shorthand']) return;
-    if (parent?.type === 'AssignmentPattern' && key === 'right') return;
-    if (parent?.type === 'MemberExpression') return;
-    out.add(String(n['name']));
-  });
+  const at = (value: unknown) => isNode(value) && bindings(value, out);
+  switch (pattern.type) {
+    case 'Identifier':
+      out.add(String(pattern['name']));
+      break;
+    case 'AssignmentPattern':
+      at(pattern['left']);
+      break;
+    case 'RestElement':
+      at(pattern['argument']);
+      break;
+    case 'ArrayPattern':
+      for (const element of Array.isArray(pattern['elements']) ? pattern['elements'] : []) at(element);
+      break;
+    case 'ObjectPattern':
+      for (const p of Array.isArray(pattern['properties']) ? pattern['properties'] : [])
+        if (isNode(p)) at(p.type === 'Property' ? p['value'] : p['argument']);
+      break;
+  }
 }
 
 /** The identifiers the code reads that nothing in it declares: the globals it uses. */
@@ -138,7 +149,7 @@ export function wrapInspectorOverlay(source: string): string {
   for (const e of edits.sort((a, b) => b.start - a.start)) code = code.slice(0, e.start) + e.text + code.slice(e.end);
 
   const names = freeIdentifiers(program);
-  for (const needed of ['window', 'document', 'CSSStyleSheet'])
+  for (const needed of ['window', 'document', 'CSSStyleSheet', 'DOMMatrix', 'Path2D'])
     if (!names.includes(needed))
       throw new Error(`inspector_overlay no longer reads the global ${needed}: check the wrapper`);
   return (

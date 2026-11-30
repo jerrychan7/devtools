@@ -17,6 +17,9 @@ export type DrawCall = [name: string, argument: unknown];
 
 type Dispatch = (message: unknown[]) => void;
 
+/** How long after a failed load to try again, in ms. */
+const RETRY_AFTER = 3000;
+
 let lastDrawn: DrawCall[] = [];
 
 /** The calls drawn last (none once the iframe is gone), for the tests' bundle to expose. @internal */
@@ -62,7 +65,7 @@ const FRAME_STYLE = (zIndex: number) =>
     mask: 'none',
     zoom: '1',
     'pointer-events': 'none',
-    'z-index': String(zIndex),
+    'z-index': String(zIndex - 1),
   })
     .map(([property, value]) => `${property}:${value}!important`)
     .join(';');
@@ -76,6 +79,8 @@ export class OverlayDrawing {
   private frame: HTMLIFrameElement | null = null;
   private module: InspectorOverlayModule | null = null;
   private loading: Promise<void> | null = null;
+  /** When loading last failed: tried again a while after, not on every frame. */
+  private failed = -Infinity;
   private pending: DrawCall[] = [];
   private drawn = '';
 
@@ -105,14 +110,18 @@ export class OverlayDrawing {
   }
 
   private loadModule() {
-    if (this.loading || !this.load) return;
+    if (this.loading || !this.load || performance.now() - this.failed < RETRY_AFTER) return;
     this.loading = this.load().then(
       module => {
         this.module = module;
         if (this.pending.length) this.render(module);
       },
-      // Not to be had (the bundle's URL unknown, the file blocked): nothing is drawn.
-      () => {}
+      // Not to be had (the bundle's URL unknown, the file blocked or not served): nothing is
+      // drawn, and the next draw after a while tries again.
+      () => {
+        this.loading = null;
+        this.failed = performance.now();
+      }
     );
   }
 
@@ -126,8 +135,9 @@ export class OverlayDrawing {
       frame.tabIndex = -1;
       frame.inert = true;
       frame.style.cssText = FRAME_STYLE(this.zIndex);
-      // In the top page, before the highlight's layer, which goes above it.
-      document.documentElement.prepend(frame);
+      // Last, so that the page's own iframes keep their indexes in `frames`; one below the
+      // highlight's z-index, which goes above it wherever that is.
+      document.documentElement.append(frame);
       this.frame = frame;
       this.drawn = '';
     }
@@ -146,7 +156,16 @@ export class OverlayDrawing {
   }
 
   private render(module: InspectorOverlayModule) {
-    const dispatch = this.dispatcher(module);
+    let dispatch: Dispatch | null;
+    try {
+      dispatch = this.dispatcher(module);
+    } catch {
+      // The package would not install (a global it needs is gone, say): tried again a while
+      // after, as a failed load is, rather than on every frame.
+      this.module = null;
+      this.failed = performance.now();
+      return;
+    }
     const win = this.frame?.contentWindow;
     if (!dispatch || !win) return;
     const viewport = { width: win.innerWidth, height: win.innerHeight };
