@@ -13,9 +13,9 @@
 
 ## 复现与截图
 
-截图不入库。测试页（抄自 overlay-others，待落到对照测试的 `PAGE`）：`container-type: inline-size` 的容器，里面有命中它的 @container 规则的后代、命中更内层具名容器的后代、不受查询的后代；再放一个旋转的容器。
+截图不入库。测试页是对照测试的 `PAGE`（由 overlay-others 的设计扩充）：`container-type: inline-size` 的容器，里面有命中它的 @container 规则的后代、命中更内层具名容器的后代、不受查询的后代；再放一个旋转的容器。
 
-- Chrome 一侧：对照框架（`support/conformance.ts` 的 `launch`、`openPage`）发前端实际会发的配置（颜色取自 `fe/core/sdk/OverlayPersistentHighlighter.ts:246-257` 与 `fe/core/sdk/OverlayModel.ts`），几何用 `Overlay.getHighlightObjectForTest` 取样，像素用全页截图（裁剪截图不含 Chrome 的叠加层）。
+- Chrome 一侧：对照框架（`support/conformance.ts` 的 `launch`、`openPage`）发前端实际会发的配置（颜色取自 `fe/core/sdk/OverlayPersistentHighlighter.ts:246-257` 与 `fe/core/sdk/OverlayModel.ts`），几何拿 Chrome `DOM.getBoxModel` 的内容盒比（Chrome 没有给出本叠加层数据的测试方法），像素用全页截图（裁剪截图不含 Chrome 的叠加层）。
 - 我们一侧：同一页面发同样命令，截图；两侧轮流开关；像素比较用 `support/png-pixels.ts`。
 
 ## 协议字段对照

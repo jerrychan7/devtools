@@ -186,10 +186,8 @@ test('without a descendant border, or a transparent one, only the container is d
     const { covered, missed } = await compare(persistent(['#c1'], config), 1);
     assert.ok(covered > 1000, `Chrome's overlay covers ${covered} pixels`);
     assert.ok(missed < covered / 50, `${missed} of the ${covered} pixels differ`);
-    const [call] = await (async () => {
-      await persistent(['#c1'], config)(t.ours, true);
-      return drawn(1);
-    })();
+    await persistent(['#c1'], config)(t.ours, true);
+    const [call] = await drawn(1);
     await persistent([])(t.ours, false);
     assert.equal(call?.[0], 'drawContainerQueryHighlight');
     assert.equal('queryingDescendants' in (call?.[1] ?? {}), false);
@@ -279,11 +277,15 @@ test('nothing is drawn for an element laid out as no box: an inline, a display: 
   for (const selector of ['#sp', '#dc']) {
     const { covered } = await compare(persistent([selector]), 0);
     assert.equal(covered, 0, `${selector}: Chrome draws nothing`);
-    const [id] = await nodeIds(t.ours, [selector]);
-    await t.ours.send('Overlay.setShowContainerQueryOverlays', {
-      containerQueryHighlightConfigs: [{ nodeId: id ?? 0, containerQueryContainerHighlightConfig: CONFIG }],
-    });
-    await frames();
+    // Drawn with a container first, so that the overlay's code is loaded and nothing is left to wait for.
+    const [c1, id] = await nodeIds(t.ours, ['#c1', selector]);
+    const show = (nodeId: number) =>
+      t.ours.send('Overlay.setShowContainerQueryOverlays', {
+        containerQueryHighlightConfigs: [{ nodeId, containerQueryContainerHighlightConfig: CONFIG }],
+      });
+    await show(c1 ?? 0);
+    await drawn(1);
+    await show(id ?? 0);
     await frames();
     assert.deepEqual(await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls()), [], selector);
     await t.ours.send('Overlay.setShowContainerQueryOverlays', { containerQueryHighlightConfigs: [] });

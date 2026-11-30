@@ -8,7 +8,12 @@ import { boxModel } from '../../dom/dom';
 import { rgba, type PathCommands } from './common';
 
 /** Inline elements laid out as boxes all the same (Blink's replaced elements). */
-const REPLACED = new Set(['img', 'video', 'canvas', 'iframe', 'embed', 'object', 'input', 'select', 'textarea']);
+const REPLACED = new Set(
+  ['img', 'video', 'audio', 'canvas', 'iframe', 'embed', 'object', 'input', 'select', 'textarea', 'button'].concat([
+    'progress',
+    'meter',
+  ])
+);
 
 /**
  * Whether Blink lays the element out as a box (a LayoutBox), which is all it draws this overlay
@@ -54,7 +59,7 @@ const found = new WeakMap<Element, { at: number; descendants: Element[] }>();
 function descendantsOf(el: Element, queries: ((els: Element[]) => ContainerQueryText[][]) | undefined): Element[] {
   const now = performance.now();
   const kept = found.get(el);
-  if (kept && now - kept.at < KEEP_FOR) return kept.descendants.filter(d => d.isConnected);
+  if (kept && now - kept.at < KEEP_FOR) return kept.descendants.filter(d => el.contains(d));
   const descendants = queryingDescendants(el, queries);
   found.set(el, { at: now, descendants });
   return descendants;
