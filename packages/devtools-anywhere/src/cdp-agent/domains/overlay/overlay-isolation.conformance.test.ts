@@ -1,0 +1,350 @@
+// Isolation mode (Overlay.setShowIsolatedElements), against Chrome's: the mask and the three
+// resizers, which Blink hands Chrome's overlay as drawIsolatedElementHighlight's data
+// (inspector_highlight.cc, BuildIsolatedElementInfo) and the overlay paints, pixel for pixel; and
+// dragging the resizers through Input.dispatchMouseEvent and the browser's own input: the inline
+// size written, and what the page sees of the drag. The page loads the tests' bundle by its URL,
+// so that the overlay loads inspector-overlay.js from next to it, as on a real page.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Protocol } from 'devtools-protocol';
+import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
+import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+
+let env: Env | undefined;
+let t: TestPage;
+
+/** Each element's inline style, put back after each test. */
+const ELEMENTS: Record<string, string> = {
+  // content-box, with a padding and a border: the size Chrome starts from is the content's.
+  cb: 'left:60px;top:40px;width:80px;height:50px;padding:10px;border:5px solid #888',
+  // border-box: the hole Chrome clears is its size from the content box's corner, past the content.
+  bb: 'left:260px;top:40px;width:100px;height:70px;padding:10px;border:5px solid #888;box-sizing:border-box',
+  // Rotated: the resizers turn with it, the hole does not.
+  rot: 'left:80px;top:220px;width:90px;height:60px;padding:4px;border:3px solid #888;transform:rotate(20deg)',
+  // Fractional sizes and places.
+  frac: 'left:330.3px;top:230.6px;width:80.5px;height:50.25px;padding:2.5px;border:1.5px solid #888',
+};
+
+const PAGE = `<style>body { margin: 0 } .b { position: absolute; background: #ddd }</style>
+<div id=bg style="position:absolute;left:450px;top:20px;width:120px;height:100px;display:grid;grid-template-columns:1fr 1fr;gap:10px;background:#cfc"><i>a</i><i>b</i></div>
+${Object.entries(ELEMENTS)
+  .map(([id, style]) => `<div id=${id} class=b style="${style}"></div>`)
+  .join('\n')}`;
+
+setUpAndTearDown(
+  async () => {
+    env = await launch();
+    t = await openPage(env, [], undefined, { testBundle: true });
+    await t.page.setViewport({ width: 600, height: 400, deviceScaleFactor: 1 });
+    await t.page.evaluate(html => {
+      document.body.insertAdjacentHTML('beforeend', html);
+      document.documentElement.style.background = '#fff';
+    }, PAGE);
+    await t.chrome.send('DOM.enable');
+    await t.chrome.send('Overlay.enable');
+    await t.ours.send('Overlay.enable');
+  },
+  () => env?.close()
+);
+
+/** Waits for the next frames. */
+const frames = () => t.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+const shot = async (): Promise<Pixels> => decodePng(new Uint8Array(await t.page.screenshot({ type: 'png' })));
+
+/**
+ * Waits for our overlay to draw `count` isolated elements (inspector-overlay.js loads first), or for
+ * a while when another layer (highlightNode's) drew last.
+ */
+async function drawn(count: number) {
+  for (let i = 0; i < 100; i++) {
+    await frames();
+    const calls = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
+    if (calls.filter(c => c[0] === 'drawIsolatedElementHighlight').length === count) return;
+  }
+}
+
+async function nodeId(side: Side, id: string): Promise<number> {
+  const { root } = await side.send('DOM.getDocument', { depth: -1 });
+  const { nodeId } = await side.send('DOM.querySelector', { nodeId: root.nodeId, selector: `#${id}` });
+  return nodeId;
+}
+
+const CONFIG: Protocol.Overlay.IsolationModeHighlightConfig = {
+  maskColor: { r: 0, g: 0, b: 120, a: 0.5 },
+  resizerColor: { r: 255, g: 0, b: 0, a: 1 },
+};
+
+const isolate = async (side: Side, ids: string[]) =>
+  side.send('Overlay.setShowIsolatedElements', {
+    isolatedElementHighlightConfigs: await Promise.all(
+      ids.map(async id => ({ nodeId: await nodeId(side, id), isolationModeHighlightConfig: CONFIG }))
+    ),
+  });
+
+/** Shows the isolation of `ids` on `side`, and waits till it is drawn and its resizers can be dragged. */
+async function show(side: Side, ids: string[], also?: (side: Side) => Promise<unknown>) {
+  await also?.(side);
+  await isolate(side, ids);
+  // Chrome's overlay takes its resizers' paths when it draws, a frame after the command.
+  if (side === t.chrome) await frames();
+  else await drawn(ids.length);
+  await frames();
+}
+
+async function hide(side: Side) {
+  await side.send('Overlay.setShowIsolatedElements', { isolatedElementHighlightConfigs: [] });
+  await side.send('Overlay.setShowGridOverlays', { gridNodeHighlightConfigs: [] });
+  await side.send('Overlay.hideHighlight');
+  await t.page.evaluate(elements => {
+    for (const [id, style] of Object.entries(elements)) document.getElementById(id)?.setAttribute('style', style);
+  }, ELEMENTS);
+  await frames();
+}
+
+/** How many pixels Chrome's overlay covers, and how many of them ours draws otherwise. */
+async function compare(ids: string[], also?: (side: Side) => Promise<unknown>) {
+  await frames();
+  const none = await shot();
+  await show(t.chrome, ids, also);
+  const chrome = await shot();
+  await hide(t.chrome);
+  await show(t.ours, ids, also);
+  const ours = await shot();
+  await hide(t.ours);
+  const all = { x: 0, y: 0, width: chrome.width, height: chrome.height };
+  return { covered: mismatches(chrome, none, all), missed: mismatches(chrome, ours, all, 64) };
+}
+
+for (const id of Object.keys(ELEMENTS))
+  test(`#${id} isolated is painted as Chrome paints it`, async () => {
+    const { covered, missed } = await compare([id]);
+    assert.ok(covered > 10000, `Chrome's covers ${covered} pixels`);
+    assert.ok(missed <= covered / 400, `${missed} of the ${covered} pixels differ`);
+  });
+
+test("the mask covers the other persistent overlays and highlightNode's, as Chrome's", async () => {
+  const grid = async (side: Side) => {
+    await side.send('Overlay.setShowGridOverlays', {
+      gridNodeHighlightConfigs: [
+        {
+          nodeId: await nodeId(side, 'bg'),
+          gridHighlightConfig: { gridBorderColor: { r: 0, g: 160, b: 0 }, columnGapColor: { r: 0, g: 200, b: 0 } },
+        },
+      ],
+    });
+    await side.send('Overlay.highlightNode', {
+      nodeId: await nodeId(side, 'bb'),
+      highlightConfig: { contentColor: { r: 250, g: 200, b: 0 }, paddingColor: { r: 0, g: 200, b: 200 } },
+    });
+  };
+  const { covered, missed } = await compare(['cb'], grid);
+  assert.ok(covered > 10000, `Chrome's covers ${covered} pixels`);
+  assert.ok(missed <= covered / 400, `${missed} of the ${covered} pixels differ`);
+});
+
+/** A point of `id`'s content box, at local coordinates from its top left (past its edges for a resizer). */
+async function contentPoint(id: string, at: (width: number, height: number) => [number, number]) {
+  const { model } = await t.chrome.send('DOM.getBoxModel', { nodeId: await nodeId(t.chrome, id) });
+  const [x1 = 0, y1 = 0, x2 = 0, y2 = 0, , , x4 = 0, y4 = 0] = model.content;
+  const width = Math.hypot(x2 - x1, y2 - y1);
+  const height = Math.hypot(x4 - x1, y4 - y1);
+  const [u, v] = at(width, height);
+  return {
+    x: x1 + ((x2 - x1) * u) / width + ((x4 - x1) * v) / height,
+    y: y1 + ((y2 - y1) * u) / width + ((y4 - y1) * v) / height,
+  };
+}
+
+const RESIZERS = {
+  width: (w: number, h: number): [number, number] => [w + 10, h / 2],
+  height: (w: number, h: number): [number, number] => [w / 2, h + 10],
+  bidirection: (w: number, h: number): [number, number] => [w + 10, h + 10],
+};
+
+type Move = [dx: number, dy: number];
+
+/** The page's pointer and mouse events, as their types, from when `record` is called. */
+const EVENTS = [
+  'pointerover',
+  'pointerout',
+  'pointerdown',
+  'pointermove',
+  'pointerup',
+  'mouseover',
+  'mouseout',
+  'mousedown',
+  'mousemove',
+  'mouseup',
+  'click',
+  'contextmenu',
+];
+const record = () =>
+  t.page.evaluate(types => {
+    const w = window as unknown as { __log?: string[]; __logging?: boolean };
+    w.__log = [];
+    if (w.__logging) return;
+    w.__logging = true;
+    for (const type of types) document.addEventListener(type, e => w.__log?.push(e.type), true);
+  }, EVENTS);
+const recorded = () => t.page.evaluate(() => (window as unknown as { __log: string[] }).__log.splice(0));
+
+/**
+ * Drags `id`'s resizer on `side` by Input.dispatchMouseEvent: a move onto it, a press, `moves` from
+ * there, a release where the last left off. The element's inline style after, and the page's events
+ * from the press to the release. The moves say the left button is held (`button`) when `held`, as
+ * the browser's own input does: Chrome's overlay then has them all; else the page gets them too.
+ */
+async function drag(side: Side, id: string, resizer: keyof typeof RESIZERS, moves: Move[], held = false) {
+  await show(side, [id]);
+  const start = await contentPoint(id, RESIZERS[resizer]);
+  const mouse = (type: string, x: number, y: number, buttons: number) =>
+    side.send('Input.dispatchMouseEvent', {
+      type: type as 'mouseMoved',
+      x,
+      y,
+      button: type === 'mouseMoved' && (!held || !buttons) ? 'none' : 'left',
+      buttons,
+      clickCount: type === 'mouseMoved' ? 0 : 1,
+    });
+  await mouse('mouseMoved', start.x, start.y, 0);
+  await record();
+  await mouse('mousePressed', start.x, start.y, 1);
+  let at = start;
+  for (const [dx, dy] of moves) {
+    at = { x: start.x + dx, y: start.y + dy };
+    await mouse('mouseMoved', at.x, at.y, 1);
+  }
+  await mouse('mouseReleased', at.x, at.y, 0);
+  const events = await recorded();
+  await frames();
+  const style = await t.page.evaluate(id => document.getElementById(id)?.style.cssText, id);
+  await hide(side);
+  // Off the element, so that the next drag starts from the same hover.
+  await mouse('mouseMoved', 1, 399, 0);
+  return { style, events };
+}
+
+const both = async (run: (side: Side) => Promise<unknown>) => {
+  const chrome = await run(t.chrome);
+  const ours = await run(t.ours);
+  assert.deepEqual(ours, chrome);
+  return chrome;
+};
+
+for (const id of Object.keys(ELEMENTS))
+  for (const resizer of Object.keys(RESIZERS) as (keyof typeof RESIZERS)[])
+    test(`dragging #${id}'s ${resizer} resizer by (30, 20) writes what Chrome writes`, async () => {
+      const result = await both(side =>
+        drag(side, id, resizer, [
+          [10, 5],
+          [30, 20],
+        ])
+      );
+      assert.match(String((result as { style: string }).style), /!important/);
+    });
+
+test('a drag by fractions of a pixel is rounded as in Chrome', async () => {
+  for (const resizer of Object.keys(RESIZERS) as (keyof typeof RESIZERS)[])
+    await both(side =>
+      drag(side, 'frac', resizer, [
+        [0.4, 0.6],
+        [30.6, 20.4],
+        [-0.5, 7.5],
+      ])
+    );
+});
+
+test('a drag below zero leaves the size as Chrome leaves it', async () => {
+  for (const resizer of Object.keys(RESIZERS) as (keyof typeof RESIZERS)[])
+    await both(side =>
+      drag(side, 'cb', resizer, [
+        [20, 20],
+        [-120, -60],
+      ])
+    );
+});
+
+test('a drag out of the window ends as in Chrome', async () => {
+  for (const held of [false, true])
+    await both(side =>
+      drag(
+        side,
+        'bb',
+        'bidirection',
+        [
+          [20, 10],
+          [400, 400],
+          [40, 30],
+        ],
+        held
+      )
+    );
+  // Out by the left, released there.
+  await both(side =>
+    drag(side, 'cb', 'width', [
+      [20, 20],
+      [-200, 0],
+    ])
+  );
+});
+
+test('the page sees no event of a drag, as in Chrome', async () => {
+  const result = await both(side =>
+    drag(
+      side,
+      'cb',
+      'width',
+      [
+        [10, 0],
+        [30, 0],
+      ],
+      true
+    )
+  );
+  assert.deepEqual((result as { events: string[] }).events, []);
+  // Moves without a held button go to the page too.
+  await both(side =>
+    drag(side, 'cb', 'width', [
+      [10, 0],
+      [30, 0],
+    ])
+  );
+});
+
+test("a press off the resizers goes to the page, as Chrome's", async () => {
+  // The hole and the mask alike: the page under them gets the press.
+  for (const [dx, dy] of [
+    [-40, 0],
+    [-200, 100],
+  ] as Move[])
+    await both(async side => {
+      await show(side, ['cb']);
+      const at = await contentPoint('cb', (w, h) => [w / 2 + dx, h / 2 + dy]);
+      await record();
+      for (const type of ['mousePressed', 'mouseReleased'] as const)
+        await side.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
+      const events = await recorded();
+      await hide(side);
+      return events.filter(e => !e.endsWith('over') && !e.endsWith('out') && !e.endsWith('move'));
+    });
+});
+
+test("the browser's own mouse drags a resizer as Chrome's, the page seeing nothing from press to release", async () => {
+  await both(async side => {
+    await show(side, ['rot']);
+    const start = await contentPoint('rot', RESIZERS.bidirection);
+    await t.page.mouse.move(start.x, start.y);
+    await record();
+    await t.page.mouse.down();
+    await t.page.mouse.move(start.x + 15, start.y + 5);
+    await t.page.mouse.move(start.x + 30, start.y + 20);
+    await t.page.mouse.up();
+    const events = await recorded();
+    const style = await t.page.evaluate(() => document.getElementById('rot')?.style.cssText);
+    await hide(side);
+    await t.page.mouse.move(1, 399);
+    return { events, style };
+  });
+});
