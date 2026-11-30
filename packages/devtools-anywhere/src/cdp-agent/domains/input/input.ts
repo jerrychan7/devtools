@@ -9,7 +9,16 @@ import {
   pointInFrame,
   pointInOwnerContent,
 } from '../../core/frames/geometry';
-import { documentOf, isElement, isHtml, isHtmlElement, realmOf, styleOf } from '../../core/realm';
+import {
+  contentWindowOf,
+  documentOf,
+  isElement,
+  isFrameOwner,
+  isHtml,
+  isHtmlElement,
+  realmOf,
+  styleOf,
+} from '../../core/realm';
 
 /** How long a cross-origin iframe's agent has to carry out forwarded input, in ms. */
 const FORWARD_TIMEOUT = 5000;
@@ -267,10 +276,11 @@ export function registerInput({ session, frames }: Context) {
       // this page's document too, as a same-origin iframe's is.
       if (p.type !== 'mouseWheel' && childTargets.linkOf(target)?.merged)
         hover(path, p, buttonsOf(p) ?? (p.type === 'mousePressed' ? BUTTONS[p.button ?? 'none'] : 0));
-      // Since Chrome 158 a cross-origin iframe's page can focus an element only while its frame
-      // has the focus: a press gives the frame the focus first, as Chrome's does, through its
-      // window, which fires no focus event at the iframe's element here (Chrome fires none).
-      if (p.type === 'mousePressed' && isHtml(target, 'iframe')) target.contentWindow?.focus();
+      // Since Chrome 158 a cross-origin frame's page can focus an element only while its frame
+      // has the focus: a press gives the frame the focus first, as Chrome's does over an iframe,
+      // <object> or <embed>, through its window, which fires no focus event at the element here
+      // (Chrome fires none).
+      if (p.type === 'mousePressed' && isFrameOwner(target)) contentWindowOf(target)?.focus();
       return await mouseInto(link, target, p);
     }
     const button = p.button ?? 'none';
