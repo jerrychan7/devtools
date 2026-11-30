@@ -17,6 +17,8 @@ export interface MergedSide {
   /** The events the page's session got. */
   events(): Promise<Received[]>;
   close(): Promise<void> | void;
+  /** A mouse event the browser itself dispatches (Chrome's Input.dispatchMouseEvent), whichever side. */
+  mouse(params: object): Promise<void>;
   /** A PNG of the page as the browser paints it, overlays included. */
   screenshot(): Promise<Uint8Array>;
 }
@@ -58,6 +60,9 @@ export async function chromeSide(env: Env, { child, viewport }: MergedOptions = 
       ),
     events: async () => page.cdp.log.filter(e => e.sessionId === page.sessionId).map(e => ({ ...e, sessionId: '' })),
     close: () => page.close(),
+    mouse: async params => {
+      await page.cdp.send('Input.dispatchMouseEvent', params as never, page.sessionId);
+    },
     screenshot: async () => {
       const { data } = await page.cdp.send('Page.captureScreenshot', { format: 'png' }, page.sessionId);
       return new Uint8Array(Buffer.from(data, 'base64'));
@@ -115,5 +120,18 @@ export async function oursSide(env: Env, { child, viewport }: MergedOptions = {}
     seen = now;
     now = (await events()).length;
   }
-  return { send, events, close: () => page.close(), screenshot: () => page.screenshot({ type: 'png' }) };
+  return {
+    send,
+    events,
+    close: () => page.close(),
+    // Puppeteer's mouse, which keeps the buttons held between events as a user's does.
+    mouse: async params => {
+      const type = get(params, 'type');
+      const [x, y] = [Number(get(params, 'x')), Number(get(params, 'y'))];
+      await page.mouse.move(x, y);
+      if (type === 'mousePressed') await page.mouse.down();
+      if (type === 'mouseReleased') await page.mouse.up();
+    },
+    screenshot: () => page.screenshot({ type: 'png' }),
+  };
 }

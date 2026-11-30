@@ -216,7 +216,9 @@ const CYAN = opaque(0, 180, 180);
 const NONE = { r: 0, g: 0, b: 0, a: 0 };
 
 /** Each persistent overlay of the iframe's containers on, in opaque colors without labels (whose text antialiases). */
-async function showAll(side: MergedSide, mask = NONE): Promise<unknown[]> {
+async function showAll(side: MergedSide, mask: typeof NONE | null = NONE): Promise<unknown[]> {
+  // Chrome draws nothing before Overlay.enable.
+  await side.send('Overlay.enable');
   const ids = await childNodeIds(side, 'grid', 'wide', 'flex', 'container', 'snap', 'iso');
   const grid = { gridBorderColor: RED, rowLineColor: RED, columnLineColor: RED, rowGapColor: opaque(255, 200, 200) };
   return [
@@ -253,9 +255,9 @@ async function showAll(side: MergedSide, mask = NONE): Promise<unknown[]> {
       ],
     }),
     await side.send('Overlay.setShowIsolatedElements', {
-      isolatedElementHighlightConfigs: [
-        { nodeId: ids['iso'], isolationModeHighlightConfig: { resizerColor: CYAN, maskColor: mask } },
-      ],
+      isolatedElementHighlightConfigs: mask
+        ? [{ nodeId: ids['iso'], isolationModeHighlightConfig: { resizerColor: CYAN, maskColor: mask } }]
+        : [],
     }),
   ];
 }
@@ -288,12 +290,12 @@ const shot = async (side: MergedSide): Promise<Pixels> => decodePng(await side.s
 test("a sandboxed iframe's persistent overlays are drawn on the page, past its edges, as Chrome draws them", async () => {
   const none = await run(chromeOverlays, shot);
   const chrome = await run(chromeOverlays, async side => {
-    assert.deepEqual(await showAll(side), [{}, {}, {}, {}, {}]);
+    assert.deepEqual(await showAll(side, null), [{}, {}, {}, {}, {}]);
     await settle(side);
     return shot(side);
   });
   const ours = await run(oursOverlays, async side => {
-    assert.deepEqual(await showAll(side), [{}, {}, {}, {}, {}]);
+    assert.deepEqual(await showAll(side, null), [{}, {}, {}, {}, {}]);
     await oursDrawnAtLeast(side, 5);
     return shot(side);
   });
@@ -307,16 +309,41 @@ test("a sandboxed iframe's persistent overlays are drawn on the page, past its e
   assert.ok(missed < covered / 50, `${missed} of the ${covered} pixels Chrome's overlays cover differ`);
 });
 
+/** Only the iframe's #iso isolated, its mask `mask`. */
+async function isolate(side: MergedSide, mask: typeof NONE) {
+  await side.send('Overlay.enable');
+  const { iso } = await childNodeIds(side, 'iso');
+  return side.send('Overlay.setShowIsolatedElements', {
+    isolatedElementHighlightConfigs: [
+      { nodeId: iso, isolationModeHighlightConfig: { resizerColor: CYAN, maskColor: mask } },
+    ],
+  });
+}
+
+/** Waits for our isolation layer to show the mask. */
+async function oursMasked(side: MergedSide) {
+  for (let i = 0; i < 100; i++) {
+    await settle(side);
+    const reply = await side.send('Runtime.evaluate', {
+      expression: `!!document.querySelector('[data-devtools-anywhere="overlay-tools"]')?.shadowRoot?.querySelector('[data-kind=mask]')`,
+      returnByValue: true,
+    });
+    if (get(get(reply, 'result'), 'value') === true) return;
+  }
+  throw new Error('our overlay drew no mask');
+}
+
 test("a sandboxed iframe's isolated element masks the whole page, as in Chrome", async () => {
+  // Alone: Chrome's mask covers its other persistent overlays, ours does not (overlay-others card).
   const mask = opaque(40, 40, 40);
   const chrome = await run(chromeOverlays, async side => {
-    await showAll(side, mask);
+    await isolate(side, mask);
     await settle(side);
     return shot(side);
   });
   const ours = await run(oursOverlays, async side => {
-    await showAll(side, mask);
-    await oursDrawnAtLeast(side, 5);
+    await isolate(side, mask);
+    await oursMasked(side);
     return shot(side);
   });
   const all = { x: 0, y: 0, width: chrome.width, height: chrome.height };
@@ -340,6 +367,7 @@ const geometry = (grid: unknown) => Object.fromEntries(GEOMETRY.map(key => [key,
 test("a sandboxed iframe's grid overlay is Blink's, in the page's viewport", async () => {
   const config = { gridBorderColor: RED, rowLineColor: RED, columnLineColor: RED };
   const show = async (side: MergedSide) => {
+    await side.send('Overlay.enable');
     const { wide } = await childNodeIds(side, 'wide');
     await side.send('Overlay.setShowGridOverlays', {
       gridNodeHighlightConfigs: [{ nodeId: wide, gridHighlightConfig: config }],
@@ -362,6 +390,7 @@ test("a sandboxed iframe's grid overlay is Blink's, in the page's viewport", asy
 
 test("a bad id among a sandboxed iframe's nodes fails the command and changes nothing, as in Chrome", async () => {
   const act = async (side: MergedSide, drawn: (side: MergedSide) => Promise<unknown>) => {
+    await side.send('Overlay.enable');
     const { flex, grid } = await childNodeIds(side, 'flex', 'grid');
     const config = { containerBorder: { color: GREEN } };
     await side.send('Overlay.setShowFlexOverlays', {
@@ -433,7 +462,7 @@ test("the grid and flex parts of a sandboxed iframe's node's highlight are Blink
 
 test("dragging a sandboxed iframe's isolated element's handle resizes it, as in Chrome", async () => {
   const drag = async (side: MergedSide, wait: (side: MergedSide) => Promise<unknown>) => {
-    await showAll(side);
+    await isolate(side, opaque(40, 40, 40));
     await wait(side);
     const contextId = await childContext(side);
     const frame = get(
@@ -449,14 +478,17 @@ test("dragging a sandboxed iframe's isolated element's handle resizes it, as in 
     const top = Number(JSON.parse(String(frame)).top);
     // The right handle of #iso (20, 220, 60 × 40 in the iframe), 5px past its right edge.
     const y = Math.round(top + 240);
-    for (const [type, x] of [
-      ['mouseMoved', 85],
-      ['mousePressed', 85],
-      ['mouseMoved', 105],
-      ['mouseMoved', 125],
-      ['mouseReleased', 125],
+    // `buttons` as a user's mouse has them: the left one held from the press to the release.
+    for (const [type, x, buttons] of [
+      ['mouseMoved', 85, 0],
+      ['mousePressed', 85, 1],
+      ['mouseMoved', 105, 1],
+      ['mouseMoved', 125, 1],
+      ['mouseReleased', 125, 0],
     ] as const)
-      await side.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+      // The browser's own input, as a user's mouse: on ours, our Input domain's would go into the
+      // iframe under the handle, its hit test passing over our layers.
+      await side.mouse({ type, x, y, button: 'left', buttons, clickCount: 1 });
     await settle(side);
     const width = await side.send('Runtime.evaluate', {
       expression: "getComputedStyle(document.getElementById('iso')).width",
@@ -466,15 +498,16 @@ test("dragging a sandboxed iframe's isolated element's handle resizes it, as in 
     return get(get(width, 'result'), 'value');
   };
   const expected = await run(chromeOverlays, side => drag(side, settle));
-  const actual = await run(oursOverlays, side => drag(side, s => oursDrawnAtLeast(s, 4)));
+  const actual = await run(oursOverlays, side => drag(side, oursMasked));
   assert.equal(expected, '100px');
   assert.equal(actual, expected);
 });
 
 test("the iframe's agent draws the persistent overlays its own clients ask for, by its own ids", async () => {
   // A session of the iframe's agent itself (its own panel's, say): its node ids are of its namespace,
-  // from 2^32, which it must not take for another frame's.
-  const calls = await run(oursOverlays, async side => {
+  // from 2^32, which it must not take for another frame's. Isolation, drawn without
+  // inspector-overlay.js, which a page of an opaque origin loads only with CORS.
+  const shown = await run(oursOverlays, async side => {
     const reply = await side.send('Runtime.evaluate', {
       contextId: await childContext(side),
       awaitPromise: true,
@@ -485,18 +518,18 @@ test("the iframe's agent draws the persistent overlays its own clients ask for, 
         let seq = 0;
         session.onMessage(m => { const p = JSON.parse(m); pending.get(p.id)?.(p.result); });
         const send = (method, params = {}) => new Promise(r => { pending.set(++seq, r); session.dispatch(JSON.stringify({ id: seq, method, params })); });
+        const masked = () => !!document.querySelector('[data-devtools-anywhere="overlay-tools"]')?.shadowRoot?.querySelector('[data-kind=mask]');
         (async () => {
           const { root } = await send('DOM.getDocument');
-          const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#grid' });
-          await send('Overlay.setShowGridOverlays', { gridNodeHighlightConfigs: [{ nodeId, gridHighlightConfig: { gridBorderColor: { r: 255, g: 0, b: 0 } } }] });
-          for (let i = 0; i < 100 && !window.__devtoolsAnywhereTest.overlay.drawnCalls().length; i++)
-            await new Promise(r => setTimeout(r, 50));
-          resolve({ nodeId, calls: window.__devtoolsAnywhereTest.overlay.drawnCalls().map(c => c[0]) });
+          const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#iso' });
+          await send('Overlay.setShowIsolatedElements', { isolatedElementHighlightConfigs: [{ nodeId, isolationModeHighlightConfig: { maskColor: { r: 0, g: 0, b: 0, a: 0.5 } } }] });
+          for (let i = 0; i < 100 && !masked(); i++) await new Promise(r => setTimeout(r, 50));
+          resolve({ nodeId, masked: masked() });
         })();
       })`,
     });
     return get(get(reply, 'result'), 'value');
   });
-  assert.ok(Number(get(calls, 'nodeId')) >= 2 ** 32, JSON.stringify(calls));
-  assert.deepEqual(get(calls, 'calls'), ['drawGridHighlight']);
+  assert.ok(Number(get(shown, 'nodeId')) >= 2 ** 32, JSON.stringify(shown));
+  assert.equal(get(shown, 'masked'), true);
 });

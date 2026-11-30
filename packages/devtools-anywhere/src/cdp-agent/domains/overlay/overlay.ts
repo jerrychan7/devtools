@@ -9,7 +9,14 @@ import { documentOf, isElement, isFrameOwner, isNode, realmOf } from '../../core
 import { boxModel, resolveNode } from '../dom/dom';
 import { CdpError } from '../../core/session';
 import { walkFrameOwners } from '../../core/frames/frames';
-import { registerOverlayTools } from './tools';
+import { overlayData, registerOverlayTools } from './tools';
+import {
+  mapHighlight,
+  MERGED_HIGHLIGHTS,
+  type MergedReply,
+  type MergedRequest,
+  registerMergedHighlights,
+} from './merged';
 import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
 import { containerQueryHighlight } from './highlights/container-query';
@@ -334,6 +341,33 @@ function checkWindowControls(config: Protocol.Overlay.WindowControlsOverlayConfi
   for (const [name] of types) if (fields.get(name) === undefined) bad(name, 'BINDINGS: mandatory field missing');
 }
 
+/**
+ * The grid, flex and container parts of an element's highlight, as Chrome's: a grid container's grid
+ * when the config asks for it (the deprecated cssGridColor first, as dashed lines of that color, else
+ * gridHighlightConfig), a flex container's and item's parts, the container outline.
+ */
+function hoverCalls(ctx: Context, el: Element, config: Config): DrawCall[] {
+  const legacy = config.cssGridColor;
+  const grid =
+    legacy && (legacy.r || legacy.g || legacy.b || legacy.a)
+      ? { rowLineColor: legacy, columnLineColor: legacy, rowLineDash: true, columnLineDash: true }
+      : config.gridHighlightConfig;
+  const calls: DrawCall[] = [];
+  const highlight = grid ? gridHighlight(el, grid, ctx.declaredValue) : null;
+  // A flex container's and a flex item's parts, which Chrome's drawHighlight draws after the grid.
+  // With them the grid goes into the same call: drawHighlight clears what is under the element's
+  // content box first, a grid drawn before it included.
+  const flex = flexHighlightCall(el, config);
+  if (flex && highlight) Object.assign(flex[1] as object, { gridInfo: [highlight] });
+  else if (highlight) calls.push(['drawGridHighlight', highlight]);
+  if (flex) calls.push(flex);
+  // The container outline, which the Styles pane asks for on hovering a container link.
+  const container = config.containerQueryContainerHighlightConfig;
+  const outline = container ? containerQueryHighlight(el, container, ctx.containerQueries) : null;
+  if (outline) calls.push(['drawContainerQueryHighlight', outline]);
+  return calls;
+}
+
 export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOverlayLoader | undefined) {
   const { session, nodes } = ctx;
   // Like Chrome's highlight, a grid container's grid when the config asks for it: the deprecated
@@ -365,31 +399,10 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
   };
   const endWindowControls = () => showWindowControls([]);
   session.onReset(endWindowControls);
-  const highlighter = new Highlighter((el, config) => {
-    const legacy = config.cssGridColor;
-    const grid =
-      legacy && (legacy.r || legacy.g || legacy.b || legacy.a)
-        ? {
-            rowLineColor: legacy,
-            columnLineColor: legacy,
-            rowLineDash: true,
-            columnLineDash: true,
-          }
-        : config.gridHighlightConfig;
-    const calls: DrawCall[] = [];
-    const highlight = el && grid ? gridHighlight(el, grid, ctx.declaredValue) : null;
-    // A flex container's and a flex item's parts, which Chrome's drawHighlight draws after the grid.
-    // With them the grid goes into the same call: drawHighlight clears what is under the element's
-    // content box first, a grid drawn before it included.
-    const flex = el ? flexHighlightCall(el, config) : null;
-    if (flex && highlight) Object.assign(flex[1] as object, { gridInfo: [highlight] });
-    else if (highlight) calls.push(['drawGridHighlight', highlight]);
-    if (flex) calls.push(flex);
-    // The container outline, which the Styles pane asks for on hovering a container link.
-    const container = config.containerQueryContainerHighlightConfig;
-    const outline = el && container ? containerQueryHighlight(el, container, ctx.containerQueries) : null;
-    if (outline) calls.push(['drawContainerQueryHighlight', outline]);
-    gridDrawing.draw(calls);
+  const highlighter = new Highlighter((el, config) => gridDrawing.draw(el ? hoverCalls(ctx, el, config) : []));
+  registerMergedHighlights(ctx, {
+    overlay: (kind, el, config) => (kind === 'isolated' ? null : overlayData(ctx, kind, el, config)),
+    hover: (el, config) => hoverCalls(ctx, el, config),
   });
   let stopInspect: (() => void) | null = null;
   const showViewportSize = viewportSizeOnResize(() => endWindowControls());
@@ -529,23 +542,31 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     };
     const client = mergedFrames.forSession(session);
     const generation = highlighter.generation;
-    const [box, described] = await Promise.all([
+    const request: MergedRequest = { hover: { ...ids, config: params.highlightConfig } };
+    const [box, described, parts] = await Promise.all([
       client.ask(ns, 'DOM.getBoxModel', ids),
       client.ask(ns, 'DOM.describeNode', ids),
+      // The grid, flex and container parts, in the iframe's viewport; none from an agent without them.
+      client.ask(ns, MERGED_HIGHLIGHTS, request).catch(() => undefined),
     ]);
     const model = typeof box === 'object' && box !== null ? Reflect.get(box, 'model') : undefined;
     if (!isBoxModel(model)) throw new CdpError('Could not compute box model.');
     // Hidden or highlighted again while asking: that later command stands, as in Chrome.
     if (highlighter.generation !== generation) return;
-    highlighter.remote(model, ownerContentToTop(link.owner), params.highlightConfig, labelOf(described));
+    const m = ownerContentToTop(link.owner);
+    highlighter.remote(model, m, params.highlightConfig, labelOf(described));
+    const calls = (parts as MergedReply | undefined)?.hover ?? [];
+    gridDrawing.draw(calls.map(([name, data]): DrawCall => [name, mapHighlight(data, m)]));
   }
 
-  // The persistent overlays' commands, which in Chrome pick the inspect tool anew once done.
+  // The persistent overlays' commands, which in Chrome pick the inspect tool anew once done: once a
+  // merged iframe's agent has checked its ids, for a command naming its nodes, and only if they are.
   const thenEnd =
-    <P>(run: (params: P) => void) =>
+    <P>(run: (params: P) => unknown) =>
     (params: P) => {
-      run(params);
-      endWindowControls();
+      const result = run(params);
+      if (!(result instanceof Promise)) return void endWindowControls();
+      return result.then(() => endWindowControls());
     };
   const tool = overlayTools.commands;
   const persistentCommands = {
