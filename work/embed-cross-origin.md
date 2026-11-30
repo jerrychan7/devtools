@@ -137,5 +137,5 @@
   - 差异 3：已在 limitations；`frames-shadow.conformance.test.ts` 加 Chrome 对照
   - 差异 4：按下对所有 frame owner 先聚焦窗口；实测 object、frameset 里的 `<frame>` 原本就与 Chrome 一致（撤掉改动测试仍通过），对照测试钉住；`<frame>` 用新测试页 `frame-link-frameset.html`
   - 对照测试：`embed-oopif.conformance.test.ts`（Q1、Q4–Q8 的 `chrome:` 与 ours 端到端）、`frame-links.test.ts` embed 用例、`dom-oopif-scroll`、`input-oopif` 的 embed/object 版，相关测试 71 项全绿
-  - 范围外顺带：`playground/server.ts` 加 `.pdf` 的 MIME（Q6 需要）；`test-support/assets/` 已 21 个文件过提醒线，未拆
+  - 范围外顺带：`playground/server.ts` 加 `.pdf` 的 MIME（Q6 需要）
   - 内容去处：决定与原因在各提交正文；limitations、roadmap、CHANGELOG 中英文已同步

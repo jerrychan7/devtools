@@ -59,7 +59,7 @@
           {
             html: markup('embed', 'x'),
             image: `<embed id="x" src="${asset('pixel.png')}" ${size}>`,
-            pdf: `<embed id="x" src="${asset('blank.pdf')}" type="application/pdf" ${size}>`,
+            pdf: `<embed id="x" src="${new URL('blank.pdf', query.get('child')).href}" type="application/pdf" ${size}>`,
             hidden: `<embed id="x" src="${childUrl('x')}" style="display: none">`,
             empty: `<embed id="x" ${size}>`,
             fallback: `<object id="o" data="${childUrl('o')}" ${size}>${markup('embed', 'x')}</object>`,
