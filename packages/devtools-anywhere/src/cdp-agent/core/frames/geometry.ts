@@ -57,7 +57,10 @@ const isTransformed = (style: CSSStyleDeclaration) =>
     return v !== '' && v !== 'none';
   });
 
-/** Whether an element with this style is the containing block of its fixed descendants. */
+/**
+ * Whether an element with this style is the containing block of its fixed descendants. A container
+ * query's container-type, size or inline-size, does not make one (measured).
+ */
 const containsFixed = (style: CSSStyleDeclaration) =>
   isTransformed(style) ||
   style.perspective !== 'none' ||
@@ -65,9 +68,7 @@ const containsFixed = (style: CSSStyleDeclaration) =>
   style.backdropFilter !== 'none' ||
   /\b(paint|layout|strict|content)\b/.test(style.contain) ||
   /\b(transform|perspective|filter|translate|rotate|scale|contain)\b/.test(style.willChange) ||
-  style.getPropertyValue('content-visibility') === 'auto' ||
-  style.containerType === 'size' ||
-  style.containerType === 'inline-size';
+  style.getPropertyValue('content-visibility') === 'auto';
 
 /** Whether the element or an ancestor is transformed: a cheap check before following the layout. */
 export function hasTransformedAncestor(el: Element): boolean {
