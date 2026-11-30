@@ -137,39 +137,57 @@ export function unclaimedWindows(doc: Document): Window[] {
   return unclaimed;
 }
 
+/** Whether an `<embed>` may load a document at all: with `src` or `type`, and not of an image type. */
+const mayLoad = (embed: HTMLEmbedElement) =>
+  (embed.hasAttribute('src') || embed.hasAttribute('type')) && !/^\s*image\//i.test(embed.type);
+
 /**
- * The `<embed>`s of a document's tree that may hold a cross-origin frame whose window is not
- * known: as measured in Chrome, one not rendered (`display: none`, or the fallback of an
- * `<object>` showing its own content), with neither `src` nor `type`, or of an image type, has
- * none. One showing an image or a plugin by its content cannot be told apart, and stays.
+ * A document's `<embed>`s whose window is not known and that may load a document: `candidates`,
+ * which may hold a cross-origin frame, and `hidden`, not rendered (`display: none`, or the
+ * fallback of an `<object>` showing its own content). As measured in Chrome, an embed not rendered,
+ * with neither `src` nor `type`, or of an image type, gets no frame; one hidden after its frame was
+ * made may keep it, so a hidden one stops an embed from being recognized. One showing an image or
+ * a plugin by its content cannot be told apart, and is a candidate. Worked out once per task: the
+ * DOM asks for each embed it serializes.
  */
-function embedCandidates(doc: Document): HTMLEmbedElement[] {
-  return Array.from(doc.getElementsByTagName('embed')).filter(
-    (embed): embed is HTMLEmbedElement =>
-      isHtml(embed, 'embed') &&
-      contentWindowOf(embed) === null &&
-      (embed.hasAttribute('src') || embed.hasAttribute('type')) &&
-      !/^\s*image\//i.test(embed.type) &&
-      embed.getClientRects().length > 0
-  );
+interface Embeds {
+  candidates: HTMLEmbedElement[];
+  hidden: number;
+  unclaimed: Window[];
+}
+const embedsCache = new WeakMap<Document, Embeds>();
+
+function embedsOf(doc: Document): Embeds {
+  const cached = embedsCache.get(doc);
+  if (cached) return cached;
+  const embeds: Embeds = { candidates: [], hidden: 0, unclaimed: unclaimedWindows(doc) };
+  for (const embed of Array.from(doc.getElementsByTagName('embed'))) {
+    if (!isHtml(embed, 'embed') || !mayLoad(embed) || contentWindowOf(embed) !== null) continue;
+    if (embed.getClientRects().length > 0) embeds.candidates.push(embed);
+    else embeds.hidden++;
+  }
+  embedsCache.set(doc, embeds);
+  queueMicrotask(() => embedsCache.delete(doc));
+  return embeds;
 }
 
 /**
  * The cross-origin `<embed>` whose window `win` is, as the only one it can be: `win` is the one
  * child window of `doc`'s that no frame owner is known to hold, and the embed the one of `doc`'s
- * tree that may hold a frame whose window is not known. With more of either, none: telling them
- * apart would take the page's layout or order, which can match the wrong one without a sign
- * (docs/limitations.md). Remembered for {@link contentWindowOf}.
+ * tree that may hold a frame whose window is not known, with none hidden that may hold one. With
+ * more of either, none: telling them apart would take the page's layout or order, which can match
+ * the wrong one without a sign (docs/limitations.md). Remembered for {@link contentWindowOf}.
  */
 export function recognizeEmbed(doc: Document, win: Window): HTMLEmbedElement | null {
   const parent = doc.defaultView;
   if (!parent || win.parent !== parent) return null;
-  const unclaimed = unclaimedWindows(doc);
-  if (unclaimed.length !== 1 || unclaimed[0] !== win) return null;
-  const candidates = embedCandidates(doc);
+  embedsCache.delete(doc);
+  const { candidates, hidden, unclaimed } = embedsOf(doc);
+  if (unclaimed.length !== 1 || unclaimed[0] !== win || hidden > 0) return null;
   const embed = candidates.length === 1 ? candidates[0] : undefined;
   if (!embed) return null;
   embedWindows.set(embed, win);
+  embedsCache.delete(doc);
   return embed;
 }
 
@@ -178,8 +196,9 @@ export function recognizeEmbed(doc: Document, win: Window): HTMLEmbedElement | n
  * told: each embed of its document that may hold one has a window to go with it.
  */
 export function embedHoldsFrame(embed: HTMLEmbedElement): boolean {
-  const candidates = embedCandidates(embed.ownerDocument);
-  return candidates.includes(embed) && unclaimedWindows(embed.ownerDocument).length === candidates.length;
+  if (!embed.isConnected || !mayLoad(embed)) return false;
+  const { candidates, hidden, unclaimed } = embedsOf(embed.ownerDocument);
+  return hidden === 0 && candidates.includes(embed) && unclaimed.length === candidates.length;
 }
 
 /** The document in a frame owner, null for a cross-origin one (out of reach) or none. */
