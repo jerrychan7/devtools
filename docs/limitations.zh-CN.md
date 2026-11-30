@@ -462,7 +462,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 布局叠加层
 
 - **Chrome**：按布局引擎的结果绘制叠加层。
-- **devtools-anywhere**：Grid 和 Flex 叠加层由 Chrome 自己的叠加层绘制代码（`inspector-overlay.js`，约 80 KB，第一次显示时从 bundle 旁边加载：自托管时放在同一目录；加载不到时不绘制，显示期间每隔几秒重试加载）按页面算出的布局来画；容器查询、scroll-snap、隔离、铰链、刘海和 frame 叠加层按计算样式近似绘制。grid 还没有线编号；flex 子项的基线算不出，基线对齐的标记画在子项顶端；隔离模式的拖拽调整大小不跨 iframe。显示 Grid 或 Flex 叠加层期间，页面根元素的最后一个子元素是我们的 iframe：页面脚本能在 `window.length`、`frames`、DOM 查询和 MutationObserver 里看到它。还能补的部分见[路线图](roadmap.zh-CN.md#其他能在页面里补上的功能)。
+- **devtools-anywhere**：Grid 和 Flex 叠加层由 Chrome 自己的叠加层绘制代码（`inspector-overlay.js`，约 80 KB，第一次显示时从 bundle 旁边加载：自托管时放在同一目录；加载不到时不绘制，显示期间每隔几秒重试加载）按页面算出的布局来画；容器查询、scroll-snap、隔离、铰链、刘海和 frame 叠加层按计算样式近似绘制。grid 轨道尺寸标签里的声明尺寸只来自页面读得到的样式表：没有 CORS 的[跨源样式表](#cross-origin-style-sheets)里的读不到，只显示计算尺寸；flex 子项的基线算不出，基线对齐的标记画在子项顶端；隔离模式的拖拽调整大小不跨 iframe。显示 Grid 或 Flex 叠加层期间，页面根元素的最后一个子元素是我们的 iframe：页面脚本能在 `window.length`、`frames`、DOM 查询和 MutationObserver 里看到它。还能补的部分见[路线图](roadmap.zh-CN.md#其他能在页面里补上的功能)。
 
 <a id="accessibility"></a>
 
