@@ -10,8 +10,13 @@ import { elementBaseline, flexChildren, pseudoBaseline, textItem, toFrame, type 
 
 const px = (value: string) => parseFloat(value) || 0;
 
-/** Whether an element is a flex container (`-webkit-box` is not one to Chrome's overlay). */
-const isFlex = (style: CSSStyleDeclaration) => /\bflex$/.test(style.display);
+/**
+ * Whether an element is a flex container to Chrome's overlay: not with `-webkit-box`, nor a replaced
+ * element or a fieldset (whose anonymous content box would be the one) however it is displayed.
+ */
+const isFlex = (el: Element, style: CSSStyleDeclaration) =>
+  /\bflex$/.test(style.display) &&
+  !/^(img|input|textarea|video|canvas|iframe|embed|object|fieldset)$/.test(el.localName);
 
 /** Whether a flex container's main axis is horizontal on the screen (before transforms). */
 const horizontalFlow = (style: CSSStyleDeclaration) =>
@@ -55,7 +60,7 @@ interface Placed {
  */
 export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContainerHighlightConfig) {
   const style = styleOf(el);
-  if (!isFlex(style)) return null;
+  if (!isFlex(el, style)) return null;
   // Not rendered (in a hidden iframe, say): nothing to draw, as in Chrome.
   if (!el.getClientRects().length) return null;
   const container = borderBoxToTop(el);
@@ -242,7 +247,7 @@ function layoutParent(el: Element): Element | null {
 export function flexItemHighlight(el: Element, config: Protocol.Overlay.FlexItemHighlightConfig) {
   const parent = layoutParent(el);
   const style = styleOf(el);
-  if (!parent || !isFlex(styleOf(parent)) || /^(contents|none)$/.test(style.display)) return null;
+  if (!parent || !isFlex(parent, styleOf(parent)) || /^(contents|none)$/.test(style.display)) return null;
   if (style.position === 'absolute' || style.position === 'fixed' || !el.getClientRects().length) return null;
   const horizontal = horizontalFlow(styleOf(parent));
   const map = 'computedStyleMap' in el ? el.computedStyleMap() : null;

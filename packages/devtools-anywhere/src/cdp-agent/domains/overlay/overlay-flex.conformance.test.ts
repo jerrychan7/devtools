@@ -43,6 +43,9 @@ const PAGE = `<style>
 <div id=order class=x style="flex-wrap:wrap;width:100px"><b style="order:2;width:60px">a</b><b style="width:60px">b</b><b style="width:30px">c</b></div>
 <div id=reverse class=x style="flex-direction:row-reverse;flex-wrap:wrap;width:100px"><b style="width:60px">a</b><b style="width:30px">b</b><b style="width:20px">c</b></div>
 <button id=button style="display:flex;width:200px"><b>1</b><b>2</b></button>
+<img id=img style="display:flex;width:20px;height:20px"><input id=input style="display:flex"><fieldset id=fieldset style="display:flex;width:200px"><b>1</b><b>2</b></fieldset>
+<style>#scroll::-webkit-scrollbar { width: 15px; height: 15px; background: #eee }</style>
+<div id=scroll class=x style="overflow:scroll;height:50px"><b style="height:100px;width:400px;flex:none">1</b></div>
 <div id=webkit style="display:-webkit-box;width:200px"><b>1</b><b>2</b></div>
 <div id=items class=x style="height:60px"><b id=basis style="flex:1 1 50px">1</b><b id=width
   style="width:70px;padding:5px;border:2px solid">2</b><b id=border style="box-sizing:border-box;flex:0 0 80px;padding:6px">3</b><b
@@ -53,7 +56,7 @@ setUpAndTearDown(
   async () => {
     env = await launch();
     t = await openPage(env, [], undefined, { testBundle: true });
-    await t.page.setViewport({ width: 900, height: 1000, deviceScaleFactor: 1 });
+    await t.page.setViewport({ width: 900, height: 1300, deviceScaleFactor: 1 });
     await t.page.evaluate(html => document.body.insertAdjacentHTML('beforeend', html), PAGE);
     await t.chrome.send('DOM.enable');
     await t.chrome.send('Overlay.enable');
@@ -114,7 +117,12 @@ async function ourData(id: string) {
     await t.ours.send('Overlay.setShowFlexOverlays', {
       flexNodeHighlightConfigs: [{ nodeId: node, flexContainerHighlightConfig: FLEX }],
     });
-    flex = await drawn('drawFlexContainerHighlight');
+    // None drawn for an element that is no flex container to Chrome.
+    for (let i = 0; i < 30 && !flex; i++) {
+      await frames();
+      const [call] = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
+      if (call?.[0] === 'drawFlexContainerHighlight') flex = call[1] as Record<string, unknown>;
+    }
     await t.ours.send('Overlay.setShowFlexOverlays', { flexNodeHighlightConfigs: [] });
   }
   await t.ours.send('Overlay.highlightNode', {
@@ -122,7 +130,7 @@ async function ourData(id: string) {
     highlightConfig: { flexItemHighlightConfig: { baseSizeBorder: { color: red } } },
   });
   let item: Record<string, unknown> | undefined;
-  for (let i = 0; i < 5 && !item; i++) {
+  for (let i = 0; i < 30 && !item; i++) {
     await frames();
     const [call] = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
     if (call?.[0] === 'drawHighlight')
@@ -179,6 +187,16 @@ test('-webkit-box is no flex container, as in Chrome', async () => {
   assert.equal((await chromeData('webkit')).flex, undefined);
   assert.equal((await ourData('webkit')).flex, undefined);
 });
+
+for (const id of ['img', 'input', 'fieldset', 'scroll'])
+  test(`a flex container is one as in Chrome (#${id})`, async () => {
+    const chrome = await chromeData(id);
+    const ours = await ourData(id);
+    assert.equal(!!ours.flex, !!chrome.flex, 'whether it is one');
+    if (!chrome.flex || !ours.flex) return;
+    assert.deepEqual(round(ours.flex['containerBorder'], 0.1), round(chrome.flex['containerBorder'], 0.1));
+    assert.deepEqual(lines(ours.flex, 0.1), lines(chrome.flex, 0.1));
+  });
 
 test("a flex item's base size is Blink's: given by the styles, or {} when its content gives it", async () => {
   for (const id of ['basis', 'width', 'border', 'content', 'percent', 'em', 'both']) {
