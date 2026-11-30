@@ -2,7 +2,7 @@ import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
 import type { ChildLink } from '../../core/frames/child-targets';
 import { FAN_OUT_TIMEOUT, mergedFrames, ownerOfId } from '../../core/frames/merged-frames';
-import { mapPoints, ownerContentToTop, pointInOwnerContent } from '../../core/frames/geometry';
+import { frameScale, mapPoints, ownerContentToTop, pointInOwnerContent, zoomOf } from '../../core/frames/geometry';
 import { type FrameOwner, isDocument, isFrameOwner, isShadowRoot } from '../../core/realm';
 import { CdpError } from '../../core/session';
 import { historyOf } from '../../core/nodes/history';
@@ -283,8 +283,11 @@ export function mergedDom(ctx: Context): MergedDom {
       const owner = linkOfNs(ns)?.owner;
       const result = await ask(ns, method, params);
       if (!owner || typeof result !== 'object' || result === null) return result;
-      // Like Chrome, a node in an iframe is placed where the iframe shows it.
-      const m = ownerContentToTop(owner);
+      // Like Chrome, a node in an iframe is placed where the iframe shows it, then divided by the
+      // scale the zoom of the iframes holding it gives its document (as reportedBoxModel).
+      const k = zoomOf(owner) * frameScale(owner.ownerDocument);
+      const shown = ownerContentToTop(owner);
+      const m = k === 1 ? shown : new DOMMatrix().scale(1 / k, 1 / k).multiply(shown);
       const model: unknown = Reflect.get(result, 'model');
       if (typeof model === 'object' && model !== null) {
         const mapped: Record<string, unknown> = { ...model };

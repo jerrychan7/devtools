@@ -29,6 +29,8 @@ export interface MergedSide {
  */
 export interface MergedOptions {
   child?: string;
+  /** The iframe's CSS zoom, if any. */
+  zoom?: string;
   viewport?: { width: number; height: number };
 }
 
@@ -37,19 +39,23 @@ export interface MergedOptions {
  * its iframe sandboxed (`allow-scripts`) showing sandboxed-child.html, of the parent's origin,
  * which trusts the parent.
  */
-export function mergedUrl(env: Env, { frameOrigins = 'sandboxed', child = 'sandboxed-child.html' } = {}): string {
+export function mergedUrl(
+  env: Env,
+  { frameOrigins = 'sandboxed', child = 'sandboxed-child.html', zoom = '' } = {}
+): string {
   const childUrl = new URL(fixtureUrl(env, `frames/${child}`));
   childUrl.searchParams.set('parentOrigins', new URL(fixtureUrl(env, '')).origin);
   const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
   parentUrl.searchParams.set('frameOrigins', frameOrigins);
   parentUrl.searchParams.set('sandbox', 'allow-scripts');
   parentUrl.searchParams.set('child', childUrl.href);
+  if (zoom) parentUrl.searchParams.set('zoom', zoom);
   return parentUrl.href;
 }
 
 /** Chrome, through OopifPage: the page's session set up as the frontend does, auto-attach on. */
-export async function chromeSide(env: Env, { child, viewport }: MergedOptions = {}): Promise<MergedSide> {
-  const page = await OopifPage.open(env, mergedUrl(env, { child }), { viewport });
+export async function chromeSide(env: Env, { child, viewport, zoom }: MergedOptions = {}): Promise<MergedSide> {
+  const page = await OopifPage.open(env, mergedUrl(env, { child, zoom }), { viewport });
   await page.cdp.settle();
   return {
     send: (method, params = {}) =>
@@ -74,10 +80,10 @@ export async function chromeSide(env: Env, { child, viewport }: MergedOptions = 
  * Our agent in the parent page, with a flatten client in the page set up as the frontend sets up
  * a page, once the sandboxed iframe is merged.
  */
-export async function oursSide(env: Env, { child, viewport }: MergedOptions = {}): Promise<MergedSide> {
+export async function oursSide(env: Env, { child, viewport, zoom }: MergedOptions = {}): Promise<MergedSide> {
   const page: Page = await env.browser.newPage();
   if (viewport) await page.setViewport({ ...viewport, deviceScaleFactor: 1 });
-  await page.goto(mergedUrl(env, { child }));
+  await page.goto(mergedUrl(env, { child, zoom }));
   await page.waitForFunction(() => 'DevtoolsAnywhere' in window);
   await page.waitForFunction(() => [...window.__devtoolsAnywhereTest.mergedFrames.frames()].length > 0, {
     timeout: 5000,
