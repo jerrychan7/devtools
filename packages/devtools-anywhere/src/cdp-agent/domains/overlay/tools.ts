@@ -10,6 +10,8 @@ import { containerQueryHighlight } from './highlights/container-query';
 import { flexHighlight } from './highlights/flex';
 import { gridHighlight } from './highlights/grid';
 import { scrollSnapHighlight } from './highlights/scroll-snap';
+import { deserialize, RECT, RGBA as RGBA_SHAPE, type Shape } from './params';
+import { cutoutHighlight, hingeHighlight } from './highlights/device';
 
 type RGBA = Protocol.DOM.RGBA;
 type Box = { left: number; top: number; right: number; bottom: number };
@@ -21,107 +23,80 @@ const css = (c: RGBA | undefined) => (c ? `rgba(${c.r},${c.g},${c.b},${c.a ?? 1}
 function bounds(quad: number[]): Box {
   const xs = quad.filter((_, i) => i % 2 === 0);
   const ys = quad.filter((_, i) => i % 2 === 1);
-  return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) };
+  return {
+    left: Math.min(...xs),
+    top: Math.min(...ys),
+    right: Math.max(...xs),
+    bottom: Math.max(...ys),
+  };
 }
 
 /**
- * What the tools draw, as SVG markup in viewport coordinates: each shape says what it is
+ * What the tools draw, as SVG elements in viewport coordinates, built one by one rather than
+ * parsed from markup, which pages requiring Trusted Types refuse: each shape says what it is
  * (`data-kind`), so that its geometry can be checked.
  */
 class Shapes {
-  readonly parts: string[] = [];
+  readonly parts: [kind: string, x: number, y: number, width: number, height: number, fill: string][] = [];
 
   rect(kind: string, b: Box, fill: string) {
-    if (!fill) return;
-    this.parts.push(
-      `<rect data-kind="${kind}" x="${b.left}" y="${b.top}" width="${Math.max(b.right - b.left, 0)}" height="${Math.max(b.bottom - b.top, 0)}" fill="${fill}"/>`
-    );
+    if (fill)
+      this.parts.push([kind, b.left, b.top, Math.max(b.right - b.left, 0), Math.max(b.bottom - b.top, 0), fill]);
   }
 
-  path(kind: string, d: string, fill: string) {
-    if (fill) this.parts.push(`<path data-kind="${kind}" d="${d}" fill="${fill}"/>`);
-  }
-
-  /** A path stroked `width` px wide, centered on it; unlike a rect's, drawn when it encloses nothing. */
-  stroke(kind: string, d: string, stroke: string, width: number) {
-    if (stroke)
-      this.parts.push(`<path data-kind="${kind}" d="${d}" fill="none" stroke="${stroke}" stroke-width="${width}"/>`);
+  /** The shapes, as elements in `svg`. */
+  build(svg: SVGSVGElement) {
+    for (const [kind, x, y, width, height, fill] of this.parts) {
+      const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      const attributes = { 'data-kind': kind, x, y, width, height, fill };
+      for (const [name, value] of Object.entries(attributes)) rect.setAttribute(name, String(value));
+      svg.append(rect);
+    }
   }
 }
 
-/** Draws a display cutout, in viewport coordinates, as `Overlay.setShowDisplayCutout` gives it. */
-function drawCutout(s: Shapes, config: Protocol.Overlay.DisplayCutoutConfig) {
-  const { x, y, width: w, height: h } = config.rect;
-  const fill = config.contentColor ? css(config.contentColor) : 'rgba(0,0,0,1)';
-  const box = { left: x, top: y, right: x + w, bottom: y + h };
-  if (config.shape === 'rectangle') s.rect('cutout', box, fill);
-  else if (config.shape === 'pill') {
-    const r = Math.min(config.borderRadius ?? 0, w / 2, h / 2);
-    s.path(
-      'cutout',
-      `M${x + r} ${y}H${x + w - r}A${r} ${r} 0 0 1 ${x + w} ${y + r}V${y + h - r}A${r} ${r} 0 0 1 ${x + w - r} ${y + h}H${x + r}A${r} ${r} 0 0 1 ${x} ${y + h - r}V${y + r}A${r} ${r} 0 0 1 ${x + r} ${y}Z`,
-      fill
-    );
-  } else if (config.shape === 'circle') {
-    const r = config.radius ?? 0;
-    const cx = config.cx ?? 0;
-    const cy = config.cy ?? 0;
-    s.path('cutout', `M${cx - r} ${cy}A${r} ${r} 0 1 0 ${cx + r} ${cy}A${r} ${r} 0 1 0 ${cx - r} ${cy}Z`, fill);
-  } else {
-    // A notch: shoulders curving out of the top edge, rounded lower corners.
-    const u = Math.min(config.upperRadius ?? 0, w / 4);
-    const l = Math.min(config.lowerRadius ?? 0, w / 4, h);
-    s.path(
-      'cutout',
-      `M${x - u} ${y}H${x + w + u}A${u} ${u} 0 0 0 ${x + w} ${y + u}V${y + h - l}A${l} ${l} 0 0 1 ${x + w - l} ${y + h}H${x + l}A${l} ${l} 0 0 1 ${x} ${y + h - l}V${y + u}A${u} ${u} 0 0 0 ${x - u} ${y}Z`,
-      fill
-    );
-  }
-}
-
-/**
- * The hinge as Chrome paints it: filled dark gray unless given a color, outlined 2px centered on
- * its edges, which is all there is of a fold with no width (the frontend's foldable devices).
- */
-function drawHinge(s: Shapes, hinge: Protocol.Overlay.HingeConfig) {
-  const { x, y, width, height } = hinge.rect;
-  s.rect('hinge', { left: x, top: y, right: x + width, bottom: y + height }, css(hinge.contentColor) || HINGE_COLOR);
-  s.stroke('hinge-outline', `M${x} ${y}H${x + width}V${y + height}H${x}Z`, css(hinge.outlineColor), 2);
-}
-
-const HINGE_COLOR = 'rgba(38,38,38,1)';
+const HINGE: Shape = {
+  rect: [RECT],
+  contentColor: [RGBA_SHAPE, 'optional'],
+  outlineColor: [RGBA_SHAPE, 'optional'],
+};
 
 /**
  * Checks a hinge's config as Chrome deserializes and checks it, and returns it with its rectangle
  * in whole pixels, as Chrome takes it. A config kept unchecked would throw on each redraw.
  */
 function checkHinge(config: Protocol.Overlay.HingeConfig): Protocol.Overlay.HingeConfig {
-  const bad = (name: string, why: string): never => {
-    throw new CdpError('Invalid parameters', -32602, `Failed to deserialize params.hingeConfig.${name} - ${why}`);
-  };
-  const rect: unknown = config.rect;
-  if (rect === undefined) bad('rect', 'BINDINGS: mandatory field missing');
-  if (typeof rect !== 'object' || rect === null || Array.isArray(rect)) return bad('rect', 'CBOR: map start expected');
-  const fields = new Map(Object.entries(rect));
-  const keys = ['height', 'width', 'x', 'y'] as const;
-  for (const key of keys) {
-    const value: unknown = fields.get(key);
-    if (value !== undefined && typeof value !== 'number') bad(`rect.${key}`, 'BINDINGS: double value expected');
-  }
-  for (const key of keys) if (fields.get(key) === undefined) bad(`rect.${key}`, 'BINDINGS: mandatory field missing');
+  deserialize(config, HINGE, 'hingeConfig');
   const [x, y, width, height] = [config.rect.x, config.rect.y, config.rect.width, config.rect.height].map(Math.trunc);
   if ([x, y, width, height].some(n => n === undefined || n < 0)) throw new CdpError('Invalid hinge rectangle.', -32602);
-  return { ...config, rect: { x: x ?? 0, y: y ?? 0, width: width ?? 0, height: height ?? 0 } };
+  return {
+    ...config,
+    rect: { x: x ?? 0, y: y ?? 0, width: width ?? 0, height: height ?? 0 },
+  };
 }
 
-/** Checks a cutout's config as Chrome does, in the same order. */
+const CUTOUT: Shape = {
+  rect: [RECT],
+  shape: ['string'],
+  borderRadius: ['int32', 'optional'],
+  upperRadius: ['int32', 'optional'],
+  lowerRadius: ['int32', 'optional'],
+  cx: ['int32', 'optional'],
+  cy: ['int32', 'optional'],
+  radius: ['int32', 'optional'],
+  contentColor: [RGBA_SHAPE, 'optional'],
+};
+
+/** Checks a cutout's config as Chrome deserializes and checks it, in the same order. */
 function checkCutout(config: Protocol.Overlay.DisplayCutoutConfig) {
+  deserialize(config, CUTOUT, 'displayCutoutConfig');
+  const shapes: string[] = ['pill', 'notch', 'circle', 'rectangle'];
+  if (!shapes.includes(config.shape)) throw new CdpError('Unsupported display cutout shape.', -32602);
   const { rect } = config;
   const numbers = [rect.x, rect.y, rect.width, rect.height, config.borderRadius, config.upperRadius];
   numbers.push(config.lowerRadius, config.cx, config.cy, config.radius);
-  if (numbers.some(n => n !== undefined && n < 0)) throw new CdpError('Invalid display cutout geometry.', -32602);
-  const shapes: string[] = ['pill', 'notch', 'circle', 'rectangle'];
-  if (!shapes.includes(config.shape)) throw new CdpError('Unsupported display cutout shape.', -32602);
+  if (numbers.some(n => n !== undefined && Math.trunc(n) < 0))
+    throw new CdpError('Invalid display cutout geometry.', -32602);
   if (config.shape === 'pill' && config.borderRadius === undefined)
     throw new CdpError('Pill display cutout requires borderRadius.', -32602);
   if (config.shape === 'notch' && (config.upperRadius === undefined || config.lowerRadius === undefined))
@@ -160,8 +135,28 @@ function isolate(
   s.rect('mask', { left: b.right, top: b.top, right: innerWidth, bottom: b.bottom }, mask);
   const sides: [string, Box, boolean, boolean][] = [
     ['ew-resize', { left: b.right, top: b.top, right: b.right + HANDLE, bottom: b.bottom }, true, false],
-    ['ns-resize', { left: b.left, top: b.bottom, right: b.right, bottom: b.bottom + HANDLE }, false, true],
-    ['nwse-resize', { left: b.right, top: b.bottom, right: b.right + HANDLE, bottom: b.bottom + HANDLE }, true, true],
+    [
+      'ns-resize',
+      {
+        left: b.left,
+        top: b.bottom,
+        right: b.right,
+        bottom: b.bottom + HANDLE,
+      },
+      false,
+      true,
+    ],
+    [
+      'nwse-resize',
+      {
+        left: b.right,
+        top: b.bottom,
+        right: b.right + HANDLE,
+        bottom: b.bottom + HANDLE,
+      },
+      true,
+      true,
+    ],
   ];
   for (const [cursor, box, dx, dy] of sides) {
     s.rect('resizer', box, css(config.resizerColor));
@@ -200,7 +195,10 @@ function dragHandle(event: PointerEvent, handles: Handle[], onDrag: () => void) 
     { capture: true, signal: stop.signal }
   );
   for (const end of ['pointerup', 'pointercancel'])
-    addEventListener(end, () => stop.abort(), { capture: true, signal: stop.signal });
+    addEventListener(end, () => stop.abort(), {
+      capture: true,
+      signal: stop.signal,
+    });
 }
 
 interface Tools {
@@ -217,10 +215,17 @@ interface Tools {
  * The persistent overlays (grid, flex, container query, scroll snap, isolation mode, hinge,
  * display cutout): drawn under highlightNode's, redrawn every frame while any is shown, since
  * Chrome's follow layout, scrolling and resizing alike. Grid, flex, scroll snap and container query
- * overlays are drawn by Chrome's own drawing code (drawing.ts), the others in a click-through SVG layer.
+ * overlays are drawn by Chrome's own drawing code (drawing.ts), and so are the hinge and the cutout, in
+ * the highlight's overlay over the rest as in Chrome; isolation mode in a click-through SVG layer.
  */
 export function registerOverlayTools(ctx: Context, zIndex: number, load: InspectorOverlayLoader | undefined) {
-  const tools: Tools = { grid: new Map(), flex: new Map(), container: new Map(), snap: new Map(), isolated: new Map() };
+  const tools: Tools = {
+    grid: new Map(),
+    flex: new Map(),
+    container: new Map(),
+    snap: new Map(),
+    isolated: new Map(),
+  };
   const own = new OwnLayer('overlay-tools', RANK.tools, LAYER_STYLE(zIndex));
   let layer: HTMLDivElement | null = null;
   /** The isolation handles drawn, and the listener starting a drag on them while there are any. */
@@ -240,6 +245,8 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
     }
   };
   const drawing = new OverlayDrawing(load, zIndex, 'overlay-drawing', RANK.drawing);
+  // The hinge and the cutout, in the highlight's overlay as Chrome draws them, over the rest.
+  const device = new OverlayDrawing(load, zIndex, 'overlay-device', RANK.device, 'highlight');
   let frame = 0;
   let drawn = '';
 
@@ -256,6 +263,7 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
       layer = null;
       drawn = '';
       drawing.draw([]);
+      device.draw([]);
       return;
     }
     const calls: DrawCall[] = [];
@@ -278,15 +286,15 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
       if (highlight) calls.push(['drawContainerQueryHighlight', highlight]);
     }
     drawing.draw(calls);
-    const s = new Shapes();
+    const { hinge, cutout } = tools;
+    const deviceCalls: DrawCall[] = [];
+    if (hinge) deviceCalls.push(['drawHighlight', hingeHighlight(hinge)]);
+    if (cutout) deviceCalls.push(['drawHighlight', cutoutHighlight(cutout)]);
+    device.draw(deviceCalls);
     const isolated = live(tools.isolated);
     listenToHandles(isolated.length > 0);
-    const { hinge, cutout } = tools;
-    if (hinge) drawHinge(s, hinge);
-    if (cutout) drawCutout(s, cutout);
-    // No layer for grid, flex, scroll snap and containers alone, which the drawing layer draws: its SVG markup is what pages
-    // requiring Trusted Types refuse.
-    if (!s.parts.length && !isolated.length) {
+    // Our own layer for isolation mode alone.
+    if (!isolated.length) {
       own.remove();
       layer = null;
       drawn = '';
@@ -296,19 +304,18 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
     if (!own.shown) drawn = '';
     layer = own.show();
     // Rebuilt only when something moved: the isolation handles are rebuilt with the rest.
-    const key = s.parts.join('') + JSON.stringify(isolated.map(([el, c]) => [bounds(boxModel(el).border), c]));
+    const key = JSON.stringify(isolated.map(([el, c]) => [bounds(boxModel(el).border), c]));
     if (key !== drawn) {
       drawn = key;
       layer.replaceChildren();
       const shapes = new Shapes();
-      shapes.parts.push(...s.parts);
       handles = [];
       for (const [el, config] of isolated) isolate(layer, shapes, el, config, handles);
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       // Inline, so that the page's own rules for svg do not apply.
       svg.style.cssText = `position:absolute;left:0;top:0;width:100%;height:100%;display:block;overflow:visible;
         margin:0;padding:0;border:0;max-width:none;max-height:none;transform:none;opacity:1;visibility:visible`;
-      svg.innerHTML = shapes.parts.join('');
+      shapes.build(svg);
       layer.prepend(svg);
     }
     schedule();

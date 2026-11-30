@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 
@@ -129,11 +128,17 @@ test('errors match Chrome', async () => {
     ],
     [
       'hinge negative',
-      s => s.send('Overlay.setShowHinge', { hingeConfig: { rect: { x: -1, y: 0, width: 5, height: 5 } } }),
+      s =>
+        s.send('Overlay.setShowHinge', {
+          hingeConfig: { rect: { x: -1, y: 0, width: 5, height: 5 } },
+        }),
     ],
     [
       'hinge empty',
-      s => s.send('Overlay.setShowHinge', { hingeConfig: { rect: { x: 1, y: 0, width: 0, height: 5 } } }),
+      s =>
+        s.send('Overlay.setShowHinge', {
+          hingeConfig: { rect: { x: 1, y: 0, width: 0, height: 5 } },
+        }),
     ],
     ['hinge off', s => s.send('Overlay.setShowHinge', {})],
     // rect is mandatory, which the types do not let a call leave out.
@@ -150,14 +155,22 @@ test('errors match Chrome', async () => {
       'window controls on',
       s =>
         s.send('Overlay.setShowWindowControlsOverlay', {
-          windowControlsOverlayConfig: { showCSS: true, selectedPlatform: 'Windows', themeColor: '#ff0000' },
+          windowControlsOverlayConfig: {
+            showCSS: true,
+            selectedPlatform: 'Windows',
+            themeColor: '#ff0000',
+          },
         }),
     ],
     [
       'window controls unknown platform',
       s =>
         s.send('Overlay.setShowWindowControlsOverlay', {
-          windowControlsOverlayConfig: { showCSS: false, selectedPlatform: 'Bogus', themeColor: 'zzz' },
+          windowControlsOverlayConfig: {
+            showCSS: false,
+            selectedPlatform: 'Bogus',
+            themeColor: 'zzz',
+          },
         }),
     ],
     [
@@ -177,14 +190,35 @@ test('errors match Chrome', async () => {
         ),
     ],
     ['window controls off', s => s.send('Overlay.setShowWindowControlsOverlay', {})],
-    ['frame unknown', s => s.send('Overlay.highlightFrame', { frameId: 'nope', contentColor: red })],
+    [
+      'frame unknown',
+      s =>
+        s.send('Overlay.highlightFrame', {
+          frameId: 'nope',
+          contentColor: red,
+        }),
+    ],
     ...(
       [
         ['cutout negative', { rect: { x: -1, y: 0, width: 9, height: 9 }, shape: 'pill' }],
-        ['cutout negative radius', { rect: { x: 1, y: 0, width: 9, height: 9 }, shape: 'pill', borderRadius: -1 }],
+        [
+          'cutout negative radius',
+          {
+            rect: { x: 1, y: 0, width: 9, height: 9 },
+            shape: 'pill',
+            borderRadius: -1,
+          },
+        ],
         ['cutout shape', { rect: { x: 1, y: 0, width: 9, height: 9 }, shape: 'blob' }],
         ['cutout pill', { rect: { x: 1, y: 0, width: 9, height: 9 }, shape: 'pill' }],
-        ['cutout notch', { rect: { x: 1, y: 0, width: 9, height: 9 }, shape: 'notch', upperRadius: 2 }],
+        [
+          'cutout notch',
+          {
+            rect: { x: 1, y: 0, width: 9, height: 9 },
+            shape: 'notch',
+            upperRadius: 2,
+          },
+        ],
         ['cutout circle', { rect: { x: 1, y: 0, width: 9, height: 9 }, shape: 'circle', cx: 2 }],
         ['cutout rectangle', { rect: { x: 1, y: 0, width: 9, height: 9 }, shape: 'rectangle' }],
       ] as const
@@ -193,11 +227,36 @@ test('errors match Chrome', async () => {
       // An unknown shape is what is checked, which the types do not allow.
       s => s.send('Overlay.setShowDisplayCutout', JSON.parse(JSON.stringify({ displayCutoutConfig: config }))),
     ]),
+    // As Chrome deserializes the config: the radii and the circle's numbers are int32s, the
+    // rectangle's doubles; each field checked in the order given.
+    ...[
+      '{"rect":{"x":1,"y":0,"width":9,"height":9},"shape":"notch","upperRadius":2.5,"lowerRadius":1}',
+      '{"rect":{"x":1,"y":0,"width":9,"height":9},"shape":"circle","radius":1.5,"cx":"a","cy":1}',
+      '{"rect":{"x":1,"y":0,"width":9,"height":9},"shape":"circle","cx":"a","radius":1.5,"cy":1}',
+      '{"rect":{"x":1,"y":0,"width":9,"height":9},"shape":"pill","borderRadius":3000000000}',
+      '{"rect":{"x":1,"y":0,"width":9,"height":9},"shape":"pill","borderRadius":2.0}',
+      '{"shape":"pill","borderRadius":2}',
+      '{"rect":{"x":1,"y":0,"height":9},"shape":"pill","borderRadius":2}',
+      '{"rect":{"x":"1","y":0,"width":9,"height":9},"shape":"pill","borderRadius":2}',
+      '{"rect":[1],"shape":"pill","borderRadius":2}',
+      '{"rect":{"x":1,"y":0,"width":9,"height":9},"borderRadius":2}',
+      '{"rect":{"x":1,"y":0,"width":9,"height":9},"shape":3}',
+      '{"upperRadius":0.5,"rect":{"x":1,"y":0,"height":9},"shape":"notch"}',
+      '{"rect":{"x":1,"y":0,"width":9,"height":9},"shape":"rectangle","contentColor":{"r":1}}',
+      '{"rect":{"x":1,"y":0,"width":9,"height":9},"shape":"rectangle","contentColor":"red"}',
+    ].map((config): [string, (side: Side) => Promise<unknown>] => [
+      `cutout ${config}`,
+      s => s.send('Overlay.setShowDisplayCutout', JSON.parse(`{"displayCutoutConfig":${config}}`)),
+    ]),
     ['cutout off', s => s.send('Overlay.setShowDisplayCutout', {})],
   ];
+  const ours: string[] = [];
+  const chrome: string[] = [];
   for (const [name, run] of cases) {
-    assert.equal(await failure(() => run(oursWithData)), await failure(() => run(t.chrome)), name);
+    ours.push(`${name}: ${await failure(() => run(oursWithData))}`);
+    chrome.push(`${name}: ${await failure(() => run(t.chrome))}`);
   }
+  assert.deepEqual(ours, chrome);
   // Puppeteer drops the code of Chrome's errors: these are invalid parameters in Chrome's source
   // (InspectorOverlayAgent::setShowHinge, setShowDisplayCutout).
   const codes = await t.page.evaluate(async () => {
@@ -208,9 +267,15 @@ test('errors match Chrome', async () => {
       );
     const rect = { x: -1, y: 0, width: 5, height: 5 };
     return [
-      await code(window.__session.call('Overlay.setShowHinge', { hingeConfig: { rect } })),
       await code(
-        window.__session.call('Overlay.setShowDisplayCutout', { displayCutoutConfig: { rect, shape: 'pill' } })
+        window.__session.call('Overlay.setShowHinge', {
+          hingeConfig: { rect },
+        })
+      ),
+      await code(
+        window.__session.call('Overlay.setShowDisplayCutout', {
+          displayCutoutConfig: { rect, shape: 'pill' },
+        })
       ),
       await code(
         window.__session.call('Overlay.setShowDisplayCutout', {
@@ -225,109 +290,22 @@ test('errors match Chrome', async () => {
 // Grid, flex, scroll snap and container query overlays are drawn by Chrome's overlay code:
 // overlay-drawing.conformance.test.ts, overlay-scroll-snap.conformance.test.ts,
 // overlay-container-query.conformance.test.ts.
-test('the hinge and the display cutout are drawn where given', async () => {
-  const gray = { r: 38, g: 38, b: 38 };
-  await t.ours.send('Overlay.setShowHinge', {
-    hingeConfig: { rect: { x: 100, y: 0, width: 20, height: 300 }, contentColor: gray },
-  });
-  await t.ours.send('Overlay.setShowDisplayCutout', {
-    displayCutoutConfig: { rect: { x: 10, y: 0, width: 50, height: 20 }, shape: 'rectangle' },
-  });
-  await frames();
-  assert.deepEqual(await shapes('hinge'), [[100, 0, 20, 300]]);
-  assert.deepEqual(await shapes('cutout'), [[10, 0, 50, 20]]);
-  await t.ours.send('Overlay.setShowHinge', {});
-  await t.ours.send('Overlay.setShowDisplayCutout', {});
-  await frames();
-  assert.deepEqual(await shapes('hinge'), []);
-  assert.equal(await t.page.evaluate(() => document.querySelector('[data-devtools-anywhere="overlay-tools"]')), null);
-});
-
-/** The pixels of a full screenshot (Chrome's overlay is not in a clipped one) along a row and a column. */
-async function hingePixels() {
-  const shot = await t.page.screenshot({ encoding: 'base64' });
-  return t.page.evaluate(async data => {
-    const img = new Image();
-    img.src = `data:image/png;base64,${data}`;
-    await img.decode();
-    const canvas = document.createElement('canvas');
-    canvas.width = img.width;
-    canvas.height = img.height;
-    const g = canvas.getContext('2d');
-    g?.drawImage(img, 0, 0);
-    const at = (x: number, y: number) => Array.from(g?.getImageData(x, y, 1, 1).data ?? []).join(',');
-    const row = Array.from({ length: 50 }, (_, i) => at(95 + i, 150));
-    const column = Array.from({ length: 6 }, (_, i) => at(110, 197 + i));
-    const across = Array.from({ length: 6 }, (_, i) => at(150, 97 + i));
-    return { row, column, across };
-  }, shot);
-}
-
-test('the hinge is painted as Chrome paints it', async () => {
-  await t.page.evaluate(() => {
-    const blank = document.createElement('div');
-    blank.id = 'blank';
-    blank.style.cssText = 'position:fixed;inset:0;background:#fff;z-index:2147483646';
-    document.body.append(blank);
-  });
-  const red = { r: 255, g: 0, b: 0 };
-  const blue = { r: 0, g: 0, b: 255 };
-  const configs: [string, Protocol.Overlay.HingeConfig][] = [
-    // No contentColor: Chrome fills it dark gray.
-    ['default color', { rect: { x: 100, y: 0, width: 40, height: 200 } }],
-    ['filled and outlined', { rect: { x: 100, y: 0, width: 40, height: 200 }, contentColor: blue, outlineColor: red }],
-    // A fold's crease, as the frontend's foldable devices give it: no width, an outline only.
-    ['no width', { rect: { x: 100, y: 0, width: 0, height: 200 }, outlineColor: red }],
-    ['no height', { rect: { x: 0, y: 100, width: 300, height: 0 }, outlineColor: red }],
-    ['no width, filled', { rect: { x: 100, y: 0, width: 0, height: 200 }, contentColor: blue }],
-    // Chrome takes the rectangle in whole pixels.
-    ['fractions', { rect: { x: 100.7, y: 0.5, width: 40.7, height: 199.9 }, contentColor: blue }],
-  ];
-  try {
-    for (const [name, hingeConfig] of configs) {
-      const seen = [];
-      for (const side of [t.chrome, t.ours]) {
-        try {
-          await side.send('Overlay.setShowHinge', { hingeConfig });
-          await frames();
-          seen.push(await hingePixels());
-        } finally {
-          await side.send('Overlay.setShowHinge', {});
-          await frames();
-        }
-      }
-      assert.deepEqual(seen[1], seen[0], name);
-    }
-  } finally {
-    await t.page.evaluate(() => document.querySelector('#blank')?.remove());
-  }
-});
-
-test('a hinge Chrome rejects leaves the other overlays drawn', async () => {
-  const errors: string[] = [];
-  const onError = (e: unknown) => {
-    errors.push(String(e));
-  };
-  t.page.on('pageerror', onError);
-  await t.ours.send('Overlay.setShowDisplayCutout', {
-    displayCutoutConfig: { rect: { x: 10, y: 0, width: 50, height: 20 }, shape: 'rectangle' },
-  });
-  await assert.rejects(t.ours.send('Overlay.setShowHinge', JSON.parse('{"hingeConfig":{}}')));
-  await frames();
-  await t.ours.send('Overlay.setShowDisplayCutout', {
-    displayCutoutConfig: { rect: { x: 20, y: 0, width: 50, height: 20 }, shape: 'rectangle' },
-  });
-  await frames();
-  assert.deepEqual(await shapes('cutout'), [[20, 0, 50, 20]]);
-  t.page.off('pageerror', onError);
-  assert.deepEqual(errors, []);
-  await t.ours.send('Overlay.setShowDisplayCutout', {});
-});
+// The hinge and the display cutout are drawn by Chrome's overlay code: overlay-device.conformance.test.ts.
 
 test('the window controls overlay ends the highlight, as Chrome does', async () => {
-  const wco = { showCSS: true, selectedPlatform: 'Windows', themeColor: '#ff0000' };
+  const wco = {
+    showCSS: true,
+    selectedPlatform: 'Windows',
+    themeColor: '#ff0000',
+  };
   for (const config of [wco, undefined]) {
-    await t.ours.send('Overlay.highlightRect', { x: 10, y: 10, width: 50, height: 50, color: { r: 0, g: 255, b: 0 } });
+    await t.ours.send('Overlay.highlightRect', {
+      x: 10,
+      y: 10,
+      width: 50,
+      height: 50,
+      color: { r: 0, g: 255, b: 0 },
+    });
     assert.notDeepEqual(await highlightBoxes(), []);
     await t.ours.send('Overlay.setShowWindowControlsOverlay', config ? { windowControlsOverlayConfig: config } : {});
     assert.deepEqual(await highlightBoxes(), []);
@@ -339,7 +317,10 @@ test('an isolated element is masked and resized by its handles', async () => {
     isolatedElementHighlightConfigs: [
       {
         nodeId: await nodeId(t.ours, '#iso'),
-        isolationModeHighlightConfig: { maskColor: { r: 0, g: 0, b: 0, a: 0.3 }, resizerColor: { r: 9, g: 9, b: 9 } },
+        isolationModeHighlightConfig: {
+          maskColor: { r: 0, g: 0, b: 0, a: 0.3 },
+          resizerColor: { r: 9, g: 9, b: 9 },
+        },
       },
     ],
   });
@@ -353,7 +334,9 @@ test('an isolated element is masked and resized by its handles', async () => {
   await t.page.mouse.move(right + 30, middle, { steps: 3 });
   await t.page.mouse.up();
   assert.equal(await t.page.evaluate(() => document.querySelector<HTMLElement>('#iso')?.style.width), '70px');
-  await t.ours.send('Overlay.setShowIsolatedElements', { isolatedElementHighlightConfigs: [] });
+  await t.ours.send('Overlay.setShowIsolatedElements', {
+    isolatedElementHighlightConfigs: [],
+  });
 });
 
 /** Boxes drawn by highlightNode and highlightFrame. */
@@ -374,14 +357,19 @@ const highlightBoxes = () =>
 test('highlightFrame highlights the content box of the frame owner, the top frame nothing', async () => {
   const { frameTree } = await t.ours.send('Page.getFrameTree');
   const child = frameTree.childFrames?.find(f => f.frame.url === 'about:srcdoc')?.frame.id ?? '';
-  await t.ours.send('Overlay.highlightFrame', { frameId: frameTree.frame.id, contentColor: { r: 1, g: 2, b: 3 } });
+  await t.ours.send('Overlay.highlightFrame', {
+    frameId: frameTree.frame.id,
+    contentColor: { r: 1, g: 2, b: 3 },
+  });
   assert.deepEqual(await highlightBoxes(), []);
   await t.ours.send('Overlay.highlightFrame', {
     frameId: child,
     contentColor: { r: 1, g: 2, b: 3, a: 0.5 },
     contentOutlineColor: { r: 255, g: 0, b: 0 },
   });
-  const { model } = await t.ours.send('DOM.getBoxModel', { nodeId: await nodeId(t.ours, '#fr') });
+  const { model } = await t.ours.send('DOM.getBoxModel', {
+    nodeId: await nodeId(t.ours, '#fr'),
+  });
   const boxes = await highlightBoxes();
   assert.deepEqual(boxes[3], quadRect(model.content));
   // The outline of the content box.
@@ -405,11 +393,16 @@ test('highlightFrame highlights the content box of the frame owner, the top fram
 });
 
 test('disable removes the overlays', async () => {
-  await t.ours.send('Overlay.setShowHinge', {
-    hingeConfig: { rect: { x: 1, y: 1, width: 2, height: 2 }, contentColor: { r: 0, g: 0, b: 0 } },
+  await t.ours.send('Overlay.setShowIsolatedElements', {
+    isolatedElementHighlightConfigs: [
+      {
+        nodeId: await nodeId(t.ours, '#iso'),
+        isolationModeHighlightConfig: { maskColor: { r: 0, g: 0, b: 0 } },
+      },
+    ],
   });
   await frames();
-  assert.equal((await shapes('hinge')).length, 1);
+  assert.equal((await shapes('mask')).length, 4);
   await t.ours.send('Overlay.disable');
   assert.equal(await t.page.evaluate(() => document.querySelector('[data-devtools-anywhere="overlay-tools"]')), null);
 });

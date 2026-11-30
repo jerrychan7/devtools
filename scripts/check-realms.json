@@ -7,7 +7,7 @@
   "domains/overlay/drawing.ts": 2,
   "domains/overlay/highlights/flex-items.ts": 2,
   "domains/overlay/overlay.ts": 4,
-  "domains/overlay/tools.ts": 2,
+  "domains/overlay/tools.ts": 3,
   "domains/page/render.ts": 4,
   "domains/page/screencast.ts": 1,
   "domains/page/screenshot.ts": 1,

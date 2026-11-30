@@ -36,7 +36,9 @@ export const RANK = {
   drawing: 2,
   highlight: 3,
   highlightDrawing: 4,
-  viewportSize: 5,
+  /** The hinge and display cutout, which Chrome draws after the highlight. */
+  device: 5,
+  viewportSize: 6,
 } as const;
 
 /** One of our layers: the popover, and the element holding it in the page (its shadow host). */
