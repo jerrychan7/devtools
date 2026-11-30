@@ -31,10 +31,10 @@ function bounds(quad: number[]): Box {
 class Shapes {
   readonly parts: string[] = [];
 
-  rect(kind: string, b: Box, fill: string, stroke = '') {
-    if (!fill && !stroke) return;
+  rect(kind: string, b: Box, fill: string) {
+    if (!fill) return;
     this.parts.push(
-      `<rect data-kind="${kind}" x="${b.left}" y="${b.top}" width="${Math.max(b.right - b.left, 0)}" height="${Math.max(b.bottom - b.top, 0)}" fill="${fill || 'none'}" stroke="${stroke || 'none'}"/>`
+      `<rect data-kind="${kind}" x="${b.left}" y="${b.top}" width="${Math.max(b.right - b.left, 0)}" height="${Math.max(b.bottom - b.top, 0)}" fill="${fill}"/>`
     );
   }
 

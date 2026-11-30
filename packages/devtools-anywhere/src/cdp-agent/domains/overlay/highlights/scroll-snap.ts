@@ -157,8 +157,9 @@ function physicalAlign(area: CSSStyleDeclaration, container: CSSStyleDeclaration
 function snapAxes(s: CSSStyleDeclaration): { x: boolean; y: boolean } | null {
   const axis = s.scrollSnapType.split(/\s+/)[0];
   if (!axis || axis === 'none') return null;
-  const logical = axis === 'block' ? 'y' : axis === 'inline' ? 'x' : axis;
-  const physical = horizontal(s) || logical === 'both' ? logical : logical === 'x' ? 'y' : 'x';
+  // Only block and inline depend on the writing mode (GetPhysicalSnapType).
+  const h = horizontal(s);
+  const physical = axis === 'block' ? (h ? 'y' : 'x') : axis === 'inline' ? (h ? 'x' : 'y') : axis;
   return { x: physical !== 'y', y: physical !== 'x' };
 }
 
