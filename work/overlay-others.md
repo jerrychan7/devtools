@@ -62,6 +62,8 @@
 
 ## 差异
 
+「容器查询：Styles 面板的容器框」「铰链」「窗口控件叠加层」三条现在就会报错，已移到卡片 overlay-errors（用户 2026-11-30）。
+
 以下差异都还没有实测。「我们」是 2026-11-30 读代码得出的现状；「Chrome」只写源码里能确定的部分：叠加层页面的绘制 JS（`io/`）和前端发什么（`fe/`），由 C++ 决定的标「待对照源码」，实际表现一律「<待实测>」。「容器查询：标出被查询的后代」和「并入的沙箱 iframe 里的常驻叠加层」来自 roadmap；原来笼统的「scroll-snap、隔离、铰链、刘海、框架的细节」拆成了下面各条；其余是读代码新发现的。「能否做、成本」里的行数都是估计，「推荐」是实测前的初步意见。
 
 ### 容器查询：标出被查询的后代
@@ -71,16 +73,6 @@
 - 能否做、成本：能（估计 100–200 行加测试）。`agent/core/style/container-query.ts` 已能为元素找容器（`findContainer`，101 行，未导出）、判断条件（`containerMatches`，318 行）：遍历样式表里的 @container 规则，取命中其选择器的后代，找各自的容器，等于本容器的就描。结果要缓存到样式表或 DOM 变化时再算，否则每帧都算（`overlay/tools.ts:355`）。不进探针
 - 做错的代价：低，只影响绘制，可改回
 - 推荐：做，理由：徽章入口常用，前端已给出后代的样式；同一套逻辑顺带实现 `DOM.getQueryingDescendantsForContainer`
-- 处理：<待定>
-- 决定：
-
-### 容器查询：Styles 面板的容器框
-- Chrome：<待实测>。源码：Styles 面板 @container 规则头的容器链接靠 `DOM.getContainerForNode` 找容器（`fe/panels/elements/StylePropertiesSection.ts:1117, 1231`）；悬停链接时以 `container-outline` 模式发 `highlightNode`，不给四个盒的颜色，开 `showInfo`，另给 `containerQueryContainerHighlightConfig.containerBorder`（虚线）（`fe/panels/elements/components/QueryContainer.ts:131`，`fe/core/sdk/OverlayModel.ts:578, 799-806`）；叠加层把它画在节点高亮里（`io/tool_highlight.ts:203-207`）
-- 我们：两头都缺。`DOM.getContainerForNode` 没注册，回 -32601（`agent/core/session.ts:177`），前端对 -32601 记一条 console.error（`fe/core/protocol_client/InspectorBackend.ts:661-666, 710-711`），链接不出现；即使有，`highlightNode` 也不看 `containerQueryContainerHighlightConfig`，只画四个盒和标签（`overlay/overlay.ts:150-174`）
-- 用户可感知：选中受 @container 规则影响的元素：Styles 面板里该规则头没有容器链接，每条这样的规则在前端控制台留两条错误（读代码得出）。Chrome 一侧 <待实测>
-- 能否做、成本：能（估计 60–120 行）。`getContainerForNode` 的 `containerName`、`physicalAxes`、`logicalAxes` 对得上 `findContainer` 的名字和轴（我们报给前端的 `CSSContainerQuery` 就是用 `queriedAxes` 算的，`agent/domains/css/matching/rule-view.ts:116-125`）；`queriesScrollState`、`queriesAnchored` 要另看。容器框复用 `drawContainer`。这是 DOM 域的命令，不在叠加层里
-- 做错的代价：低到中：找错容器，链接指向错的元素；可改回
-- 推荐：做，理由：前端遇到 @container 规则就调用，现在每次都留错误。可拆出去（见进度）
 - 处理：<待定>
 - 决定：
 
@@ -133,20 +125,6 @@
 - 处理：<待定>
 - 决定：
 
-### 铰链
-- Chrome：<待实测>。协议：`contentColor` 缺省为「a dark color」，`outlineColor` 缺省透明（`pdl/Overlay.pdl:225-233`）。绘制在 C++，待对照源码
-- 我们：画一个 SVG rect（`overlay/tools.ts:330-338`）：
-  - 不给 `contentColor` 就不填（`css()` 返回空串，13-14 行），与协议的缺省不同
-  - 宽或高为 0 时 SVG 的 rect 不渲染，填充、描边都没有
-  - 描边是 SVG 默认的 1px
-  - `hingeConfig` 缺 `rect`（协议必填）也照收，下一帧 `draw()` 解构 `hinge.rect` 抛错，常驻层的重画循环就此停掉，错误作为未捕获异常落到页面里（330-331、355 行）
-- 用户可感知：shell 模式的设备模式：默认列出的 Pixel 9 Pro Fold、Galaxy Z Fold 6 的展开姿态（spanned）正是宽或高为 0、只靠 `outlineColor` 显示的铰链（`fe/models/emulation/EmulatedDevices.ts:1776-1804, 1831-1859`），我们看不到折痕；Surface Duo（默认不列出）34px 宽的铰链能画出。与 Chrome 的差别 <待实测>
-- 能否做、成本：能，小（估计 10–20 行）
-- 做错的代价：低
-- 推荐：做，理由：默认设备列表里就有，改动小
-- 处理：<待定>
-- 决定：
-
 ### 刘海（display cutout）
 - Chrome：<待实测>。绘制在 C++，待对照源码。参数校验已有对照测试（`overlay/overlay-tools.conformance.test.ts:117-131`）
 - 我们：四种形状自己画（`overlay/tools.ts:181-209`）：`circle` 只用 cx、cy、radius，不看 `rect`，cx、cy 当视口坐标；`notch` 的路径（上肩外弯、下角圆）是自拟的；缺省黑色，同协议（`pdl/Overlay.pdl:262`）
@@ -154,16 +132,6 @@
 - 能否做、成本：能，小（估计 20–40 行，几何照实测改）
 - 做错的代价：低
 - 推荐：推迟到 roadmap，理由：前端无入口；实测若差别明显再顺手改
-- 处理：<待定>
-- 决定：
-
-### 窗口控件叠加层（Window Controls Overlay）
-- Chrome：<待实测>。源码：叠加层按平台在视口顶部画假的标题栏按钮（`io/tool_window_controls.ts:48-65`，`io/tool_window_controls.css:7-105`）：Windows 238×33、Linux 196×34，靠右，图标为 chevron、ellipsis、最小化、最大化、关闭；Mac 左边 74×40 的红黄绿三个圆点、右边 100×40；底色取 `themeColor`，图标色按对比度选。后端在绘制之外还做不做别的，待对照源码
-- 我们：`Overlay.setShowWindowControlsOverlay` 没注册（`agent/domains/stubs.ts` 也没有），回 -32601「'Overlay.setShowWindowControlsOverlay' wasn't found」（`agent/core/session.ts:177`），前端记 console.error
-- 用户可感知：Application > Manifest：manifest 的 `display_override` 含 `window-controls-overlay` 时出现「Emulate `Window Controls Overlay`」勾选框和平台下拉（`fe/panels/application/AppManifestView.ts:863-910, 1011-1042, 1538-1551, 1708-1723`）；勾上后，页面有同源样式表时前端改写其中 `env(titlebar-area-*)` 的回退值（`fe/core/sdk/OverlayModel.ts:562-571, 954-1006`），用到这些值的布局会变，但页面上没有按钮条
-- 能否做、成本：能（估计 80–120 行）：照 `io/tool_window_controls.*` 的 DOM 和 CSS 在叠加层里画（图标是 data: PNG 做的 mask，几 KB）；不进探针
-- 做错的代价：低
-- 推荐：做，理由：前端有入口，现在是未注册的错误
 - 处理：<待定>
 - 决定：
 
@@ -224,7 +192,7 @@
   - 先后按前端能否触达：有入口的（容器查询、scroll-snap、铰链、窗口控件、框架、沙箱 iframe）先做，只有直接发 CDP 才用得到的（隔离、刘海）后做；同时进行的卡最多 2 张，拆出的卡排队
 - 跨卡事项：
   - overlay-grid 卡为标签类差异提了「路线 B」（在页面里跑前端构建出的 inspector_overlay 包，我们只算 C++ 那半的数据），待拍板。若采用，本卡的绘制类差异（共用绘制、scroll-snap 的填充与对齐点、窗口控件的按钮条、容器框的线宽）都随 Chrome 的绘制代码解决，只剩路径和盒子要算；拍板前本卡的绘制类改动先别做
-  - overlay-grid 卡记的「顶层元素里的 grid」（叠加层被模态 dialog、popover、全屏元素盖住）对本卡所有叠加层同样成立，归属待拍板，本卡不重复记
+  - overlay-grid 卡记的「顶层元素里的 grid」（叠加层被模态 dialog、popover、全屏元素盖住）对本卡所有叠加层同样成立，另开卡片 overlay-top-layer（用户 2026-11-30），本卡不重复记
   - `tools.ts` 三张卡都要改：overlay-flex 卡打算把 flex 拆到自己的文件；本卡实现时同样把容器查询、scroll-snap、隔离、设备类（铰链、刘海、窗口控件）各拆出去，免得互相冲突
 - 卡住：无。本地没有 Chromium 的 C++ 源码，由 C++ 决定的几何都标了「待对照源码」
 - 已完成：无（本轮只读代码补全卡片，未实测、未提交）

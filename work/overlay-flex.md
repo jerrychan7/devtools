@@ -1,6 +1,6 @@
 # overlay-flex
 
-- 目标：flex 常驻叠加层（`Overlay.setShowFlexOverlays`）的绘制与 Chrome 一致；悬停高亮（`highlightNode` / `setInspectMode`）里的 flex 部分是否并入本卡，待拍板（见差异末尾两条）
+- 目标：flex 常驻叠加层（`Overlay.setShowFlexOverlays`）与悬停高亮（`highlightNode` / `setInspectMode` 里的 flex 容器与 flex 项）的绘制与 Chrome 一致
 - 验收：
   - 新增 `packages/devtools-anywhere/src/cdp-agent/domains/overlay/overlay-flex.conformance.test.ts`（建议名，flex 专用）全绿：几何对照 Chrome 的高亮数据，线型与斜线对照截图像素（取法见「复现与截图」）
   - 现有 `packages/devtools-anywhere/src/cdp-agent/domains/overlay/overlay-tools.conformance.test.ts` 仍全绿。其中 flex 的断言（`:193-197, 213-217`）只和我们自己的 `DOM.getBoxModel` 比，没有对照 Chrome，项分隔线改画法后会失效：迁进新文件并改成对照 Chrome；「未知节点报错」（`:79-84`）留在原处
@@ -153,7 +153,7 @@
 - 做错的代价：低。
 - 推荐：做，并入本卡（初步），理由：同一套绘制，又是用户最常看到的 flex 可视化。
 - 处理：待拍板（超出本卡「常驻叠加层」的目标，要扩大范围）
-- 决定：
+- 决定：并入本卡（用户 2026-11-30）
 
 ### 悬停高亮里的 flex 项（HighlightConfig.flexItemHighlightConfig）
 - Chrome：<待实测>。源码：节点是 flex 项、又不是带非空容器配置的 flex 容器时才画（`inspector_overlay/tool_highlight.ts:209-223`）：从项（按 `boxSizing` 取内容盒或边框盒，`:217`）的主轴起点取 `baseSize` 长的框，`baseSizeBox` 填充或画斜线、`baseSizeBorder` 描边（`inspector_overlay/highlight_flex_common.ts:70-106`）；再从基准框末端的中点到项末端的中点画 1px 的线和 5px 的箭头，两点重合就不画（`:108-174`）。基准框的斜线角度按源码约为 -42.6° 而不是 -45°（`:101` 把弧度传给了按度数旋转的 `hatchFillPath`，`inspector_overlay/highlight_common.ts:66, 194`）。前端在 `all`（`front_end/core/sdk/OverlayModel.ts:653-664`）和 Styles 窗格悬停 `flex` / `flex-basis` / `flex-grow` / `flex-shrink`（flexibility，`:784-797`）时发。`baseSize`、`boxSizing` 由 C++ 端给，待对照源码。
@@ -163,7 +163,7 @@
 - 做错的代价：只画算得出的部分：低；用改页面的办法去量：高（页面看得见的副作用）。
 - 推荐：实测后定；初步：只做从计算样式算得出的部分，其余写进 limitations。
 - 处理：待拍板（成本高、要取舍；实测后）
-- 决定：
+- 决定：并入本卡（用户 2026-11-30）
 
 ## 进度
 

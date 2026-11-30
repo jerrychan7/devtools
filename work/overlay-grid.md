@@ -1,6 +1,6 @@
 # overlay-grid
 
-- 目标：grid 常驻叠加层（Overlay.setShowGridOverlays）的绘制与 Chrome 一致
+- 目标：grid 常驻叠加层（Overlay.setShowGridOverlays）与悬停高亮（highlightNode / setInspectMode 的 gridHighlightConfig）的绘制与 Chrome 一致
 - 验收：`packages/devtools-anywhere/src/cdp-agent/domains/overlay/overlay-grid.conformance.test.ts`（建议新增：几何对照 Chrome 的 `Overlay.getGridHighlightObjectsForTest`，标签与斜线用截图像素比对）全绿；`packages/devtools-anywhere/src/cdp-agent/domains/overlay/overlay-tools.conformance.test.ts` 里现有的 grid 用例（:71-77 未知节点报错、:138-153 跳过非 grid、:155-188 线与间隙位置）保持绿
 - 负责会话：<未领取>
 - 基准版本：<开工时填>（本次读码按 159.0.8154.13、前端 REVISION 3d48567；开工时若已升级，下文行号要重核）
@@ -192,7 +192,7 @@
 - 做错的代价：中：会和页面自己的顶层元素互动，可改回。
 - 推荐：做；跨卡，归属待定。
 - 处理：待拍板（放本卡、overlay-others，还是另开一张卡）
-- 决定：
+- 决定：另开卡片 overlay-top-layer（用户 2026-11-30）；本卡不再处理
 
 ### 悬停高亮里的 grid（Overlay.highlightNode 的 gridHighlightConfig）
 - Chrome：<待实测>。源码：前端悬停节点（mode `all`）时 highlightConfig 总带 gridHighlightConfig（线色、间隙色和斜线，`OverlayModel.ts:606-620`）；在样式面板悬停 `gap`/`row-gap`/`column-gap`、`grid-template-areas`、`grid-template-columns`/`rows` 时也发相应的 grid 配置（:679-693、:717-742）；叠加层用常驻叠加层同一个 `drawLayoutGridHighlight` 画（`tool_highlight.ts:189-195`）。
@@ -202,7 +202,7 @@
 - 做错的代价：低。
 - 推荐：做，并入本卡（与常驻叠加层共用绘制代码）；flex 那部分同理归 overlay-flex。
 - 处理：待拍板（扩大本卡范围）
-- 决定：
+- 决定：并入本卡（用户 2026-11-30）
 
 ## 进度
 
