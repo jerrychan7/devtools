@@ -178,8 +178,8 @@ export function registerOverlayTools(
   const remotes = new Map<number, Remote>();
   /** The isolated elements drawn last, by their index in the command's list (highlightIndex). */
   let isolatedDrawn: Entry[] = [];
-  /** Their indexes drawn, which the drawing package keeps their resizers by. */
-  let isolatedIndexes = new Set<number>();
+  /** Whether the drawing package, since it was installed, has drawn any, whose resizers it keeps. */
+  let isolatedShown = false;
   const drawing = new OverlayDrawing(load, zIndex, 'overlay-drawing', RANK.drawing, 'persistent', resized);
   const isolation = new IsolationInput(() => drawing.overlayWindow, zIndex);
   // The hinge and the cutout, in the highlight's overlay as Chrome draws them, over the rest.
@@ -280,7 +280,7 @@ export function registerOverlayTools(
       isolation.show([]);
       setHoles('');
       isolatedDrawn = [];
-      isolatedIndexes = new Set();
+      isolatedShown = false;
       drawing.draw([]);
       device.draw([]);
       return;
@@ -295,11 +295,16 @@ export function registerOverlayTools(
     for (const data of dataOf('isolated', tools.lists.isolated, matrices))
       if (data) isolated.push(data as IsolatedHighlight);
     for (const data of isolated) calls.push(['drawIsolatedElementHighlight', data]);
-    // The package keeps each index's resizers till it is installed again: one no longer drawn would
-    // still take the mouse.
-    const indexes = new Set(isolated.map(h => h.highlightIndex));
-    if ([...isolatedIndexes].some(i => !indexes.has(i))) drawing.restart();
-    isolatedIndexes = indexes;
+    // The package keeps each index's resizers till it is installed again: those of a list set
+    // anew would take the mouse where the earlier list's were. Not for an element of the same list
+    // that has no box for a while, whose resizers Chrome's overlay keeps too. A drag going on ends
+    // with the package.
+    if (tools.lists.isolated !== isolatedDrawn && isolatedShown) {
+      drawing.restart();
+      isolation.endDrag();
+      isolatedShown = false;
+    }
+    if (isolated.length) isolatedShown = true;
     isolatedDrawn = tools.lists.isolated;
     drawing.draw(calls);
     isolation.show(isolated);
