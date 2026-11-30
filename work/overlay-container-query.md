@@ -1,14 +1,32 @@
 # overlay-container-query
 
-- 目标：容器查询常驻叠加层（`setShowContainerQueryOverlays`，含标出被查询的后代、`DOM.getQueryingDescendantsForContainer`）与 Chrome 一致
-- 验收：新建 `overlay-container-query.conformance.test.ts` 全绿
-- 负责会话：<未领取>
-- 基准版本：<开工时填>
-- 开始：<未开始>　最后更新：2026-11-30
+- 目标：容器查询常驻叠加层（`setShowContainerQueryOverlays`，含标出被查询的后代、`DOM.getQueryingDescendantsForContainer`）以及悬停高亮（`highlightNode`）里的容器框与 Chrome 一致；绘制走路线 B，层级按 `core/top-layer.ts` 的 RANK
+- 验收：新建 `overlay/overlay-container-query.conformance.test.ts` 全绿
+- 状态：进行中
+- 负责会话：overlay-container-query（local 会话，worktree overlay-container-query-3d4a7f）
+- 基准版本：159.0.8154.13（前端 REVISION 3d48567）
+- 开始：2026-11-30　最后更新：2026-11-30
 
-由 overlay-others 拆出（用户 2026-11-30）。测试页、截图办法与协议字段对照见 overlay-others 卡（拆分时共用，开工时把本卡相关的抄过来）。绘制采用路线 B（用户 2026-11-30）：由 overlay-drawing 卡把 Chrome 的 inspector_overlay 包接进页面，本卡只算几何数据交给它画；绘制类改动等 overlay-drawing 完成再做。
+由 overlay-others 拆出（用户 2026-11-30）。测试页、截图办法与协议字段对照由 overlay-others 卡抄来（见下）。绘制采用路线 B（用户 2026-11-30）：由 overlay-drawing 卡把 Chrome 的 inspector_overlay 包接进页面，本卡只算几何数据交给它画；绘制类改动等 overlay-drawing 完成再做。
 
 路径缩写：`agent/` = `packages/devtools-anywhere/src/cdp-agent/`，`overlay/` = `agent/domains/overlay/`，`support/` = `packages/devtools-anywhere/test-support/`；`fe/` = `devtools-frontend.ignore/devtools-frontend/front_end/`，`io/` = `devtools-frontend.ignore/devtools-frontend/inspector_overlay/`（Chrome 叠加层页面的绘制 JS，随 Chrome 发布；路径和盒子由 Blink 的 C++ 算好传给它），`pdl/` = `devtools-frontend.ignore/devtools-frontend/third_party/blink/public/devtools_protocol/domains/`。后三者在本地前端 checkout 里，行号以 `REVISION` 3d48567555b6 为准。
+
+## 复现与截图
+
+截图不入库。测试页（抄自 overlay-others，待落到对照测试的 `PAGE`）：`container-type: inline-size` 的容器，里面有命中它的 @container 规则的后代、命中更内层具名容器的后代、不受查询的后代；再放一个旋转的容器。
+
+- Chrome 一侧：对照框架（`support/conformance.ts` 的 `launch`、`openPage`）发前端实际会发的配置（颜色取自 `fe/core/sdk/OverlayPersistentHighlighter.ts:246-257` 与 `fe/core/sdk/OverlayModel.ts`），几何用 `Overlay.getHighlightObjectForTest` 取样，像素用全页截图（裁剪截图不含 Chrome 的叠加层）。
+- 我们一侧：同一页面发同样命令，截图；两侧轮流开关；像素比较用 `support/png-pixels.ts`。
+
+## 协议字段对照
+
+| 命令 | 字段 | 我们（开工时） | 依据 |
+|---|---|---|---|
+| `setShowContainerQueryOverlays` | `containerQueryHighlightConfigs[].nodeId` | 支持：未知 id 报「Could not find node with given id」（有对照测试）；先解析全部 id，一个错就不改；非元素跳过；并入沙箱 iframe 的 id 跳过 | `overlay/tools.ts` |
+| | `containerQueryContainerHighlightConfig.containerBorder`（`LineStyle`：`color`；`pattern` 为 dashed、dotted，缺省实线） | 支持：border box 外接矩形，1px，dotted 画成虚线（SVG 层） | `overlay/tools.ts` |
+| | `containerQueryContainerHighlightConfig.descendantBorder` | 忽略 | `overlay/tools.ts` |
+| `highlightNode`、`setInspectMode` | `highlightConfig.containerQueryContainerHighlightConfig` | 忽略（Styles 面板悬停容器链接时发） | `overlay/overlay.ts` |
+| `DOM.getQueryingDescendantsForContainer`（`pdl/DOM.pdl:787-795`） | `nodeId` | 未注册（前端不调） | — |
 
 ## 差异
 
