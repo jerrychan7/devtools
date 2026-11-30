@@ -32,11 +32,6 @@ export interface Side {
 export const get = (value: unknown, name: string): unknown =>
   typeof value === 'object' && value !== null ? Reflect.get(value, name) : undefined;
 
-/**
- * The pages compared: the parent on localhost, its iframe on 127.0.0.1, both with the probe, trusting
- * each other. With `nested`, the iframe has one of its own on THIRD_HOST, the same page, which it
- * trusts both ways; the parent trusts that origin too, for the iframe to be pointed at it.
- */
 /** The element holding the child page: `<iframe>` by default, or `<embed>` or `<object>`. */
 export type ChildOwner = 'iframe' | 'embed' | 'object';
 
@@ -45,6 +40,12 @@ export interface SideOptions {
   owner?: ChildOwner;
 }
 
+/**
+ * The pages compared: the parent on localhost, its iframe on 127.0.0.1, both with the probe, trusting
+ * each other. With `nested`, the iframe has one of its own on THIRD_HOST, the same page, which it
+ * trusts both ways; the parent trusts that origin too, for the iframe to be pointed at it.
+ * With `owner`, the child page is held by an `<embed>` or `<object>` instead of the iframe.
+ */
 export function linkedUrl(env: Env, { nested = false, owner = 'iframe' }: SideOptions = {}): string {
   const childUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html', '127.0.0.1'));
   const parentOrigin = new URL(fixtureUrl(env, '')).origin;

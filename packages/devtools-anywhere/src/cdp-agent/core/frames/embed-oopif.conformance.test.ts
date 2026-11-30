@@ -138,7 +138,6 @@ test('chrome: a cross-origin <embed> of a page is a child target, as a cross-ori
 // how the elements were inserted: iframes first when the parser or one script inserts them all, as
 // Chrome makes frames for objects and embeds later; among those, the order varies from run to run
 // when one script inserts them, so only the iframes leading is pinned there.
-const DOCUMENT_ORDER = ['e0', 'i1', 'o1', 'e1', 'i2'];
 for (const [mode, order] of [
   ['parser', ['i1', 'i2', 'o1', 'e0', 'e1']],
   ['task', null],
@@ -164,7 +163,7 @@ for (const [mode, order] of [
       if (order) assert.deepEqual(windows, order);
       else {
         assert.deepEqual(windows.slice(0, 2), ['i1', 'i2']);
-        assert.notDeepEqual(windows, DOCUMENT_ORDER);
+        assert.deepEqual(windows.slice(2).sort(), ['e0', 'e1', 'o1']);
       }
     } finally {
       page.close();
@@ -291,7 +290,9 @@ async function embedShape(side: Side) {
   const root = get(await side.send('DOM.getDocument', { depth: -1 }), 'root');
   const all = nodes(root as Protocol.DOM.Node);
   const embed = all.find(n => n.nodeName === 'EMBED');
+  assert.ok(embed, 'the EMBED node');
   const owner = await side.send('DOM.getFrameOwner', { frameId: side.childTarget });
+  assert.equal(typeof get(owner, 'backendNodeId'), 'number', String(owner));
   return {
     attached: attached.length,
     type: info.type,
