@@ -19,6 +19,7 @@
   - Overlay 域只把 enable、disable、setInspectMode、hideHighlight 扇出给 iframe 的代理（`overlay/overlay.ts:281-283`），`setShow*` 不转
   - 就算转过去，iframe 代理自己的节点 id 从 ns×2^32 起（`agent/core/nodes/nodes.ts:128-133`），`ownerOfId` 只看数值（`agent/core/frames/merged-frames.ts:64-75`），它的 `elements()` 也会把自己的节点当成别人的跳过
   - grid、flex 同样如此；overlay-grid、overlay-flex 两卡已写明这一条归本卡
+  - 悬停也一样：`Highlighter.remote()` 只画 iframe 代理报来的盒模型，清掉悬停的 grid 层（overlay-grid 卡，2026-11-30），并入 iframe 里 grid 容器的 highlightNode 不画网格；roadmap「Remaining gaps of the persistent overlays」已记
 - 用户可感知：页面的 `data-frame-origins` 含 `sandboxed` 时，Elements 面板里沙箱 iframe 中元素的 grid、flex、container、scroll-snap 徽章照常出现（计算样式已转给 iframe 的代理，`agent/domains/css/css.ts:90-94`），点了没有叠加层，也不报错
 - 能否做、成本：能（估计 100–150 行加测试）。两条路：
   - (a) 按命名空间拆开配置，经 `mergedFrames.forSession(session).ask(ns, …)`（`agent/core/frames/merged-frames.ts:261`）交给 iframe 的代理在 iframe 里画，会被 iframe 的视口裁掉；要记住每个 iframe 上次发的列表以便清空，`elements()` 改成只跳过别的命名空间，「一个 id 错就全不改」要先问 iframe 代理校验；iframe 重载后前端会按路径重发（`fe/core/sdk/OverlayPersistentHighlighter.ts:393-441`）

@@ -20,7 +20,7 @@
 
 ### 顶层元素遮挡叠加层
 - Chrome：<待实测>。
-- 我们：叠加层是普通的 fixed 层加最大 z-index（SVG 层 `tools.ts`；grid、flex 的绘制层 iframe `drawing.ts`，2026-11-30 起；高亮层 `overlay.ts`），顶层元素总在它之上：模态 `<dialog>`、popover、全屏元素里的 grid，或被它们盖住的 grid，叠加层被遮住。所有叠加层都有这个问题，不止 grid。
+- 我们：叠加层是普通的 fixed 层加最大 z-index（SVG 层 `tools.ts`；grid、flex 的绘制层 iframe `drawing.ts`，2026-11-30 起；高亮层 `overlay.ts`；悬停 grid 的第二个绘制层 iframe `overlay-highlight-drawing`，overlay-grid 卡加，插在高亮层之后），顶层元素总在它之上：模态 `<dialog>`、popover、全屏元素里的 grid，或被它们盖住的 grid，叠加层被遮住。所有叠加层都有这个问题，不止 grid。
 - 用户可感知：<待实测>。在打开的模态对话框里检查 grid 时看不到叠加层。
 - 能否做、成本（估计）：能，中：把叠加层放进顶层（`popover="manual"`），页面再开顶层元素时重新置顶，并保持在 `<devtools-anywhere>` 面板之下；视觉缺陷遮罩已有同样的做法（`domains/emulation/paint/vision.ts:97-103` 的 `raise()`）；所有叠加层共用。
 - 做错的代价：中：会和页面自己的顶层元素互动，可改回。
