@@ -1,6 +1,6 @@
 # overlay-device
 
-- 目标：刘海叠加层（`setShowDisplayCutout`）与 Chrome 一致（铰链、窗口控件在 overlay-errors）；前端无入口，排在有入口的卡之后
+- 目标：刘海叠加层（`setShowDisplayCutout`）与 Chrome 一致；铰链、刘海在要求 Trusted Types 的页面上画得出；窗口控件叠加层画出标题栏（overlay-errors 记为未画）
 - 验收：新建 `overlay-device.conformance.test.ts` 全绿
 - 状态：进行中
 - 负责会话：overlay-device（分支 claude/overlay-device-eb0e94）
@@ -11,50 +11,58 @@
 
 路径缩写：`agent/` = `packages/devtools-anywhere/src/cdp-agent/`，`overlay/` = `agent/domains/overlay/`，`support/` = `packages/devtools-anywhere/test-support/`；`fe/` = `devtools-frontend.ignore/devtools-frontend/front_end/`，`io/` = `devtools-frontend.ignore/devtools-frontend/inspector_overlay/`（Chrome 叠加层页面的绘制 JS，随 Chrome 发布；路径和盒子由 Blink 的 C++ 算好传给它），`pdl/` = `devtools-frontend.ignore/devtools-frontend/third_party/blink/public/devtools_protocol/domains/`。后三者在本地前端 checkout 里，行号以 `REVISION` 3d48567555b6 为准。
 
-## 协议字段对照
+## 复现与截图
 
-抄自 overlay-others 卡（2026-11-30），只留本卡的命令；「我们」随本卡改动更新。
+截图不入库，步骤已写进 `overlay/overlay-device.conformance.test.ts`：600×400 白页，命令先发 Chrome 一侧截全屏（裁剪截图里没有 Chrome 的叠加层），关掉，再发我们一侧截图，逐像素比较（`support/png-pixels.ts`）。
+
+## 协议字段对照
 
 | 命令 | 字段 | 我们 | 依据 |
 |---|---|---|---|
-| `setShowHinge` | `hingeConfig`（可选，不给即隐藏） | 支持 | `tools.ts` 的 `setShowHinge` |
-| | `hingeConfig.rect`（必填） | 支持：校验同 Chrome，取整（overlay-errors 已修） | `tools.ts` 的 `checkHinge` |
-| | `hingeConfig.contentColor`（缺省 rgb(38,38,38)）、`outlineColor`（缺省透明） | 支持（像素对照） | `tools.ts` 的 `drawHinge` |
-| `setShowDisplayCutout` | `displayCutoutConfig`（可选，不给即隐藏） | 支持 | `tools.ts` 的 `setShowDisplayCutout` |
-| | `….rect`（必填） | 支持；circle 不用它；有负数报错（有对照测试） | `tools.ts` 的 `drawCutout` |
-| | `….shape`（pill、notch、circle、rectangle；必填） | 支持；未知形状、缺参数的报错同 Chrome（有对照测试） | `tools.ts` 的 `checkCutout` |
-| | `….borderRadius` | 支持（pill） | `tools.ts` 的 `drawCutout` |
-| | `….upperRadius`、`….lowerRadius` | 支持（notch，路径自拟） | `tools.ts` 的 `drawCutout` |
-| | `….cx`、`….cy`、`….radius` | 支持（circle，按视口坐标） | `tools.ts` 的 `drawCutout` |
-| | `….contentColor`（缺省黑） | 支持 | `tools.ts` 的 `drawCutout` |
-| `setShowWindowControlsOverlay` | `windowControlsOverlayConfig`（可选；`showCSS`、`selectedPlatform`、`themeColor` 都必填） | 部分：校验、结束高亮与审查模式，同 Chrome；不画标题栏 | `overlay.ts` 的 `setShowWindowControlsOverlay` |
+| `setShowHinge` | `hingeConfig`（可选，不给即隐藏） | 支持；`rect` 必填，取整，负数报「Invalid hinge rectangle.」 | `tools.ts` 的 `checkHinge` |
+| | `contentColor`（缺省 rgb(38,38,38)）、`outlineColor`（缺省透明） | 支持，由 Chrome 的 `drawHighlight` 画，像素一致 | `highlights/device.ts` 的 `hingeHighlight` |
+| `setShowDisplayCutout` | `displayCutoutConfig`（可选，不给即隐藏） | 支持 | `tools.ts` 的 `checkCutout` |
+| | `rect`（Rect，double）、`shape`（必填） | 支持：先查形状再查几何，几何取整 | 同上 |
+| | `borderRadius`、`upperRadius`、`lowerRadius`、`cx`、`cy`、`radius`（int32） | 支持：小数、越界按 Chrome 的反序列化错误报（-32602） | `params.ts` 的 `deserialize` |
+| | `contentColor`（缺省黑） | 支持 | `highlights/device.ts` 的 `cutoutHighlight` |
+| `setShowWindowControlsOverlay` | `windowControlsOverlayConfig`（`showCSS`、`selectedPlatform`、`themeColor`） | 支持：由 Chrome 的 `windowControlsOverlay` 画，三个平台像素一致；作为 inspect tool 被别的命令取代 | `overlay.ts` 的 `setShowWindowControlsOverlay` |
+
+## 实测结果（无头 Chrome for Testing 159.0.8154.13，对照 `refs/tags/159.0.8154.13` 源码）
+
+- 刘海、铰链都由 Blink 交给叠加层页面的 `drawHighlight` 画，一条路径一次调用，先铰链后刘海，画在 inspect tool 与常驻工具之后（`inspector_overlay_agent.cc` 的 `Hinge::Draw`、`DisplayCutout::Draw`、1472-1484 行），设置时 `setOverlay('highlight')`
+- 刘海几何：circle 是围绕 cx、cy 的四段三次贝塞尔（kappa 0.5522847498），不用 `rect`；其余是矩形加四个二次曲线圆角，上两角用 upperRadius、下两角用 lowerRadius，pill 两者都取 borderRadius，rectangle 给了半径也会圆角；半径不超过短边一半。数字按 int 取（rect 截断，半径是 int32，带小数直接报反序列化错误）
+- 参数反序列化：类型错误按消息里字段的顺序报，嵌套对象就地检查，缺失的必填字段按字段名字母序报（如 RGBA 缺 g、b 报 b）
+- 窗口控件：`WindowControlsOverlayTool` 是 inspect tool，把配置交给 `drawWindowControlsOverlay`。hideHighlight 不撤（`HideOnHideHighlight` 为 false）；highlightNode、Rect、Quad、Frame、setInspectMode、各 set*Overlays（`PickTheRightTool`）、开了尺寸提示时的 resize、disable 都会换掉它；设铰链或刘海时叠加层页面切到 highlight，标题栏也没了，之后撤掉铰链也不回来（实测）
 
 ## 差异
 
 ### 刘海（display cutout）
-- Chrome：<待实测>。绘制在 C++，待对照源码。参数校验已有对照测试（`overlay/overlay-tools.conformance.test.ts:117-131`）
-- 我们：四种形状自己画（`overlay/tools.ts:122-150`）：`circle` 只用 cx、cy、radius，不看 `rect`，cx、cy 当视口坐标；`notch` 的路径（上肩外弯、下角圆）是自拟的；缺省黑色，同协议（`pdl/Overlay.pdl:262`）
-- 用户可感知：前端用不到。设备模式只在 `hostConfig.devToolsMobileSafeAreaEmulation.enabled` 时发带配置的命令（`fe/models/emulation/DeviceModeModel.ts:1012-1022, 1024-1027`），托管模式的 host config 没有这一项（`fe/core/host/InspectorFrontendHostStub.ts:386-398`），我们的入口也不改它（`packages/devtools-frontend/src/anywhere_app/anywhere_app.ts`），所以前端只发 `setShowDisplayCutout({})`。只有直接发 CDP 的脚本看得到
-- 能否做、成本：能，小（估计 20–40 行，几何照实测改）
-- 做错的代价：低
-- 推荐：推迟到 roadmap，理由：前端无入口；实测若差别明显再顺手改
-- 处理：<待定>
-- 决定：
-
+- Chrome：见实测结果
+- 我们：原先 SVG 自己画，notch 是自拟的上肩外弯；现改为按 Blink 的路径算好交给绘制层（`highlights/device.ts`），像素与 Chrome 一致（曲边只差抗锯齿：页面里 canvas 的抗锯齿按四分之一级量化，Chrome 自己的更细，对照测试容差 64）
+- 处理：已做（c884a3ff）
+- 决定：做（推荐「推迟」改为做：改由绘制层画后成本很小）
 
 ### 铰链与刘海在 Trusted Types 页面上画不出
 - Chrome：铰链、刘海由 Blink 画在页面之外，不受页面 CSP 影响
-- 我们：铰链、刘海（以及仍走 SVG 的其他常驻图形）由 `tools.ts` 的 `draw()` 用 `svg.innerHTML = …` 建出；页面要求 Trusted Types（CSP `require-trusted-types-for 'script'`）时赋值被拦，报 require-trusted-types-for 违规，什么也画不出（overlay-drawing 会话实测，2026-11-30）
-- 用户可感知：要求 Trusted Types 的页面上，设备模式里折叠屏的折痕、刘海看不到，控制台多一条违规
-- 能否做、成本：能，小：改用 `createElementNS` 逐个建元素（不经 HTML 解析）；或交给绘制层（Chrome 的 inspector_overlay 包里没有铰链、刘海的画法，要自己加）。须在 overlay-drawing 合入后基于新的 `tools.ts` 改，免得和它冲突
-- 做错的代价：低，可改回
-- 推荐：做，createElementNS，理由：改动最小，不依赖绘制包
-- 处理：待定（overlay-errors 收到 overlay-drawing 的通报后记下，不在其范围内）
-- 决定：
+- 我们：铰链、刘海交给绘制层（iframe 里跑 inspector_overlay 包，已验证不受 Trusted Types 影响）；留在 SVG 层的隔离模式改用 `createElementNS` 逐个建元素。对照测试在 CSP `require-trusted-types-for 'script'` 页面上画出且无违规
+- 处理：已做（c884a3ff）
+- 决定：做，交给绘制层（推荐的 createElementNS 只用于仍在 SVG 层的隔离模式）
+
+### 窗口控件叠加层不画标题栏
+- Chrome：见实测结果
+- 我们：原先只校验、结束高亮；现由绘制层在 `windowControlsOverlay` 模式下画，生命周期照 Chrome 的 inspect tool
+- 处理：已做（df41cc8d）
+- 决定：做
+
+### 刘海参数的反序列化
+- Chrome：半径、cx、cy、radius 为 int32，小数报「Failed to deserialize … int32 value expected」；缺 rect、shape 类型不对等都按反序列化错误报
+- 我们：原先收小数、缺 rect 抛 TypeError；现按 Chrome 的规则（`params.ts`），铰链共用
+- 处理：已做（c884a3ff），`overlay-tools.conformance.test.ts` 的错误对照
+- 决定：做
 
 ## 进度
 
-- 下一步：实测本卡各条，写成会失败的对照测试
+- 下一步：多角度复审
 - 卡住：无
-- 绘制层已就绪（overlay-drawing 完成，2026-11-30）：在 `domains/overlay/highlights/` 下加本工具的数据文件，产出 Blink 格式的数据（实测 Chrome 的 `Overlay.getHighlightObjectForTest` 等取样），在 `tools.ts` 的 `draw()` 里作为 `DrawCall`（`['drawXxxHighlight', data]`，方法名见 `inspector_overlay/tool_persistent.ts`）交给 `OverlayDrawing`；grid、flex 是样例。迁过去后本工具就不再走 SVG 层；SVG 层的 `svg.innerHTML` 在要求 Trusted Types 的页面上被拦（实测），迁移顺带解决。
-- 已完成：无
+- 范围外发现，已写进 overlay-others 卡：隔离模式与 Chrome 的像素差很大；`highlightNode` 空配置时我们画出东西而 Chrome 不画
+- 已完成：实测、对照测试、实现（c884a3ff、df41cc8d）、文档（5c7cff87）

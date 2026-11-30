@@ -36,18 +36,7 @@
 | | `isolationModeHighlightConfig.resizerColor` | 支持 | `tools.ts:237` |
 | | `….resizerHandleColor` | 忽略（Chrome 叠加层的 JS 也没用到） | `tools.ts:213-244` |
 | | `….maskColor` | 支持 | `tools.ts:226-230` |
-| `setShowHinge` | `hingeConfig`（可选，不给即隐藏） | 支持 | `tools.ts:439-442` |
-| | `hingeConfig.rect`（`DOM.Rect`：x、y、width、height；必填） | 支持：缺 `rect`、缺字段或类型不对，按 -32602 报 Chrome 的反序列化错误；取整后有负数报「Invalid hinge rectangle.」（-32602）；宽或高为 0 照样描边（均有对照测试，overlay-errors 已修） | `tools.ts` 的 `checkHinge`、`drawHinge` |
-| | `hingeConfig.contentColor`（缺省深色） | 支持：缺省 rgb(38,38,38)，同 Chrome（像素对照） | `tools.ts` 的 `drawHinge` |
-| | `hingeConfig.outlineColor`（缺省透明） | 支持：2px，跨在边线上，同 Chrome（像素对照） | `tools.ts` 的 `drawHinge` |
-| `setShowDisplayCutout` | `displayCutoutConfig`（可选，不给即隐藏） | 支持 | `tools.ts:443-447` |
-| | `….rect`（必填） | 支持；circle 不用它；有负数报错（有对照测试） | `tools.ts:122-150` |
-| | `….shape`（pill、notch、circle、rectangle；必填） | 支持；未知形状、缺参数的报错同 Chrome（有对照测试） | `tools.ts:193-200` |
-| | `….borderRadius` | 支持（pill） | `tools.ts:128-134` |
-| | `….upperRadius`、`….lowerRadius` | 支持（notch，路径自拟） | `tools.ts:140-149` |
-| | `….cx`、`….cy`、`….radius` | 支持（circle，按视口坐标） | `tools.ts:135-139` |
-| | `….contentColor`（缺省黑） | 支持 | `tools.ts:125` |
-| `setShowWindowControlsOverlay` | `windowControlsOverlayConfig`（可选；`showCSS`、`selectedPlatform`、`themeColor` 都必填） | 部分：校验必填与类型（-32602），结束当前高亮与审查模式，返回成功，同 Chrome；不画标题栏（已记 roadmap，留给绘制层） | `overlay.ts` 的 `setShowWindowControlsOverlay`、`checkWindowControls` |
+| `setShowHinge`、`setShowDisplayCutout`、`setShowWindowControlsOverlay` | 全部字段 | 支持：由 Chrome 的绘制代码画，与 Chrome 159 像素对照（overlay-device 卡，2026-11-30） | `overlay-device.conformance.test.ts` |
 | `highlightFrame`（协议标为 deprecated） | `frameId` | 支持：未知报「Invalid frame id」（有对照测试）；顶层 frame 什么也不画 | `overlay.ts:343-358, 493-505` |
 | | `contentColor` | 支持 | `overlay.ts:502` |
 | | `contentOutlineColor` | 支持：1px CSS outline，画在盒外 | `overlay.ts:165-167, 181-185` |
@@ -87,6 +76,7 @@
 - 能否做、成本：能，小到中（估计 40–80 行）：尺寸口径照 Chrome 并取整，松开、离开窗口、取消都结束；几何照实测
 - 做错的代价：低
 - 推荐：修尺寸跳变和结束条件，几何细节推迟到 roadmap，理由：前端无入口
+- 补充（overlay-device 会话实测，2026-11-30）：600×400 视口、`maskColor` 半透明绿时，我们与 Chrome 的截图差约 23.7 万像素（几乎整屏），未细查原因；SVG 层的形状已改用 `createElementNS` 逐个建，要求 Trusted Types 的页面上也能画
 - 补充（overlay-drawing 后，2026-11-30）：若改由 inspector_overlay 包画（`drawIsolatedElementHighlight`），拖拽结果经 `window.InspectorOverlayHost.send` 回传；`drawing.ts` 现在只挂了空的 `send`，要接成真实的回调（改内联 width/height），且叠加层 iframe 是 `pointer-events: none`，手柄要单独开放点击。
 - 处理：<待定>
 - 决定：
@@ -101,13 +91,23 @@
 - 处理：<待定>
 - 决定：
 
+### highlightNode 的空配置
+- Chrome：`highlightNode` 给 `highlightConfig: {}` 时什么也不画（overlay-device 会话实测，基准版本，2026-11-30）
+- 我们：同样的命令在 600×400 视口里画出约 11.5 万像素（600×192），未细查画的是什么
+- 用户可感知：前端总给颜色，看不到；只有直接发 CDP 的脚本会遇到
+- 能否做、成本：能，估计小
+- 做错的代价：低
+- 推荐：做，照 Chrome 只画给了颜色的部分
+- 处理：<待定>
+- 决定：
+
 ### 共用绘制：线宽、点线、变换、页面样式
 - Chrome：<待实测>。源码 `io/highlight_common.ts`：按线型描边默认线宽 1，容器框传 2，都平移 0.5px（36-52 行），dashed 为 [3,3]、dotted 为 [2,2]；`drawPath` 描边线宽 2（276-298 行）；路径由 C++ 给出，可以是任意多边形，坐标先取整（`buildPath`，71-122 行，取整在 78、82 行），变换后的元素画成什么形状待对照源码
 - 我们：
   - `Shapes` 只有轴对齐的矩形，各盒都取外接矩形（`overlay/tools.ts:19-24, 36-67`），旋转、倾斜的元素画成外接矩形
   - SVG 描边默认 1px，坐标不取整、不平移半像素；dotted 当 dashed，画成「3 3」（45-57、63-66 行）
   - 形状只写表现属性（fill、stroke），页面 CSS 里针对 rect、path、line 的规则会盖过它们（39-61 行；highlightNode 的 `quad()` 用内联样式防了这一点，`overlay/overlay.ts:197-205`）
-  - 只要有任一常驻层（包括铰链、刘海这种不动的），每帧都重算一遍（289-293、355 行）
+  - 只要有任一常驻层，每帧都重算一遍（铰链、刘海已交给绘制层，overlay-device 卡）
 - 用户可感知：<待实测>
 - 能否做、成本：能，小（估计 20–40 行）：形状改用内联样式，线宽、点线、取整照 Chrome，需要时画四边形，静止时不空转。`Shapes` 与 grid、flex 共用：overlay-flex 卡的「线型与线条位置」、overlay-grid 卡的「边框、背景的范围与像素对齐」「变换与缩放」是同一处代码，宜只做一次，谁先做谁改
 - 做错的代价：低
