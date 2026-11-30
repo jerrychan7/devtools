@@ -318,15 +318,16 @@ export function scrollSnapHighlight(el: Element, config: Protocol.Overlay.Scroll
           [0, own.height],
         ] as const
       ).map(([x, y]) => toContainer.transformPoint({ x, y }));
-      // In the container's content coordinates (not scrolled), in LayoutUnits, rounded out as Blink's
-      // EnclosingRect: without the LayoutUnits, a float error past a whole pixel (34.9999…) takes one more.
+      // In the container's content coordinates (not scrolled), rounded out to LayoutUnits (1/64 px), not
+      // to whole pixels, by PhysicalRect::EnclosingRect; the scroll origin, a whole number, keeps any
+      // fraction. Rounded to the nearest LayoutUnit here, so that a float error is not one more.
       const xs = corners.map(p => layoutUnit(p.x + scroll.x));
       const ys = corners.map(p => layoutUnit(p.y + scroll.y));
       const rect = {
-        left: Math.floor(Math.min(...xs)) - px(a.scrollMarginLeft) - scroll.x,
-        top: Math.floor(Math.min(...ys)) - px(a.scrollMarginTop) - scroll.y,
-        right: Math.ceil(Math.max(...xs)) + px(a.scrollMarginRight) - scroll.x,
-        bottom: Math.ceil(Math.max(...ys)) + px(a.scrollMarginBottom) - scroll.y,
+        left: Math.min(...xs) - px(a.scrollMarginLeft) - scroll.x,
+        top: Math.min(...ys) - px(a.scrollMarginTop) - scroll.y,
+        right: Math.max(...xs) + px(a.scrollMarginRight) - scroll.x,
+        bottom: Math.max(...ys) + px(a.scrollMarginBottom) - scroll.y,
       };
       const align = physicalAlign(a, style, {
         x: rect.right - rect.left > borderBox.right - borderBox.left,
