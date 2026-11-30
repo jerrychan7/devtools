@@ -32,10 +32,15 @@ export const hasTopLayer = () => typeof natives.show === 'function' && typeof na
 /** The ranks of our layers, from the lowest. */
 export const RANK = {
   vision: 0,
+  /** The elements over the isolation resizers, which take the mouse through the layers above. */
   tools: 1,
-  drawing: 2,
-  highlight: 3,
-  highlightDrawing: 4,
+  highlight: 2,
+  highlightDrawing: 3,
+  /**
+   * The persistent overlays, which Chrome draws after the highlight, over it (measured in Chrome
+   * 159: a grid's gaps and isolation's mask cover highlightNode's boxes).
+   */
+  drawing: 4,
   /** The hinge and display cutout, which Chrome draws after the highlight. */
   device: 5,
   viewportSize: 6,

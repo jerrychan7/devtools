@@ -7,10 +7,11 @@
 import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
 import { childTargets } from '../../core/frames/child-targets';
-import { isElement, isHtmlElement, isSvgElement } from '../../core/realm';
+import { isElement } from '../../core/realm';
 import { CdpError } from '../../core/session';
-import { boxModel, resolveNode } from '../dom/dom';
+import { resolveNode } from '../dom/dom';
 import type { DrawCall } from './drawing';
+import { isolatedHighlight, resizeIsolated, type ResizerType } from './highlights/isolated';
 
 /**
  * Asked by the page's agent of a merged iframe's, on the client's session with it: the data of the
@@ -42,15 +43,8 @@ export interface MergedRequest {
     objectId?: string | undefined;
     config: Protocol.Overlay.HighlightConfig;
   };
-  /** An isolated element resized by its handles: its inline width or height, in px. */
-  resize?: { nodeId: number; width?: number | undefined; height?: number | undefined };
-}
-
-/** An isolated element: its border box (a quad of the iframe's viewport) and size. */
-export interface Isolated {
-  border: number[];
-  width: number;
-  height: number;
+  /** An isolated element resized by its resizer of `type`, as Chrome's overlay sends it. */
+  resize?: { nodeId: number; type: ResizerType; width: string; height: string };
 }
 
 /** The answer: each kind's data, one per node asked for (null for none), and the highlight's calls. */
@@ -63,19 +57,6 @@ export interface MergedReply {
 export interface MergedComputer {
   overlay(kind: Kind, el: Element, config: object): unknown;
   hover(el: Element, config: Protocol.Overlay.HighlightConfig): DrawCall[];
-}
-
-/** An isolated element's data, as the page's agent draws its mask and handles. */
-export function isolatedData(el: Element): Isolated {
-  const { width, height } = el.getBoundingClientRect();
-  return { border: boxModel(el).border, width, height };
-}
-
-/** Resizes an isolated element as its handles do: by its inline width and height. */
-export function resizeIsolated(el: Element, width: number | undefined, height: number | undefined) {
-  if (!isHtmlElement(el) && !isSvgElement(el)) return;
-  if (width !== undefined) el.style.width = `${Math.max(width, 0)}px`;
-  if (height !== undefined) el.style.height = `${Math.max(height, 0)}px`;
 }
 
 /** Registers {@link MERGED_HIGHLIGHTS} on a session of a merged iframe's agent. */
@@ -114,7 +95,11 @@ export function registerMergedHighlights(ctx: Context, compute: MergedComputer) 
         for (const [kind, list] of resolved) {
           if (!params.overlays[kind]) continue;
           overlays[kind] = list.map(([el, config]) =>
-            el?.isConnected ? (kind === 'isolated' ? isolatedData(el) : compute.overlay(kind, el, config)) : null
+            el?.isConnected
+              ? kind === 'isolated'
+                ? isolatedHighlight(el, config as Protocol.Overlay.IsolationModeHighlightConfig, 0)
+                : compute.overlay(kind, el, config)
+              : null
           );
         }
         reply.overlays = overlays;
@@ -125,7 +110,8 @@ export function registerMergedHighlights(ctx: Context, compute: MergedComputer) 
       }
       if (params.resize) {
         const el = element({ nodeId: params.resize.nodeId }, false);
-        if (el) resizeIsolated(el, params.resize.width, params.resize.height);
+        const { type, width, height } = params.resize;
+        if (el) resizeIsolated(el, type, width, height);
       }
       return reply;
     },

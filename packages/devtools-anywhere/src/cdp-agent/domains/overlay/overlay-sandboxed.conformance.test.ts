@@ -333,29 +333,25 @@ async function isolate(side: MergedSide, mask: typeof NONE) {
   });
 }
 
-/** Waits for our isolation layer to show the mask. */
+/** Waits for our overlay to draw the isolated element, and a frame more for its resizers. */
 async function oursMasked(side: MergedSide) {
   for (let i = 0; i < 100; i++) {
-    await settle(side);
-    const reply = await side.send('Runtime.evaluate', {
-      expression: `!!document.querySelector('[data-devtools-anywhere="overlay-tools"]')?.shadowRoot?.querySelector('[data-kind=mask]')`,
-      returnByValue: true,
-    });
-    if (get(get(reply, 'result'), 'value') === true) return;
+    const calls = await oursDrawnAtLeast(side, 1);
+    if (calls.some(([name]) => name === 'drawIsolatedElementHighlight')) return settle(side);
   }
   throw new Error('our overlay drew no mask');
 }
 
-test("a sandboxed iframe's isolated element masks the whole page, as in Chrome", async () => {
-  // Alone: Chrome's mask covers its other persistent overlays, ours does not (overlay-others card).
+test("a sandboxed iframe's isolated element masks the whole page and the other overlays, as in Chrome", async () => {
+  // With the others: the mask, drawn last, covers them.
   const mask = opaque(40, 40, 40);
   const chrome = await run(chromeOverlays, async side => {
-    await isolate(side, mask);
+    await showAll(side, mask);
     await settle(side);
     return shot(side);
   });
   const ours = await run(oursOverlays, async side => {
-    await isolate(side, mask);
+    await showAll(side, mask);
     await oursMasked(side);
     return shot(side);
   });
@@ -374,9 +370,8 @@ test("a sandboxed iframe's isolated element masks the whole page, as in Chrome",
       const i = (y * pixels.width + x) * 4;
       assert.deepEqual(Array.from(pixels.data.slice(i, i + 3)), [40, 40, 40], `${side} at ${x}, ${y}`);
     }
-  // What differs: Chrome's handles are 20px wide, ours 16px (overlay-others card), about 400 pixels.
   const missed = mismatches(chrome, ours, all, 48);
-  assert.ok(missed < 800, `${missed} pixels differ`);
+  assert.ok(missed < 100, `${missed} pixels differ`);
 });
 
 /** Rounded paths and points: Blink's are floats of layout units, ours of the CSSOM. */
@@ -499,7 +494,7 @@ test("the grid and flex parts of a sandboxed iframe's node's highlight are Blink
 });
 
 test("dragging a sandboxed iframe's isolated element's handle resizes it, as in Chrome", async () => {
-  const drag = async (side: MergedSide, wait: (side: MergedSide) => Promise<unknown>) => {
+  const drag = async (side: MergedSide, wait: (side: MergedSide) => Promise<unknown>, cdp: boolean) => {
     await isolate(side, opaque(40, 40, 40));
     await wait(side);
     const contextId = await childContext(side);
@@ -524,9 +519,10 @@ test("dragging a sandboxed iframe's isolated element's handle resizes it, as in 
       ['mouseMoved', 125, 1],
       ['mouseReleased', 125, 0],
     ] as const)
-      // The browser's own input, as a user's mouse: on ours, our Input domain's would go into the
-      // iframe under the handle, its hit test passing over our layers.
-      await side.mouse({ type, x, y, button: 'left', buttons, clickCount: 1 });
+      // The browser's own input, as a user's mouse, or Input.dispatchMouseEvent, which hands the
+      // overlay its input before the iframe under the handle gets it.
+      if (cdp) await side.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: 1 });
+      else await side.mouse({ type, x, y, button: 'left', buttons, clickCount: 1 });
     await settle(side);
     const width = await side.send('Runtime.evaluate', {
       expression: "getComputedStyle(document.getElementById('iso')).width",
@@ -535,15 +531,17 @@ test("dragging a sandboxed iframe's isolated element's handle resizes it, as in 
     });
     return get(get(width, 'result'), 'value');
   };
-  const expected = await run(chromeOverlays, side => drag(side, settle));
-  const actual = await run(oursOverlays, side => drag(side, oursMasked));
-  assert.equal(expected, '100px');
-  assert.equal(actual, expected);
+  for (const cdp of [false, true]) {
+    const expected = await run(chromeOverlays, side => drag(side, settle, cdp));
+    const actual = await run(oursOverlays, side => drag(side, oursMasked, cdp));
+    assert.equal(expected, '100px');
+    assert.equal(actual, expected, cdp ? 'Input.dispatchMouseEvent' : "the browser's own input");
+  }
 });
 
 test("the iframe's agent draws the persistent overlays its own clients ask for, by its own ids", async () => {
-  // A session of the iframe's agent itself (its own panel's, say): its node ids are of its namespace,
-  // from 2^32, which it must not take for another frame's. Isolation, drawn without
+  // from 2^32, which it must not take for another frame's. Isolation's resizer elements, which are
+  // there without inspector-overlay.js, which a page of an opaque origin loads only with CORS.
   // inspector-overlay.js, which a page of an opaque origin loads only with CORS.
   const shown = await run(oursOverlays, async side => {
     const reply = await side.send('Runtime.evaluate', {
@@ -556,7 +554,7 @@ test("the iframe's agent draws the persistent overlays its own clients ask for, 
         let seq = 0;
         session.onMessage(m => { const p = JSON.parse(m); pending.get(p.id)?.(p.result); });
         const send = (method, params = {}) => new Promise(r => { pending.set(++seq, r); session.dispatch(JSON.stringify({ id: seq, method, params })); });
-        const masked = () => !!document.querySelector('[data-devtools-anywhere="overlay-tools"]')?.shadowRoot?.querySelector('[data-kind=mask]');
+        const masked = () => !!document.querySelector('[data-devtools-anywhere="overlay-tools"]')?.shadowRoot?.querySelector('div div');
         (async () => {
           const { root } = await send('DOM.getDocument');
           const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#iso' });

@@ -249,10 +249,10 @@ for (const [name, side] of [
       await t.page.mouse.down();
       await t.page.mouse.move(right + 30, middle, { steps: 3 });
       await t.page.mouse.up();
-      // Chrome's is important (`70px !important`), ours not yet: card work/overlay-others.md.
+      // Important, as Blink writes it.
       assert.match(
-        (await t.page.evaluate(() => document.querySelector<HTMLElement>('#iso')?.style.width)) ?? '',
-        /^70px/
+        (await t.page.evaluate(() => document.querySelector<HTMLElement>('#iso')?.style.cssText)) ?? '',
+        /width: 70px !important/
       );
     } finally {
       await side().send('Overlay.setShowIsolatedElements', { isolatedElementHighlightConfigs: [] });

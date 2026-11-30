@@ -107,19 +107,41 @@ export class OverlayDrawing {
    * window controls overlay's title bar.
    */
   private readonly overlay: OverlayName;
+  /** What the package sends Chrome's backend (`InspectorOverlayHost.send`): an isolated element resized. */
+  private readonly onMessage: (message: unknown) => void;
 
   constructor(
     load: InspectorOverlayLoader | undefined,
     zIndex: number,
     name: string,
     rank: number,
-    overlay: OverlayName = 'persistent'
+    overlay: OverlayName = 'persistent',
+    onMessage: (message: unknown) => void = () => {}
   ) {
     this.load = load;
     this.zIndex = zIndex;
     this.name = name;
     this.rank = rank;
     this.overlay = overlay;
+    this.onMessage = onMessage;
+  }
+
+  /**
+   * The window the package draws in, once installed: its listeners (the isolation resizers') are
+   * on its document, which input is handed to (isolation-input.ts).
+   */
+  get overlayWindow(): Window | null {
+    const win = this.layer && this.frame?.contentWindow;
+    return win && 'dispatch' in win ? win : null;
+  }
+
+  /**
+   * Installs the package anew in the iframe, at the next draw: what it kept of earlier draws goes
+   * (the isolation resizers' paths, which it keeps by index and never drops otherwise).
+   */
+  restart() {
+    this.removeFrame();
+    this.drawn = '';
   }
 
   /** Takes the iframe out. */
@@ -181,7 +203,8 @@ export class OverlayDrawing {
     // A new document each time the iframe is inserted again: the package goes in anew.
     if (!('dispatch' in win)) {
       module.install(win);
-      Object.assign(win, { InspectorOverlayHost: { send() {} } });
+      const onMessage = this.onMessage;
+      Object.assign(win, { InspectorOverlayHost: { send: (message: unknown) => onMessage(message) } });
       const dispatch = Reflect.get(win, 'dispatch') as Dispatch;
       dispatch(['setPlatform', platform()]);
       dispatch(['setOverlay', this.overlay]);

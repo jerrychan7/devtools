@@ -1,6 +1,7 @@
 import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
 import { closestOwn } from '../../core/nodes/nodes';
+import { resizersTakeMouse } from '../overlay/isolation-input';
 import { askChild, type ChildLink, childTargets } from '../../core/frames/child-targets';
 import {
   frameDocumentOf,
@@ -268,6 +269,8 @@ export function registerInput({ session, frames }: Context) {
   const buttonsOf = (p: MouseEventRequest) => ('buttons' in p ? p.buttons : undefined);
 
   async function mouse(p: MouseEventRequest) {
+    // Chrome's overlay has the mouse first: a press on an isolation resizer, the drag it starts.
+    if (p.type !== 'mouseWheel' && resizersTakeMouse(p)) return undefined;
     const path = hitAt(p.x, p.y);
     const target = innermost(path);
     const link = linkOf(target);
