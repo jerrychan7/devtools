@@ -26,14 +26,19 @@ const ELEMENTS: Record<string, string> = {
   frac: 'left:330.3px;top:230.6px;width:80.5px;height:50.25px;padding:2.5px;border:1.5px solid #888',
   // Classic scrollbars: the content box Blink takes ends at them.
   scroller: 'left:460px;top:150px;width:90px;height:70px;padding:6px;border:2px solid #888;overflow:scroll',
+  // A scrollbar gutter kept without scrolling: the content box ends at it too.
+  gutter:
+    'left:200px;top:140px;width:70px;height:40px;padding:3px;border:2px solid #888;overflow:hidden;scrollbar-gutter:stable',
+  // Scrollable but showing no scrollbar, with fractional sizes: rounding is no scrollbar.
+  autofrac: 'left:470.4px;top:280.3px;width:60.6px;height:40.4px;border:1.3px solid #888;overflow:auto',
 };
 
 /** An element whose height resizer is over the page's iframe below it. */
 const OVER = 'left:30px;top:290px;width:100px;height:30px';
 
-// #scroller's scrollbars styled, so that they take room on every platform (the Mac's overlay ones do not).
+// #scroller's and #gutter's scrollbars styled, so that they take room on every platform (the Mac's overlay ones do not).
 const PAGE = `<style>body { margin: 0 } .b { position: absolute; background: #ddd }
-#scroller::-webkit-scrollbar { width: 15px; height: 15px; background: #aaa }</style>
+#scroller::-webkit-scrollbar, #gutter::-webkit-scrollbar { width: 15px; height: 15px; background: #aaa }</style>
 <div id=bg style="position:absolute;left:450px;top:20px;width:120px;height:100px;display:grid;grid-template-columns:1fr 1fr;gap:10px;background:#cfc"><i>a</i><i>b</i></div>
 ${Object.entries(ELEMENTS)
   .map(([id, style]) => `<div id=${id} class=b style="${style}"></div>`)
