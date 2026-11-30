@@ -126,6 +126,8 @@ interface Handle {
   box: Box;
   size: () => { width: number; height: number };
   resize: (width: number | undefined, height: number | undefined) => void;
+  /** How many top viewport px one px of the element's document is: a move is divided by it. */
+  scale: number;
   dx: boolean;
   dy: boolean;
   /** Its element, which gives the cursor. */
@@ -137,6 +139,7 @@ interface IsolatedBox {
   border: Box;
   size: Handle['size'];
   resize: Handle['resize'];
+  scale: number;
   config: Protocol.Overlay.IsolationModeHighlightConfig;
 }
 
@@ -163,7 +166,7 @@ function isolate(layer: HTMLElement, s: Shapes, iso: IsolatedBox, handles: Handl
     handle.style.cssText = `position:absolute;left:${box.left}px;top:${box.top}px;width:${box.right - box.left}px;
       height:${box.bottom - box.top}px;pointer-events:auto;cursor:${cursor};touch-action:none`;
     layer.appendChild(handle);
-    handles.push({ box, size: iso.size, resize: iso.resize, dx, dy, div: handle });
+    handles.push({ box, size: iso.size, resize: iso.resize, scale: iso.scale, dx, dy, div: handle });
   }
 }
 
@@ -191,8 +194,8 @@ function dragHandle(event: PointerEvent, handles: Handle[], onDrag: () => void) 
     'pointermove',
     move => {
       h.resize(
-        h.dx ? start.width + move.clientX - start.x : undefined,
-        h.dy ? start.height + move.clientY - start.y : undefined
+        h.dx ? start.width + (move.clientX - start.x) / h.scale : undefined,
+        h.dy ? start.height + (move.clientY - start.y) / h.scale : undefined
       );
       onDrag();
     },
@@ -238,6 +241,9 @@ interface Remote {
   asked?: Record<Kind, Entry[]>;
   reply?: Partial<Record<Kind, unknown[]>> | undefined;
 }
+
+/** How much `m` scales lengths (1 for none). */
+const scaleOf = (m: DOMMatrixReadOnly | null | undefined) => (m ? Math.hypot(m.a, m.b) || 1 : 1);
 
 /** The link of merged frame `ns`, if linked. */
 const linkOfNs = (ns: number) => [...mergedFrames.frames()].find(([n]) => n === ns)?.[1];
@@ -387,6 +393,7 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
           border: bounds(border),
           config,
           size: () => el.getBoundingClientRect(),
+          scale: 1,
           resize: (w, h) => resizeIsolated(el, w, h),
         });
       } else
@@ -394,6 +401,7 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
           border: bounds(border),
           config,
           size: () => ({ width, height }),
+          scale: scaleOf(matrices.get(entry.ns)),
           resize: (w, h) => {
             const resize = { nodeId: entry.nodeId, width: w, height: h };
             client()
@@ -446,7 +454,11 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
    * Chrome; a merged iframe's checked by its agent first (asynchronously, the next commands waiting).
    */
   function set(kind: Kind, list: NodeConfig[]): unknown {
+    // Cleared (disable, reset) before its turn or its check's answer: it changes nothing, as in Chrome,
+    // where it was applied and then cleared.
+    const at = epoch;
     const run = (): unknown => {
+      if (epoch !== at) return undefined;
       const entries: Entry[] = [];
       const merged = new Map<number, NodeConfig[]>();
       for (const { nodeId, config } of list) {
@@ -461,22 +473,22 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
         // A text node or the like is no container: it is left out, as Chrome does.
         if (isElement(node)) entries.push({ el: node, config });
       }
+      // The links its ids are of: one gone or reloaded by the time it applies, its ids are of a
+      // document gone, which Chrome's overlays go with.
+      const links = new Map([...merged.keys()].map(ns => [ns, linkOfNs(ns)]));
       const apply = () => {
-        tools.lists[kind] = entries;
-        for (const [ns] of merged) {
-          const link = linkOfNs(ns);
-          if (link && remotes.get(ns)?.link !== link) remotes.set(ns, { link, pending: false });
-        }
+        if (epoch !== at) return;
+        tools.lists[kind] = entries.filter(e => !('ns' in e) || linkOfNs(e.ns) === links.get(e.ns));
+        for (const [ns, link] of links)
+          if (link && linkOfNs(ns) === link && remotes.get(ns)?.link !== link)
+            remotes.set(ns, { link, pending: false });
         schedule();
       };
       if (!merged.size) return apply();
-      const at = epoch;
       const checks = [...merged].map(([ns, nodes]) =>
         client().ask(ns, MERGED_HIGHLIGHTS, { overlays: { [kind]: nodes }, strict: true } satisfies MergedRequest)
       );
-      return Promise.all(checks).then(() => {
-        if (epoch === at) apply();
-      });
+      return Promise.all(checks).then(apply);
     };
     const result = waiting ? tail.then(run) : run();
     if (result instanceof Promise) {

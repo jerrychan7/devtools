@@ -134,7 +134,8 @@ export function registerMergedHighlights(ctx: Context, compute: MergedComputer) 
 
 /**
  * Overlay data of a merged iframe's viewport mapped into the page's by `m`: its paths (`['M', x, y,
- * 'L', …]`) and points (`{x, y}`, with whatever else they hold); sizes, angles and colors as they are.
+ * 'L', …]`) and points (`{x, y}`, with whatever else they hold), flex items' baselines scaled; other sizes,
+ * angles and colors as they are.
  */
 export function mapHighlight<T>(value: T, m: DOMMatrixReadOnly): T {
   return mapValue(value, m) as T;
@@ -159,6 +160,8 @@ function mapValue(value: unknown, m: DOMMatrixReadOnly): unknown {
   if (typeof value !== 'object' || value === null) return value;
   const out: Record<string, unknown> = {};
   for (const [key, v] of Object.entries(value)) out[key] = mapValue(v, m);
+  // A flex item's baseline is a length from its margin box's edge: scaled, not moved.
+  if (typeof out['baseline'] === 'number') out['baseline'] = out['baseline'] * (Math.hypot(m.a, m.b) || 1);
   const { x, y } = out;
   if (typeof x === 'number' && typeof y === 'number') {
     const p = m.transformPoint({ x, y });
