@@ -574,14 +574,20 @@ export function registerOverlay(
     gridDrawing.draw(calls.map(([name, data]): DrawCall => [name, mapHighlight(data, m)]));
   }
 
-  // The persistent overlays' commands, which in Chrome pick the inspect tool anew once done: once a
-  // merged iframe's agent has checked its ids, for a command naming its nodes, and only if they are.
+  // The persistent overlays' commands, which in Chrome pick the inspect tool anew once done
+  // (PickTheRightTool), an empty list or not: the title bar and highlightNode's highlight go (in
+  // inspect mode, till the mouse moves again). Once a merged iframe's agent has checked its ids,
+  // for a command naming its nodes, and only if they are.
+  const picked = () => {
+    endWindowControls();
+    highlighter.hide();
+  };
   const thenEnd =
     <P>(run: (params: P) => unknown) =>
     (params: P) => {
       const result = run(params);
-      if (!(result instanceof Promise)) return void endWindowControls();
-      return result.then(() => endWindowControls());
+      if (!(result instanceof Promise)) return void picked();
+      return result.then(() => picked());
     };
   const tool = overlayTools.commands;
   const persistentCommands = {
