@@ -2,8 +2,8 @@
 
 - 目标：采用路线 B（用户 2026-11-30），把 inspector_overlay 包接进页面，作为所有叠加层的绘制层；现有 grid、flex 常驻叠加层改由它画，输出与现在相同或更接近 Chrome。原目标：定叠加层绘制路线。路线 A 是照 Chrome 的绘制代码移植，自己画；路线 B 是在页面里原样运行 devtools-frontend 的 inspector_overlay 包，我们只算几何数据
 - 验收：用户在本卡「实测结果」的「结论」一条上拍板；拍板前不改仓库代码
-- 负责会话：叠加层绘制路线调研
-- 基准版本：159.0.8154.13
+- 负责会话：叠加层绘制层实现（overlay-drawing-949e84）；调研由「叠加层绘制路线调研」完成
+- 基准版本：159.0.8154.13（前端 REVISION 3d48567）
 - 开始：2026-11-30　最后更新：2026-11-30
 
 ## 复现与截图
@@ -97,8 +97,28 @@
 - 处理：已拍板
 - 决定：采用路线 B（用户 2026-11-30）
 
+## 实现方案（本会话，2026-11-30）
+
+### 三件前置的确认
+- main.js 的体积与 dispatch 接口（实测＋读码）：按当前检出（3d48567）重建，`autoninja -C out/Anywhere inspector_overlay:build_inspector_overlay`，产物 78976 字节（原始字节），比调研时那份旧构建小。dispatch 接口与原型一致：`window.dispatch([name, arg])`，`setPlatform`、`setOverlay` 由入口处理，其余转给当前叠加层的同名方法（`main.ts:83-107`）。`innerHTML` 只有 9 处 `innerHTML = ''`，没有其他 HTML 注入。
+  - 包的各叠加层在构造时拿 `window`，但 `CSSStyleSheet`、`document.adoptedStyleSheets`（`common.ts:96-104、234`）等是自由变量，所以必须让它们落到 iframe 那一侧。
+- 跨 iframe 坐标：包画在顶层视口坐标里。几何按元素自己的 border box 局部坐标算，再乘「局部 → 本 frame 视口」（`localToViewport`，无变换祖先时取 `getBoundingClientRect` 平移）和「本 frame 视口 → 顶层视口」（`frameToTop`）两个矩阵，与 `DOM.getBoxModel` 用同一套换算（`core/frames/geometry.ts`）。叠加层 iframe 只在顶层放一个。
+- 页面样式的防护：叠加层 iframe 的每个布局相关属性都写成内联 `!important`（内联的 important 声明在层叠里压过页面样式表的 important 声明，包括 `@layer` 里的），并设 `color-scheme: normal`，避免深色页面下 iframe 画布变成不透明底色。由对照测试覆盖 `iframe{display:none!important}` 和深色页面。
+
+### 结构
+- 产物：前端构建（`packages/devtools-frontend/scripts/build.ts`）顺带把 `out/Anywhere/resources/inspector_overlay/main.js` 原样复制到 `packages/devtools-anywhere/src/cdp-agent/domains/overlay/inspector-overlay/main.js` 并记下 REVISION，随仓库提交（同 `css/user-agent/html.css` 的做法：devtools-anywhere 的构建不依赖前端构建）。
+- devtools-anywhere 构建时（`scripts/inspector-overlay.ts`）把它做成按需加载的 `dist/inspector-overlay.js`（ESM，同 `accessibility.js` 的加载方式）：
+  - ESM 是严格模式，不能用 `with`；改为用 acorn 找出包里引用的所有自由标识符，作为外层函数的形参，调用时传 iframe 窗口上的同名属性。效果同 `with(win)`。
+  - `X.innerHTML = ''` 换成 `X.replaceChildren()`（Trusted Types）；包里出现其他 HTML 注入写法时构建失败。
+- 运行时（`domains/overlay/drawing.ts`）：管理顶层唯一的叠加层 iframe，加载包，每帧 `reset` 后按顺序 dispatch；页面把 iframe 移走或重载时重建。
+- 几何（`domains/overlay/geometry/` 下按工具分文件）：grid、flex 输出 Blink `inspector_highlight.cc` 格式的数据（字段对照下方「实测：Blink 的数据格式」）。后续卡片在这里补字段。
+
+### 实测：Blink 的数据格式（`Overlay.getGridHighlightObjectsForTest`、`getHighlightObjectForTest`，基准版本）
+- grid：`gridBorder` 是轨道总范围（含对齐偏移，不是内容盒）的矩形路径 `M tl L tr L br L bl Z`；`rows` 每条轨道两条边，起边从左到右、止边从右到左；`columns` 同理，起边从上到下、止边从下到上；`rowGaps`、`columnGaps` 每对相邻轨道间一个矩形，gap 为 0 也输出；`areaNames` 等无内容时是空对象/空数组。
+- flex：`containerBorder` 是内容盒；`lines` 按行分组，每项 `itemBorder` 是外边距盒（交叉轴方向被拉伸时取拉伸后的大小），绝对定位子项不算；另有 `isHorizontalFlow`、`isReverse`、`alignItemsStyle`、`mainGap`、`crossGap`、每项 `baseline`。
+
 ## 进度
 
-- 下一步：实现路线 B。先确认三件事：跨 iframe 坐标换算、`iframe{display:none}` 一类页面样式的防护、按当前检出重建的 main.js 的体积与 dispatch 接口。
+- 下一步：构建产物与加载 → 绘制层运行时 → grid、flex 迁移 → 对照测试。
 - 卡住：无
-- 已完成：路线 B 的原型实测（原型已删）；用户拍板采用 B
+- 已完成：路线 B 的原型实测（原型已删）；用户拍板采用 B；三件前置已确认（见「实现方案」）
