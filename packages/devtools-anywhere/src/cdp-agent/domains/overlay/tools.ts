@@ -60,6 +60,12 @@ class Shapes {
     if (fill) this.parts.push(`<path data-kind="${kind}" d="${d}" fill="${fill}"/>`);
   }
 
+  /** A path stroked `width` px wide, centered on it; unlike a rect's, drawn when it encloses nothing. */
+  stroke(kind: string, d: string, stroke: string, width: number) {
+    if (stroke)
+      this.parts.push(`<path data-kind="${kind}" d="${d}" fill="none" stroke="${stroke}" stroke-width="${width}"/>`);
+  }
+
   /** A box outlined in a line style, dashed when its pattern is. */
   outline(kind: string, b: Box, style: LineStyle | undefined) {
     this.rect(kind, b, '', css(style?.color), style?.pattern === 'dashed' || style?.pattern === 'dotted');
@@ -208,6 +214,41 @@ function drawCutout(s: Shapes, config: Protocol.Overlay.DisplayCutoutConfig) {
   }
 }
 
+/**
+ * The hinge as Chrome paints it: filled dark gray unless given a color, outlined 2px centered on
+ * its edges, which is all there is of a fold with no width (the frontend's foldable devices).
+ */
+function drawHinge(s: Shapes, hinge: Protocol.Overlay.HingeConfig) {
+  const { x, y, width, height } = hinge.rect;
+  s.rect('hinge', { left: x, top: y, right: x + width, bottom: y + height }, css(hinge.contentColor) || HINGE_COLOR);
+  s.stroke('hinge-outline', `M${x} ${y}H${x + width}V${y + height}H${x}Z`, css(hinge.outlineColor), 2);
+}
+
+const HINGE_COLOR = 'rgba(38,38,38,1)';
+
+/**
+ * Checks a hinge's config as Chrome deserializes and checks it, and returns it with its rectangle
+ * in whole pixels, as Chrome takes it. A config kept unchecked would throw on each redraw.
+ */
+function checkHinge(config: Protocol.Overlay.HingeConfig): Protocol.Overlay.HingeConfig {
+  const bad = (name: string, why: string): never => {
+    throw new CdpError('Invalid parameters', -32602, `Failed to deserialize params.hingeConfig.${name} - ${why}`);
+  };
+  const rect: unknown = config.rect;
+  if (rect === undefined) bad('rect', 'BINDINGS: mandatory field missing');
+  if (typeof rect !== 'object' || rect === null || Array.isArray(rect)) return bad('rect', 'CBOR: map start expected');
+  const fields = new Map(Object.entries(rect));
+  const keys = ['height', 'width', 'x', 'y'] as const;
+  for (const key of keys) {
+    const value: unknown = fields.get(key);
+    if (value !== undefined && typeof value !== 'number') bad(`rect.${key}`, 'BINDINGS: double value expected');
+  }
+  for (const key of keys) if (fields.get(key) === undefined) bad(`rect.${key}`, 'BINDINGS: mandatory field missing');
+  const [x, y, width, height] = [config.rect.x, config.rect.y, config.rect.width, config.rect.height].map(Math.trunc);
+  if ([x, y, width, height].some(n => n === undefined || n < 0)) throw new CdpError('Invalid hinge rectangle.');
+  return { ...config, rect: { x: x ?? 0, y: y ?? 0, width: width ?? 0, height: height ?? 0 } };
+}
+
 /** Checks a cutout's config as Chrome does, in the same order. */
 function checkCutout(config: Protocol.Overlay.DisplayCutoutConfig) {
   const { rect } = config;
@@ -327,15 +368,7 @@ export function registerOverlayTools(ctx: Context, zIndex: number) {
     for (const [el, config] of live(tools.snap)) drawScrollSnap(s, el, config);
     const isolated = live(tools.isolated);
     const { hinge, cutout } = tools;
-    if (hinge) {
-      const { x, y, width, height } = hinge.rect;
-      s.rect(
-        'hinge',
-        { left: x, top: y, right: x + width, bottom: y + height },
-        css(hinge.contentColor),
-        css(hinge.outlineColor)
-      );
-    }
+    if (hinge) drawHinge(s, hinge);
     if (cutout) drawCutout(s, cutout);
     // Rebuilt only when something moved: the isolation handles are rebuilt with the rest.
     const key = s.parts.join('') + JSON.stringify(isolated.map(([el, c]) => [bounds(boxModel(el).border), c]));
@@ -415,10 +448,7 @@ export function registerOverlayTools(ctx: Context, zIndex: number) {
           elements(p.isolatedElementHighlightConfigs).map(([el, c]) => [el, c.isolationModeHighlightConfig])
         ),
       setShowHinge(p: Protocol.Overlay.SetShowHingeRequest) {
-        const rect = p.hingeConfig?.rect;
-        if (rect && [rect.x, rect.y, rect.width, rect.height].some(n => n < 0))
-          throw new CdpError('Invalid hinge rectangle.');
-        tools.hinge = p.hingeConfig;
+        tools.hinge = p.hingeConfig && checkHinge(p.hingeConfig);
         schedule();
       },
       setShowDisplayCutout(p: Protocol.Overlay.SetShowDisplayCutoutRequest) {

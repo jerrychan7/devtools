@@ -41,7 +41,13 @@ async function failure(run: () => Promise<unknown>): Promise<string | null> {
     await run();
     return null;
   } catch (e) {
-    return e instanceof Error ? e.message.replace(/^.*?\): /, '').replace(/^Error: /, '') : String(e);
+    // Chrome's data ends with the byte offset in its CBOR encoding of the params, which the page does not have.
+    return e instanceof Error
+      ? e.message
+          .replace(/^.*?\): /, '')
+          .replace(/^Error: /, '')
+          .replace(/ at position \d+$/, '')
+      : String(e);
   }
 }
 
@@ -63,6 +69,24 @@ const frames = () => t.page.evaluate(() => new Promise(r => requestAnimationFram
 const quadRect = (q: number[]) => {
   const [left = 0, top = 0, , , right = 0, bottom = 0] = q;
   return [left, top, right - left, bottom - top];
+};
+
+/**
+ * Our side, its errors with their data appended as Puppeteer appends Chrome's (what failed to
+ * deserialize), which a call through page.evaluate loses.
+ */
+const oursWithData: Side = {
+  send: ((method: string, params?: object) =>
+    t.page.evaluate(
+      (m, p) =>
+        window.__session.call(m, p).catch((e: { message: string; data?: string }) => {
+          throw new Error(e.data === undefined ? e.message : `${e.message} ${e.data}`);
+        }),
+      method,
+      params ?? {}
+    )) as Side['send'],
+  events: () => Promise.resolve([]),
+  clear: () => Promise.resolve(),
 };
 
 test('errors match Chrome', async () => {
@@ -112,6 +136,16 @@ test('errors match Chrome', async () => {
       s => s.send('Overlay.setShowHinge', { hingeConfig: { rect: { x: 1, y: 0, width: 0, height: 5 } } }),
     ],
     ['hinge off', s => s.send('Overlay.setShowHinge', {})],
+    // rect is mandatory, which the types do not let a call leave out.
+    [
+      'hinge no rect',
+      s => s.send('Overlay.setShowHinge', JSON.parse('{"hingeConfig":{"contentColor":{"r":0,"g":0,"b":0}}}')),
+    ],
+    [
+      'hinge rect without width',
+      s => s.send('Overlay.setShowHinge', JSON.parse('{"hingeConfig":{"rect":{"x":0,"y":0,"height":5}}}')),
+    ],
+    ['hinge off again', s => s.send('Overlay.setShowHinge', {})],
     ['frame unknown', s => s.send('Overlay.highlightFrame', { frameId: 'nope', contentColor: red })],
     ...(
       [
@@ -131,7 +165,7 @@ test('errors match Chrome', async () => {
     ['cutout off', s => s.send('Overlay.setShowDisplayCutout', {})],
   ];
   for (const [name, run] of cases) {
-    assert.equal(await failure(() => run(t.ours)), await failure(() => run(t.chrome)), name);
+    assert.equal(await failure(() => run(oursWithData)), await failure(() => run(t.chrome)), name);
   }
 });
 
@@ -249,6 +283,87 @@ test('the hinge and the display cutout are drawn where given', async () => {
   await frames();
   assert.deepEqual(await shapes('hinge'), []);
   assert.equal(await t.page.evaluate(() => document.querySelector('[data-devtools-anywhere="overlay-tools"]')), null);
+});
+
+/** The pixels of a full screenshot (Chrome's overlay is not in a clipped one) along a row and a column. */
+async function hingePixels() {
+  const shot = await t.page.screenshot({ encoding: 'base64' });
+  return t.page.evaluate(async data => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${data}`;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const g = canvas.getContext('2d');
+    g?.drawImage(img, 0, 0);
+    const at = (x: number, y: number) => Array.from(g?.getImageData(x, y, 1, 1).data ?? []).join(',');
+    const row = Array.from({ length: 50 }, (_, i) => at(95 + i, 150));
+    const column = Array.from({ length: 6 }, (_, i) => at(110, 197 + i));
+    const across = Array.from({ length: 6 }, (_, i) => at(150, 97 + i));
+    return { row, column, across };
+  }, shot);
+}
+
+test('the hinge is painted as Chrome paints it', async () => {
+  await t.page.evaluate(() => {
+    const blank = document.createElement('div');
+    blank.id = 'blank';
+    blank.style.cssText = 'position:fixed;inset:0;background:#fff;z-index:2147483646';
+    document.body.append(blank);
+  });
+  const red = { r: 255, g: 0, b: 0 };
+  const blue = { r: 0, g: 0, b: 255 };
+  const configs: [string, Protocol.Overlay.HingeConfig][] = [
+    // No contentColor: Chrome fills it dark gray.
+    ['default color', { rect: { x: 100, y: 0, width: 40, height: 200 } }],
+    ['filled and outlined', { rect: { x: 100, y: 0, width: 40, height: 200 }, contentColor: blue, outlineColor: red }],
+    // A fold's crease, as the frontend's foldable devices give it: no width, an outline only.
+    ['no width', { rect: { x: 100, y: 0, width: 0, height: 200 }, outlineColor: red }],
+    ['no height', { rect: { x: 0, y: 100, width: 300, height: 0 }, outlineColor: red }],
+    ['no width, filled', { rect: { x: 100, y: 0, width: 0, height: 200 }, contentColor: blue }],
+    // Chrome takes the rectangle in whole pixels.
+    ['fractions', { rect: { x: 100.7, y: 0.5, width: 40.7, height: 199.9 }, contentColor: blue }],
+  ];
+  try {
+    for (const [name, hingeConfig] of configs) {
+      const seen = [];
+      for (const side of [t.chrome, t.ours]) {
+        try {
+          await side.send('Overlay.setShowHinge', { hingeConfig });
+          await frames();
+          seen.push(await hingePixels());
+        } finally {
+          await side.send('Overlay.setShowHinge', {});
+          await frames();
+        }
+      }
+      assert.deepEqual(seen[1], seen[0], name);
+    }
+  } finally {
+    await t.page.evaluate(() => document.querySelector('#blank')?.remove());
+  }
+});
+
+test('a hinge Chrome rejects leaves the other overlays drawn', async () => {
+  const errors: string[] = [];
+  const onError = (e: unknown) => {
+    errors.push(String(e));
+  };
+  t.page.on('pageerror', onError);
+  await t.ours.send('Overlay.setShowDisplayCutout', {
+    displayCutoutConfig: { rect: { x: 10, y: 0, width: 50, height: 20 }, shape: 'rectangle' },
+  });
+  await assert.rejects(t.ours.send('Overlay.setShowHinge', JSON.parse('{"hingeConfig":{}}')));
+  await frames();
+  await t.ours.send('Overlay.setShowDisplayCutout', {
+    displayCutoutConfig: { rect: { x: 20, y: 0, width: 50, height: 20 }, shape: 'rectangle' },
+  });
+  await frames();
+  assert.deepEqual(await shapes('cutout'), [[20, 0, 50, 20]]);
+  t.page.off('pageerror', onError);
+  assert.deepEqual(errors, []);
+  await t.ours.send('Overlay.setShowDisplayCutout', {});
 });
 
 test('an isolated element is masked and resized by its handles', async () => {
