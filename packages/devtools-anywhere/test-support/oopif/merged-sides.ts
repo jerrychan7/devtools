@@ -17,6 +17,17 @@ export interface MergedSide {
   /** The events the page's session got. */
   events(): Promise<Received[]>;
   close(): Promise<void> | void;
+  /** A PNG of the page as the browser paints it, overlays included. */
+  screenshot(): Promise<Uint8Array>;
+}
+
+/**
+ * Which child page the iframe shows (a file of test-support/frames/, sandboxed-child.html by
+ * default), and the page's viewport, set before it loads (the browser's default if none).
+ */
+export interface MergedOptions {
+  child?: string;
+  viewport?: { width: number; height: number };
 }
 
 /**
@@ -24,8 +35,8 @@ export interface MergedSide {
  * its iframe sandboxed (`allow-scripts`) showing sandboxed-child.html, of the parent's origin,
  * which trusts the parent.
  */
-export function mergedUrl(env: Env, { frameOrigins = 'sandboxed' } = {}): string {
-  const childUrl = new URL(fixtureUrl(env, 'frames/sandboxed-child.html'));
+export function mergedUrl(env: Env, { frameOrigins = 'sandboxed', child = 'sandboxed-child.html' } = {}): string {
+  const childUrl = new URL(fixtureUrl(env, `frames/${child}`));
   childUrl.searchParams.set('parentOrigins', new URL(fixtureUrl(env, '')).origin);
   const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
   parentUrl.searchParams.set('frameOrigins', frameOrigins);
@@ -35,8 +46,8 @@ export function mergedUrl(env: Env, { frameOrigins = 'sandboxed' } = {}): string
 }
 
 /** Chrome, through OopifPage: the page's session set up as the frontend does, auto-attach on. */
-export async function chromeSide(env: Env): Promise<MergedSide> {
-  const page = await OopifPage.open(env, mergedUrl(env));
+export async function chromeSide(env: Env, { child, viewport }: MergedOptions = {}): Promise<MergedSide> {
+  const page = await OopifPage.open(env, mergedUrl(env, { child }), { viewport });
   await page.cdp.settle();
   return {
     send: (method, params = {}) =>
@@ -47,6 +58,10 @@ export async function chromeSide(env: Env): Promise<MergedSide> {
       ),
     events: async () => page.cdp.log.filter(e => e.sessionId === page.sessionId).map(e => ({ ...e, sessionId: '' })),
     close: () => page.close(),
+    screenshot: async () => {
+      const { data } = await page.cdp.send('Page.captureScreenshot', { format: 'png' }, page.sessionId);
+      return new Uint8Array(Buffer.from(data, 'base64'));
+    },
   };
 }
 
@@ -54,9 +69,10 @@ export async function chromeSide(env: Env): Promise<MergedSide> {
  * Our agent in the parent page, with a flatten client in the page set up as the frontend sets up
  * a page, once the sandboxed iframe is merged.
  */
-export async function oursSide(env: Env): Promise<MergedSide> {
+export async function oursSide(env: Env, { child, viewport }: MergedOptions = {}): Promise<MergedSide> {
   const page: Page = await env.browser.newPage();
-  await page.goto(mergedUrl(env));
+  if (viewport) await page.setViewport({ ...viewport, deviceScaleFactor: 1 });
+  await page.goto(mergedUrl(env, { child }));
   await page.waitForFunction(() => 'DevtoolsAnywhere' in window);
   await page.waitForFunction(() => [...window.__devtoolsAnywhereTest.mergedFrames.frames()].length > 0, {
     timeout: 5000,
@@ -99,5 +115,5 @@ export async function oursSide(env: Env): Promise<MergedSide> {
     seen = now;
     now = (await events()).length;
   }
-  return { send, events, close: () => page.close() };
+  return { send, events, close: () => page.close(), screenshot: () => page.screenshot({ type: 'png' }) };
 }

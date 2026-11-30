@@ -140,10 +140,21 @@ export class OopifPage {
     this.sessionId = sessionId;
   }
 
-  static async open(env: Env, url: string, { autoAttach = true } = {}): Promise<OopifPage> {
+  /** Opens `url` in a new tab, its viewport `viewport` if given (the browser's default if not). */
+  static async open(
+    env: Env,
+    url: string,
+    { autoAttach = true, viewport }: { autoAttach?: boolean; viewport?: { width: number; height: number } } = {}
+  ): Promise<OopifPage> {
     const cdp = await RawCdp.connect(env);
     const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    if (viewport)
+      await cdp.send(
+        'Emulation.setDeviceMetricsOverride',
+        { ...viewport, deviceScaleFactor: 1, mobile: false },
+        sessionId
+      );
     const page = new OopifPage(cdp, targetId, sessionId);
     await page.setUp(sessionId, autoAttach);
     await cdp.send('Page.navigate', { url }, sessionId);

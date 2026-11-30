@@ -1,6 +1,9 @@
 // The overlay over a sandboxed iframe merged into the page's agent (core/frames/merged-frames.ts), against
 // Chrome (test-support/oopif/merged-sides.ts): a node of the iframe highlighted on the page where Chrome
-// places it, and inspect mode picking the node under the mouse in the iframe. The iframe's nodes are
+// places it, and inspect mode picking the node under the mouse in the iframe; the persistent overlays
+// (grid, flex, container query, scroll snap, isolation) of its nodes and the grid and flex parts of their
+// highlight, which Chrome draws on the page in its viewport, past the iframe's edges, unclipped
+// (screenshots, Chrome for Testing 159); and how they go with a bad id or the iframe's reload. The iframe's nodes are
 // reached by objects of its execution context (Runtime.evaluate there), not through DOM.getDocument,
 // whose graft of the iframe's document is the DOM domain's.
 import { test } from 'node:test';
@@ -8,7 +11,14 @@ import { setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import assert from 'node:assert/strict';
 import type { Env } from '../../../../../../tests/support/browser.ts';
 import { launchOopif } from '../../../../test-support/oopif/oopif.ts';
-import { chromeSide, get, type MergedSide, oursSide } from '../../../../test-support/oopif/merged-sides.ts';
+import {
+  chromeSide,
+  get,
+  type MergedOptions,
+  type MergedSide,
+  oursSide,
+} from '../../../../test-support/oopif/merged-sides.ts';
+import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
 
 let env: Env | undefined;
 
@@ -175,4 +185,318 @@ test('inspect mode picks the node clicked in a sandboxed iframe, as in Chrome', 
   const actual = await run(ours, setUp);
   assert.deepEqual(actual, expected);
   assert.equal(expected.localName, 'p');
+});
+
+/** The page with a container of each persistent overlay in its sandboxed iframe (sandboxed-overlays.html). */
+const OVERLAYS: MergedOptions = { child: 'sandboxed-overlays.html', viewport: { width: 800, height: 500 } };
+const chromeOverlays = (e: Env) => chromeSide(e, OVERLAYS);
+const oursOverlays = (e: Env) => oursSide(e, OVERLAYS);
+
+/** Node ids of the iframe's elements, by their id attributes, from one DOM.getDocument (a later one renumbers). */
+async function childNodeIds(side: MergedSide, ...ids: string[]): Promise<Record<string, number>> {
+  await side.send('DOM.getDocument', { depth: -1, pierce: true });
+  const contextId = await childContext(side);
+  const out: Record<string, number> = {};
+  for (const id of ids) {
+    const object = await side.send('Runtime.evaluate', { expression: `document.getElementById('${id}')`, contextId });
+    const node = await side.send('DOM.requestNode', { objectId: get(get(object, 'result'), 'objectId') });
+    const nodeId = get(node, 'nodeId');
+    assert.equal(typeof nodeId, 'number', `${id}: ${String(node)}`);
+    out[id] = Number(nodeId);
+  }
+  return out;
+}
+
+const opaque = (r: number, g: number, b: number) => ({ r, g, b, a: 1 });
+const RED = opaque(255, 0, 0);
+const GREEN = opaque(0, 160, 0);
+const BLUE = opaque(0, 0, 255);
+const MAGENTA = opaque(255, 0, 255);
+const CYAN = opaque(0, 180, 180);
+const NONE = { r: 0, g: 0, b: 0, a: 0 };
+
+/** Each persistent overlay of the iframe's containers on, in opaque colors without labels (whose text antialiases). */
+async function showAll(side: MergedSide, mask = NONE): Promise<unknown[]> {
+  const ids = await childNodeIds(side, 'grid', 'wide', 'flex', 'container', 'snap', 'iso');
+  const grid = { gridBorderColor: RED, rowLineColor: RED, columnLineColor: RED, rowGapColor: opaque(255, 200, 200) };
+  return [
+    await side.send('Overlay.setShowGridOverlays', {
+      gridNodeHighlightConfigs: [ids['grid'], ids['wide']].map(nodeId => ({ nodeId, gridHighlightConfig: grid })),
+    }),
+    await side.send('Overlay.setShowFlexOverlays', {
+      flexNodeHighlightConfigs: [
+        { nodeId: ids['flex'], flexContainerHighlightConfig: { containerBorder: { color: GREEN } } },
+      ],
+    }),
+    await side.send('Overlay.setShowContainerQueryOverlays', {
+      containerQueryHighlightConfigs: [
+        {
+          nodeId: ids['container'],
+          containerQueryContainerHighlightConfig: {
+            containerBorder: { color: BLUE },
+            descendantBorder: { color: CYAN },
+          },
+        },
+      ],
+    }),
+    await side.send('Overlay.setShowScrollSnapOverlays', {
+      scrollSnapHighlightConfigs: [
+        {
+          nodeId: ids['snap'],
+          scrollSnapContainerHighlightConfig: {
+            snapportBorder: { color: MAGENTA },
+            snapAreaBorder: { color: GREEN },
+            scrollMarginColor: opaque(200, 200, 255),
+            scrollPaddingColor: opaque(200, 255, 200),
+          },
+        },
+      ],
+    }),
+    await side.send('Overlay.setShowIsolatedElements', {
+      isolatedElementHighlightConfigs: [
+        { nodeId: ids['iso'], isolationModeHighlightConfig: { resizerColor: CYAN, maskColor: mask } },
+      ],
+    }),
+  ];
+}
+
+const settle = (side: MergedSide) =>
+  side.send('Runtime.evaluate', { expression: `${DRAWN}.then(() => ${DRAWN})`, awaitPromise: true });
+
+/** What our overlay's drawing layers drew last, in the page (the test bundle's hook). */
+async function oursDrawn(side: MergedSide): Promise<[string, Record<string, unknown>][]> {
+  const reply = await side.send('Runtime.evaluate', {
+    expression: 'window.__devtoolsAnywhereTest.overlay.drawnCalls()',
+    returnByValue: true,
+  });
+  const value = get(get(reply, 'result'), 'value');
+  return Array.isArray(value) ? value : [];
+}
+
+/** Waits for our overlay to draw `count` calls at least (inspector-overlay.js loads first, the iframe's agent answers). */
+async function oursDrawnAtLeast(side: MergedSide, count: number) {
+  for (let i = 0; i < 100; i++) {
+    await settle(side);
+    const calls = await oursDrawn(side);
+    if (calls.length >= count) return calls;
+  }
+  throw new Error(`our overlay drew fewer than ${count} calls`);
+}
+
+const shot = async (side: MergedSide): Promise<Pixels> => decodePng(await side.screenshot());
+
+test("a sandboxed iframe's persistent overlays are drawn on the page, past its edges, as Chrome draws them", async () => {
+  const none = await run(chromeOverlays, shot);
+  const chrome = await run(chromeOverlays, async side => {
+    assert.deepEqual(await showAll(side), [{}, {}, {}, {}, {}]);
+    await settle(side);
+    return shot(side);
+  });
+  const ours = await run(oursOverlays, async side => {
+    assert.deepEqual(await showAll(side), [{}, {}, {}, {}, {}]);
+    await oursDrawnAtLeast(side, 5);
+    return shot(side);
+  });
+  const all = { x: 0, y: 0, width: chrome.width, height: chrome.height };
+  // Past the iframe's right edge (x 400): #wide's grid, which Chrome does not clip.
+  const past = { x: 400, y: 0, width: chrome.width - 400, height: chrome.height };
+  assert.ok(mismatches(chrome, none, past) > 100, "Chrome draws #wide's grid past the iframe");
+  const covered = mismatches(chrome, none, all);
+  const missed = mismatches(chrome, ours, all, 48);
+  assert.ok(covered > 2000, `Chrome's overlays cover ${covered} pixels`);
+  assert.ok(missed < covered / 50, `${missed} of the ${covered} pixels Chrome's overlays cover differ`);
+});
+
+test("a sandboxed iframe's isolated element masks the whole page, as in Chrome", async () => {
+  const mask = opaque(40, 40, 40);
+  const chrome = await run(chromeOverlays, async side => {
+    await showAll(side, mask);
+    await settle(side);
+    return shot(side);
+  });
+  const ours = await run(oursOverlays, async side => {
+    await showAll(side, mask);
+    await oursDrawnAtLeast(side, 5);
+    return shot(side);
+  });
+  const all = { x: 0, y: 0, width: chrome.width, height: chrome.height };
+  const missed = mismatches(chrome, ours, all, 48);
+  assert.ok(missed < 2000, `${missed} pixels differ`);
+});
+
+/** Rounded paths and points: Blink's are floats of layout units, ours of the CSSOM. */
+const rounded = (value: unknown): unknown =>
+  typeof value === 'number'
+    ? Math.round(value)
+    : Array.isArray(value)
+      ? value.map(rounded)
+      : typeof value === 'object' && value !== null
+        ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, rounded(v)]))
+        : value;
+
+const GEOMETRY = ['gridBorder', 'rows', 'columns', 'rowGaps', 'columnGaps'] as const;
+const geometry = (grid: unknown) => Object.fromEntries(GEOMETRY.map(key => [key, rounded(get(grid, key))]));
+
+test("a sandboxed iframe's grid overlay is Blink's, in the page's viewport", async () => {
+  const config = { gridBorderColor: RED, rowLineColor: RED, columnLineColor: RED };
+  const show = async (side: MergedSide) => {
+    const { wide } = await childNodeIds(side, 'wide');
+    await side.send('Overlay.setShowGridOverlays', {
+      gridNodeHighlightConfigs: [{ nodeId: wide, gridHighlightConfig: config }],
+    });
+    return wide;
+  };
+  const expected = await run(chromeOverlays, async side => {
+    const wide = await show(side);
+    const reply = await side.send('Overlay.getGridHighlightObjectsForTest', { nodeIds: [wide] });
+    return geometry(get(get(get(reply, 'highlights'), 'gridHighlights'), 0));
+  });
+  const actual = await run(oursOverlays, async side => {
+    await show(side);
+    const [call] = await oursDrawnAtLeast(side, 1);
+    assert.equal(call?.[0], 'drawGridHighlight');
+    return geometry(call?.[1]);
+  });
+  assert.deepEqual(actual, expected);
+});
+
+test("a bad id among a sandboxed iframe's nodes fails the command and changes nothing, as in Chrome", async () => {
+  const act = async (side: MergedSide, drawn: (side: MergedSide) => Promise<unknown>) => {
+    const { flex, grid } = await childNodeIds(side, 'flex', 'grid');
+    const config = { containerBorder: { color: GREEN } };
+    await side.send('Overlay.setShowFlexOverlays', {
+      flexNodeHighlightConfigs: [{ nodeId: flex, flexContainerHighlightConfig: config }],
+    });
+    const before = await drawn(side);
+    const reply = await side.send('Overlay.setShowFlexOverlays', {
+      flexNodeHighlightConfigs: [
+        { nodeId: grid, flexContainerHighlightConfig: config },
+        { nodeId: 987654, flexContainerHighlightConfig: config },
+      ],
+    });
+    return { reply, unchanged: (await drawn(side)) === before };
+  };
+  const expected = await run(chromeOverlays, side =>
+    act(side, async s => {
+      await settle(s);
+      return Buffer.from(await s.screenshot()).toString('base64');
+    })
+  );
+  const actual = await run(oursOverlays, side => act(side, async s => JSON.stringify(await oursDrawnAtLeast(s, 1))));
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(expected, { reply: 'Could not find node with given id', unchanged: true });
+});
+
+test("a sandboxed iframe's persistent overlays go when it reloads, as in Chrome", async () => {
+  // Chrome's screenshot after the reload is the page's without overlays (measured); ours draws nothing.
+  const calls = await run(oursOverlays, async side => {
+    await showAll(side);
+    await oursDrawnAtLeast(side, 5);
+    await side.send('Runtime.evaluate', { expression: 'location.reload()', contextId: await childContext(side) });
+    for (let i = 0; i < 100; i++) {
+      await settle(side);
+      if (!(await oursDrawn(side)).length) break;
+    }
+    return oursDrawn(side);
+  });
+  assert.deepEqual(calls, []);
+});
+
+test("the grid and flex parts of a sandboxed iframe's node's highlight are Blink's, in the page's viewport", async () => {
+  const config = {
+    gridHighlightConfig: { gridBorderColor: RED, rowLineColor: RED, columnLineColor: RED },
+    flexContainerHighlightConfig: { containerBorder: { color: GREEN } },
+  };
+  const expected = await run(chromeOverlays, async side => {
+    const { grid, flex } = await childNodeIds(side, 'grid', 'flex');
+    const g = get(await side.send('Overlay.getHighlightObjectForTest', { nodeId: grid }), 'highlight');
+    const f = get(await side.send('Overlay.getHighlightObjectForTest', { nodeId: flex }), 'highlight');
+    return {
+      grid: geometry(get(get(g, 'gridInfo'), 0)),
+      flex: rounded(get(get(get(f, 'flexInfo'), 0), 'containerBorder')),
+    };
+  });
+  const actual = await run(oursOverlays, async side => {
+    await side.send('Overlay.enable');
+    const { grid, flex } = await childNodeIds(side, 'grid', 'flex');
+    await side.send('Overlay.highlightNode', { nodeId: grid, highlightConfig: config });
+    const [g] = await oursDrawnAtLeast(side, 1);
+    assert.equal(g?.[0], 'drawGridHighlight');
+    await side.send('Overlay.highlightNode', { nodeId: flex, highlightConfig: config });
+    let f;
+    for (let i = 0; i < 100 && f?.[0] !== 'drawHighlight'; i++) [f] = await oursDrawnAtLeast(side, 1);
+    assert.equal(f?.[0], 'drawHighlight');
+    return { grid: geometry(g?.[1]), flex: rounded(get(get(get(f?.[1], 'flexInfo'), 0), 'containerBorder')) };
+  });
+  assert.deepEqual(actual, expected);
+});
+
+test("dragging a sandboxed iframe's isolated element's handle resizes it, as in Chrome", async () => {
+  const drag = async (side: MergedSide, wait: (side: MergedSide) => Promise<unknown>) => {
+    await showAll(side);
+    await wait(side);
+    const contextId = await childContext(side);
+    const frame = get(
+      get(
+        await side.send('Runtime.evaluate', {
+          expression: "JSON.stringify(document.getElementById('child').getBoundingClientRect())",
+          returnByValue: true,
+        }),
+        'result'
+      ),
+      'value'
+    );
+    const top = Number(JSON.parse(String(frame)).top);
+    // The right handle of #iso (20, 220, 60 × 40 in the iframe), 5px past its right edge.
+    const y = Math.round(top + 240);
+    for (const [type, x] of [
+      ['mouseMoved', 85],
+      ['mousePressed', 85],
+      ['mouseMoved', 105],
+      ['mouseMoved', 125],
+      ['mouseReleased', 125],
+    ] as const)
+      await side.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    await settle(side);
+    const width = await side.send('Runtime.evaluate', {
+      expression: "getComputedStyle(document.getElementById('iso')).width",
+      returnByValue: true,
+      contextId,
+    });
+    return get(get(width, 'result'), 'value');
+  };
+  const expected = await run(chromeOverlays, side => drag(side, settle));
+  const actual = await run(oursOverlays, side => drag(side, s => oursDrawnAtLeast(s, 4)));
+  assert.equal(expected, '100px');
+  assert.equal(actual, expected);
+});
+
+test("the iframe's agent draws the persistent overlays its own clients ask for, by its own ids", async () => {
+  // A session of the iframe's agent itself (its own panel's, say): its node ids are of its namespace,
+  // from 2^32, which it must not take for another frame's.
+  const calls = await run(oursOverlays, async side => {
+    const reply = await side.send('Runtime.evaluate', {
+      contextId: await childContext(side),
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `new Promise(resolve => {
+        const session = DevtoolsAnywhere.createCdpSession();
+        const pending = new Map();
+        let seq = 0;
+        session.onMessage(m => { const p = JSON.parse(m); pending.get(p.id)?.(p.result); });
+        const send = (method, params = {}) => new Promise(r => { pending.set(++seq, r); session.dispatch(JSON.stringify({ id: seq, method, params })); });
+        (async () => {
+          const { root } = await send('DOM.getDocument');
+          const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#grid' });
+          await send('Overlay.setShowGridOverlays', { gridNodeHighlightConfigs: [{ nodeId, gridHighlightConfig: { gridBorderColor: { r: 255, g: 0, b: 0 } } }] });
+          for (let i = 0; i < 100 && !window.__devtoolsAnywhereTest.overlay.drawnCalls().length; i++)
+            await new Promise(r => setTimeout(r, 50));
+          resolve({ nodeId, calls: window.__devtoolsAnywhereTest.overlay.drawnCalls().map(c => c[0]) });
+        })();
+      })`,
+    });
+    return get(get(reply, 'result'), 'value');
+  });
+  assert.ok(Number(get(calls, 'nodeId')) >= 2 ** 32, JSON.stringify(calls));
+  assert.deepEqual(get(calls, 'calls'), ['drawGridHighlight']);
 });
