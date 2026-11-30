@@ -8,6 +8,7 @@ import {
   realmOf,
   styleOf,
 } from '../realm';
+import { frames } from './frames';
 
 /** A CDP quad: x1 y1 … x4 y4, clockwise from the top left. */
 export type Quad = number[];
@@ -422,10 +423,21 @@ function expose(scroller: Element | Window, rect: Box, visible: Box): Box {
   };
 }
 
-/** The parent of a node in the flat tree: a slotted node's slot, a shadow root's host. */
+/**
+ * The parent of a node in the flat tree: a slotted node's slot, a shadow root's host. The slot of
+ * a node slotted into a closed shadow tree is found through the roots the probe keeps.
+ */
 export function flatParent(el: Element | Text): Element | null {
   const root = el.getRootNode();
-  return el.assignedSlot ?? el.parentElement ?? (isShadowRoot(root) ? root.host : null);
+  return el.assignedSlot ?? closedSlotOf(el) ?? el.parentElement ?? (isShadowRoot(root) ? root.host : null);
+}
+
+function closedSlotOf(node: Element | Text): HTMLSlotElement | null {
+  const host = node.parentElement;
+  const shadow = host && !host.shadowRoot ? frames.shadowRootOf(host) : null;
+  if (!shadow) return null;
+  for (const slot of shadow.querySelectorAll('slot')) if (slot.assignedNodes().includes(node)) return slot;
+  return null;
 }
 
 /**

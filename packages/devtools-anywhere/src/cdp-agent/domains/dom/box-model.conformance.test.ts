@@ -36,6 +36,8 @@ setUpAndTearDown(
       <div style="perspective:250px;width:150px;margin:20px"><p id="bm-text-wrap-3d" style="margin:0;width:90px;transform:rotateX(30deg) rotateY(-25deg)">a few words that wrap over lines</p></div>
       <div id="bm-text-slot-in" style="margin:30px;width:200px">slotted in a rotated shadow tree</div>
       <div style="margin:30px;transform:rotate(20deg);width:200px"><div id="bm-text-slot-out" style="width:150px">slotted under a rotated host's ancestor</div></div>
+      <div id="bm-text-slot-in-closed" style="margin:30px;width:200px">slotted in a rotated closed shadow tree</div>
+      <div style="margin:30px;transform:rotate(20deg);width:200px"><div id="bm-text-slot-out-closed" style="width:150px">slotted in a closed tree under a rotated ancestor</div></div>
       <div style="margin:30px;transform:rotate(20deg);width:200px"><div id="bm-shadow-host" style="width:150px"></div></div>
       <div style="margin:30px;transform:rotate(20deg);width:200px"><div style="display:contents"><span id="bm-text-contents">under display contents</span></div></div>
       <div style="width:120px;transform:rotate(10deg)"><span id="bm-inline" style="padding:2px;border:1px solid">some words that wrap over lines here</span></div>`
@@ -45,9 +47,12 @@ setUpAndTearDown(
       for (const [id, wrapper] of [
         ['bm-text-slot-in', 'transform:rotate(25deg);width:150px'],
         ['bm-text-slot-out', 'transform:rotate(-10deg) scale(1.2);width:150px'],
+        ['bm-text-slot-in-closed', 'transform:rotate(25deg);width:150px'],
+        ['bm-text-slot-out-closed', 'transform:rotate(-10deg) scale(1.2);width:150px'],
         ['bm-shadow-host', 'margin:5px;width:100px;height:30px;border:2px solid'],
       ]) {
-        const shadow = document.getElementById(id ?? '')?.attachShadow({ mode: 'open' });
+        const mode = id?.endsWith('-closed') ? 'closed' : 'open';
+        const shadow = document.getElementById(id ?? '')?.attachShadow({ mode });
         if (shadow) shadow.innerHTML = `<div style="${wrapper}"><slot></slot></div>`;
       }
       scrollTo(0, 25);
@@ -99,7 +104,7 @@ for (const id of [
 
 // A text node's quads are its line boxes, transformed with its ancestors: rotated in 2D, with
 // sides of different heights in 3D, one per line when it wraps; up the flat tree, through slots,
-// shadow trees and display: contents.
+// shadow trees (closed ones too) and display: contents.
 for (const id of [
   'bm-text-2d',
   'bm-text-3d',
@@ -107,6 +112,8 @@ for (const id of [
   'bm-text-wrap-3d',
   'bm-text-slot-in',
   'bm-text-slot-out',
+  'bm-text-slot-in-closed',
+  'bm-text-slot-out-closed',
   'bm-text-contents',
 ])
   test(`getContentQuads of a text node matches Chrome under a transformed ancestor: ${id}`, async () => {
