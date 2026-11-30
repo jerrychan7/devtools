@@ -1,8 +1,8 @@
 # overlay-grid
 
 - 目标：grid 常驻叠加层（Overlay.setShowGridOverlays）与悬停高亮（highlightNode / setInspectMode 的 gridHighlightConfig）的绘制与 Chrome 一致
-- 验收：`domains/overlay/overlay-grid.conformance.test.ts` 全绿（本卡建）：测试页全部 grid（现 39 个）的数据对 `Overlay.getGridHighlightObjectsForTest`（含标签、区域），标签与区域截图对 Chrome，config 回传规则，highlightNode 的 grid 截图对 Chrome；`overlay-drawing.conformance.test.ts` 仍管绘制层本身
-- 状态：进行中
+- 验收：`domains/overlay/overlay-grid.conformance.test.ts` 全绿（本卡建）：测试页全部 grid（现 41 个）的数据对 `Overlay.getGridHighlightObjectsForTest`（含标签、区域），标签与区域截图对 Chrome，config 回传规则，highlightNode 的 grid 截图对 Chrome；`overlay-drawing.conformance.test.ts` 仍管绘制层本身
+- 状态：待最终审查
 - 负责会话：overlay-grid（local 会话，worktree overlay-grid-ab6456）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
 - 开始：2026-11-30　最后更新：2026-11-30
@@ -107,6 +107,6 @@
 
 ## 进度
 
-- 下一步：用户最终审查
+- 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0
 - 卡住：无
-- 已完成（2026-11-30）：实测 33 种 grid 与 Blink 源码对照；`grid.ts` 移植、`grid-layout.ts` 布局输入、`Context.declaredValue`；悬停 grid；子网格边缘；性能收口；CHANGELOG、limitations、roadmap；overlay-flex、overlay-merged-frames、overlay-top-layer 卡已更新
+- 已完成（2026-11-30）：多角度审查（正确性、生命周期与性能、文档与提交）两轮，返工后复审无问题；实测 33 种 grid 与 Blink 源码对照；`grid.ts` 移植、`grid-layout.ts` 布局输入、`Context.declaredValue`；悬停 grid；子网格边缘；性能收口；CHANGELOG、limitations、roadmap；overlay-flex、overlay-merged-frames、overlay-top-layer 卡已更新
