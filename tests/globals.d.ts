@@ -33,6 +33,8 @@ declare global {
     /** The harness's CDP session in the page, and the events it emitted. */
     __session: CdpSession;
     __ours: { method: string; params: unknown }[];
+    /** The CSP directives the page violated (overlay-drawing.conformance.test.ts). */
+    __violations: string[];
     /** Fixture elements whose aria-owns setBody puts back one at a time (test-support/accessibility.ts). */
     __axOwners?: (readonly [Element, string])[];
     /** The page's agent with stand-in cross-origin iframe agents (target.test.ts). */
@@ -83,6 +85,8 @@ declare global {
         injectOwnStyle: (name: string, css: string | null) => void;
         scanElements: (name: string, visit: ((el: Element) => void) | null) => void;
       };
+      /** What the overlay's drawing layer dispatched to Chrome's overlay code last (domains/overlay/drawing.ts). */
+      overlay: { drawnCalls: () => [name: string, argument: unknown][] };
     };
     /** The links frame-links.test.ts has seen, and how many of them have closed. */
     __links?: { frameId: string; closed: boolean }[];

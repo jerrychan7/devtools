@@ -99,10 +99,11 @@ if (readFileSync(`${userAgent}/CHROME_VERSION`, 'utf8').trim() !== pinned)
 // Chrome's overlay drawing code, made into the module the overlay loads on demand
 // (src/cdp-agent/domains/overlay/inspector-overlay/README.md); it must be that of the pinned frontend.
 const inspectorOverlay = 'src/cdp-agent/domains/overlay/inspector-overlay';
-writeFileSync(
-  `dist/${INSPECTOR_OVERLAY_SCRIPT}`,
-  wrapInspectorOverlay(readFileSync(`${inspectorOverlay}/main.js`, 'utf8'))
-);
+const wrapped = wrapInspectorOverlay(readFileSync(`${inspectorOverlay}/main.js`, 'utf8'));
+writeFileSync(`dist/${INSPECTOR_OVERLAY_SCRIPT}`, wrapped);
+// Next to the tests' bundle too, which loads it from there.
+mkdirSync('dist-test', { recursive: true });
+writeFileSync(`dist-test/${INSPECTOR_OVERLAY_SCRIPT}`, wrapped);
 copyFileSync(`${inspectorOverlay}/LICENSE`, 'dist/inspector-overlay.LICENSE.txt');
 if (
   readFileSync(`${inspectorOverlay}/REVISION`, 'utf8').trim() !==

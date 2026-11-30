@@ -7,6 +7,7 @@ import {
   childTargets,
   createCdpSession,
   currentMediaRewrite,
+  drawnCalls,
   injectOwnStyle,
   installProbe,
   isShellPage,
@@ -21,11 +22,12 @@ import {
   createGlobalElement,
   createPageSession,
   defineDevtoolsAnywhere,
+  drawingLoader,
   mountShellToggler,
   setBundleUrl,
 } from './element';
 import type { DevtoolsAnywhereApi } from './api';
-import { ACCESSIBILITY_SCRIPT, SNAPDOM_SCRIPT } from './embedder';
+import { ACCESSIBILITY_SCRIPT, INSPECTOR_OVERLAY_SCRIPT, SNAPDOM_SCRIPT } from './embedder';
 import { linkFrames } from './frame-links';
 import { connectRemote } from './remote';
 
@@ -50,6 +52,7 @@ if (!('DevtoolsAnywhere' in window)) {
     probe.ownUrls.add(script.src);
     probe.ownUrls.add(new URL(SNAPDOM_SCRIPT, script.src).href);
     probe.ownUrls.add(new URL(ACCESSIBILITY_SCRIPT, script.src).href);
+    probe.ownUrls.add(new URL(INSPECTOR_OVERLAY_SCRIPT, script.src).href);
   }
   defineDevtoolsAnywhere();
   if (isShellPage()) {
@@ -60,7 +63,7 @@ if (!('DevtoolsAnywhere' in window)) {
   const api: DevtoolsAnywhereApi = {
     connectFrontend,
     connectRemote: (serverUrl, options) => connectRemote(createPageSession, serverUrl, options),
-    createCdpSession: options => emulateInShell(createCdpSession(options)),
+    createCdpSession: options => emulateInShell(createCdpSession({ loadInspectorOverlay: drawingLoader, ...options })),
     createGlobalElement,
     linkFrames: options => linkFrames(options, createPageSession),
   };
@@ -73,6 +76,7 @@ if (!('DevtoolsAnywhere' in window)) {
         mergedFrames,
         shellClients,
         emulation: { currentMediaRewrite, injectOwnStyle, onMediaRewriteChange, scanElements },
+        overlay: { drawnCalls },
       },
     });
 }

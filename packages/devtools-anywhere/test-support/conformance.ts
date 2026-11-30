@@ -60,11 +60,16 @@ export async function sameOnBoth<T>(t: TestPage, run: (side: Side) => Promise<T>
   return chrome as T;
 }
 
-/** `beforeGoto`: runs on the new page before it loads the fixture (evaluateOnNewDocument). */
+/**
+ * `beforeGoto`: runs on the new page before it loads the fixture (evaluateOnNewDocument).
+ * `testBundle`: loads the tests' bundle (dist-test/, with `window.__devtoolsAnywhereTest`) by its
+ * URL, which also lets it load what it loads from next to it (inspector-overlay.js, …).
+ */
 export async function openPage(
   env: Env,
   events: EventName[],
-  beforeGoto?: (page: Page) => Promise<unknown>
+  beforeGoto?: (page: Page) => Promise<unknown>,
+  { testBundle = false } = {}
 ): Promise<TestPage> {
   const page = await env.browser.newPage();
   await beforeGoto?.(page);
@@ -73,7 +78,9 @@ export async function openPage(
   const chromeEvents: { method: string; params: unknown }[] = [];
   for (const name of events) session.on(name, params => chromeEvents.push({ method: name, params }));
 
-  await page.addScriptTag({ path: CDP_BUNDLE });
+  if (testBundle)
+    await page.addScriptTag({ url: env.baseUrl + '/packages/devtools-anywhere/dist-test/devtools-anywhere.iife.js' });
+  else await page.addScriptTag({ path: CDP_BUNDLE });
   await page.evaluate(() => {
     const session = window.DevtoolsAnywhere.createCdpSession();
     window.__ours = [];

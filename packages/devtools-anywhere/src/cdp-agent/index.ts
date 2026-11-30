@@ -25,6 +25,7 @@ import { registerServiceWorkerConditions } from './domains/network/sw-conditions
 import { registerNetwork, setRequestIdPrefix } from './domains/network/network';
 import { registerReporting } from './domains/network/reporting';
 import { registerOverlay } from './domains/overlay/overlay';
+import type { InspectorOverlayLoader } from './domains/overlay/drawing';
 import { registerPage } from './domains/page/page';
 import { IsolatedWorlds } from './domains/runtime/worlds';
 import { registerRuntime } from './domains/runtime/runtime';
@@ -94,6 +95,7 @@ export function setIdNamespace(ns: number): void {
 }
 export type { SnapdomLoader } from './domains/page/render';
 export type { AccessibilityLoader } from './domains/accessibility/accessibility';
+export { drawnCalls, type InspectorOverlayLoader } from './domains/overlay/drawing';
 
 /** @internal */
 export interface CdpSessionOptions {
@@ -108,6 +110,11 @@ export interface CdpSessionOptions {
    * domain's commands fail.
    */
   loadAccessibility?: AccessibilityLoader;
+  /**
+   * Loads inspector-overlay.js, Chrome's overlay drawing code, which draws the grid and flex
+   * overlays. Without it, they are not drawn.
+   */
+  loadInspectorOverlay?: InspectorOverlayLoader;
 }
 
 /** Whether the probe hooks the iframes the page's frame registry finds. */

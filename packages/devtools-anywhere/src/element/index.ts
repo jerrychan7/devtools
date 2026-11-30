@@ -18,6 +18,7 @@ import {
   type CdpSession,
   type ParentLink,
   type AccessibilityLoader,
+  type InspectorOverlayLoader,
   type SnapdomLoader,
 } from '../cdp-agent';
 import { connectFrontend, emulateInShell, relayShell } from '../connection';
@@ -58,6 +59,7 @@ import {
   PROBE_SCRIPT,
   SNAPDOM_SCRIPT,
   ACCESSIBILITY_SCRIPT,
+  INSPECTOR_OVERLAY_SCRIPT,
   REQUEST_KEY,
   type DockSide,
   type FrontendNotice,
@@ -74,6 +76,7 @@ export function setBundleUrl(url: string) {
   bundleUrl = url;
   loadSnapdom = () => import(/* @vite-ignore */ new URL(SNAPDOM_SCRIPT, url).href);
   loadAccessibility = () => import(/* @vite-ignore */ new URL(ACCESSIBILITY_SCRIPT, url).href);
+  loadInspectorOverlay = () => import(/* @vite-ignore */ new URL(INSPECTOR_OVERLAY_SCRIPT, url).href);
 }
 
 /**
@@ -86,12 +89,28 @@ let loadSnapdom: SnapdomLoader = () => Promise.reject(new Error('snapDOM: the bu
 let loadAccessibility: AccessibilityLoader = () =>
   Promise.reject(new Error('accessibility.js: the bundle URL is not known'));
 
+/** Chrome's overlay drawing code, loaded like snapDOM: the copy next to the bundle (inspector-overlay.js). */
+let loadInspectorOverlay: InspectorOverlayLoader = () =>
+  Promise.reject(new Error('inspector-overlay.js: the bundle URL is not known'));
+
+/**
+ * The overlay's drawing code, for sessions made through the API, which may give their own loaders
+ * but have no reason to give this one.
+ */
+export const drawingLoader: InspectorOverlayLoader = () => loadInspectorOverlay();
+
 /**
  * The CDP session of a page, with the screencast's renderer and the accessibility tree, and in
  * shell mode the shell's device metrics.
  */
 export const createPageSession = () =>
-  emulateInShell(createCdpSession({ loadSnapdom: () => loadSnapdom(), loadAccessibility: () => loadAccessibility() }));
+  emulateInShell(
+    createCdpSession({
+      loadSnapdom: () => loadSnapdom(),
+      loadAccessibility: () => loadAccessibility(),
+      loadInspectorOverlay: drawingLoader,
+    })
+  );
 
 /**
  * Whether the browser has the top layer for popovers. There the toggler and the panel are above
