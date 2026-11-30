@@ -2,7 +2,7 @@
 
 - 目标：隔离模式、框架高亮（`highlightFrame`）与 Chrome 一致，并统一三张叠加层卡共用的绘制代码。已拆出：overlay-container-query、overlay-scroll-snap、overlay-device、overlay-merged-frames（用户 2026-11-30）；报错类在 overlay-errors；grid、flex 在各自卡片
 - 验收：`overlay/` 下 `overlay-isolation.conformance.test.ts`（新建）、`overlay-tools.conformance.test.ts`（框架、报错）、`overlay-sandboxed.conformance.test.ts`、`overlay-top-layer.conformance.test.ts` 全绿
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：overlay-others（worktree overlay-others-209dee，分支 claude/overlay-others-209dee）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
 - 开始：2026-11-30　最后更新：2026-11-30
@@ -71,7 +71,7 @@
 - 补充（overlay-merged-frames 卡，2026-11-30）：
   - 实测（无头 Chrome for Testing 159.0.8154.13，并入沙箱 iframe 里的元素，与顶层同一套绘制）：Chrome 的手柄宽 20px（我们 16px）；Chrome 的遮罩盖在 grid、flex、scroll-snap、容器查询等其他常驻叠加层之上，我们的遮罩在 SVG 层，排在绘制层之下，盖不住它们。`overlay-sandboxed.conformance.test.ts` 的隔离用例因此只看隔离本身
   - 「我们」的行号已过时：当时为 `tools.ts` 的 `isolate`、`dragHandle`、`IsolatedBox`；手柄改尺寸经 `resize` 回调（自己的元素直接写内联样式，并入 iframe 的元素经其代理，`merged.ts` 的 `resizeIsolated`）；按在手柄 div 上时 `setPointerCapture`，之后的 pointermove 归它（不这样的话，手柄在并入 iframe 上方时按下后的移动全进了 iframe，实测）
-- 处理：已做（efda42b1、c77a6396、e0d8fba6、d5aaab65）：交给 inspector_overlay 包的 drawIsolatedElementHighlight 画（`highlights/isolated.ts`），拖动由包的 DragResizeHandler 判断与计算（`isolation-input.ts` 转发鼠标），`InspectorOverlayHost.send` 写内联 `!important`；常驻层的 RANK 调到 highlightNode 之上；对照测试 `overlay-isolation.conformance.test.ts`。页面做不到的（手柄上方须有我们的元素显示光标、页面先于我们的捕获监听器仍收到事件）写进 limitations；复审返工（8edcb1a4、7b181f97、3fda4c41、f746f3d3）：无盒元素（inline 非替换、内部 SVG）不画，内容盒扣滚动条，非 px 尺寸不写宽高，拖动保住 pointer capture（lostpointercapture 兜底结束），只在列表变化时重装包；元素暂时无盒时旧手柄仍接管鼠标（Chrome 的包按 highlightIndex 保留路径，同样如此）
+- 处理：已做（efda42b1、c77a6396、e0d8fba6、d5aaab65）：交给 inspector_overlay 包的 drawIsolatedElementHighlight 画（`highlights/isolated.ts`），拖动由包的 DragResizeHandler 判断与计算（`isolation-input.ts` 转发鼠标），`InspectorOverlayHost.send` 写内联 `!important`；常驻层的 RANK 调到 highlightNode 之上；对照测试 `overlay-isolation.conformance.test.ts`。页面做不到的（手柄上方须有我们的元素显示光标、页面先于我们的捕获监听器仍收到事件）写进 limitations；复审返工（8edcb1a4、7b181f97、3fda4c41、f746f3d3）：无盒元素（inline 非替换、内部 SVG）不画，内容盒扣滚动条，非 px 尺寸不写宽高，拖动保住 pointer capture（lostpointercapture 兜底结束），只在列表变化时重装包；元素暂时无盒时旧手柄仍接管鼠标（Chrome 的包按 highlightIndex 保留路径，同样如此）；scrollbar-gutter: stable 的槽也扣、1px 以内的差视为取整（7e5b72d8）
 - 决定：按推荐做（可逆、低成本）
 
 ### 我们的 Input 域在叠加层手柄上
@@ -167,7 +167,7 @@
 - 能否做、成本：能，小；各 set* 命令是否都如此先实测
 - 做错的代价：低
 - 推荐：做
-- 处理：已做（f63b0b86 的测试、e942c8d9）：实测 grid、flex、scroll-snap、容器查询、隔离五个 set* 成功时（空列表也）清掉高亮，参数错不清；Hinge、DisplayCutout、ViewportSizeOnResize 不清（`PickTheRightTool`）；等待并入 iframe 校验期间后到的 highlightNode、窗口控件保留，照 Chrome 按顺序（c794a0c2）
+- 处理：已做（f63b0b86 的测试、e942c8d9）：实测 grid、flex、scroll-snap、容器查询、隔离五个 set* 成功时（空列表也）清掉高亮，参数错不清；Hinge、DisplayCutout、ViewportSizeOnResize 不清（`PickTheRightTool`）；等待并入 iframe 校验期间后到的 highlightNode、窗口控件保留，照 Chrome 按顺序（c794a0c2）；highlightFrame 收到即替换高亮，等无障碍数据期间后到的 set* 照 Chrome 清掉它（ad434d9f）
 - 决定：按推荐做
 
 ### 设备像素比不为 1 时隔离挖空的位置
@@ -180,6 +180,7 @@
 ## 进度
 
 - 下一步：用户最终审查；主会话合入 dev/0.6.0
+- 检查：测试锁下 overlay 全部对照测试、input、dom-css-edges 共 199 个全绿；`pnpm run typecheck`、`pnpm run lint` 通过；探针未改动
 - 原下一步：
   1. 确认 Chrome 的 `Page.captureScreenshot` 带不带叠加层，定截图办法，建测试页
   2. 逐条实测，填「Chrome」栏，写成会失败的对照测试
@@ -196,5 +197,5 @@
   - overlay-grid 卡记的「顶层元素里的 grid」（叠加层被模态 dialog、popover、全屏元素盖住）对本卡所有叠加层同样成立，另开卡片 overlay-top-layer（用户 2026-11-30），本卡不重复记
   - `tools.ts` 三张卡都要改：overlay-flex 卡打算把 flex 拆到自己的文件；本卡实现时同样把容器查询、scroll-snap、隔离、设备类（铰链、刘海、窗口控件）各拆出去，免得互相冲突
 - 卡住：无
-- 已完成：认领（54093f87）；实测（0d7264ff）；limitations（8e73b2e8）；highlightFrame 与报错（c799bb68–096f9b49）；隔离模式（efda42b1–d5aaab65、faad5808）；高亮的两处修复（f63b0b86–4c398d4e）；卡片（afa07116、6097d309）；CHANGELOG（fd003e1e）；复审（正确性与生命周期、对照 Chrome 与测试、文档与提交信息）及返工（24322edf–c794a0c2、71934c9d）
+- 已完成：认领（54093f87）；实测（0d7264ff）；limitations（8e73b2e8）；highlightFrame 与报错（c799bb68–096f9b49）；隔离模式（efda42b1–d5aaab65、faad5808）；高亮的两处修复（f63b0b86–4c398d4e）；卡片（afa07116、6097d309）；CHANGELOG（fd003e1e）；复审（正确性与生命周期、对照 Chrome 与测试、文档与提交信息）及返工（24322edf–c794a0c2、71934c9d、1c470b3b–ad434d9f），复审到无问题
 - 内容去处：limitations（仿真 DPR、每帧重算、隔离手柄上的边界事件、frame 标签的无障碍一节）；CHANGELOG 三条；roadmap 删去隔离一句；范围外问题见 overlay-debug-borders、input-pointer-leave 两卡
