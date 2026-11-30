@@ -104,6 +104,16 @@ async function hide(side: Side) {
   await frames();
 }
 
+/**
+ * How far a pixel of ours may be from Chrome's, per channel: the translucent mask blended over the
+ * page is a unit off here and there, and the rotated element's edges are antialiased a little
+ * differently. Measured: a unit or two but on the rotated element's edges, of which some 70
+ * pixels are more than 32 off; a resizer 1px off makes 150 or more past that, one 16px wide
+ * instead of 20 some 600.
+ */
+const TOLERANCE = 32;
+const MAX_MISSED = 100;
+
 /** How many pixels Chrome's overlay covers, and how many of them ours draws otherwise. */
 async function compare(ids: string[], also?: (side: Side) => Promise<unknown>) {
   await frames();
@@ -115,14 +125,14 @@ async function compare(ids: string[], also?: (side: Side) => Promise<unknown>) {
   const ours = await shot();
   await hide(t.ours);
   const all = { x: 0, y: 0, width: chrome.width, height: chrome.height };
-  return { covered: mismatches(chrome, none, all), missed: mismatches(chrome, ours, all, 64) };
+  return { covered: mismatches(chrome, none, all), missed: mismatches(chrome, ours, all, TOLERANCE) };
 }
 
 for (const id of Object.keys(ELEMENTS))
   test(`#${id} isolated is painted as Chrome paints it`, async () => {
     const { covered, missed } = await compare([id]);
     assert.ok(covered > 10000, `Chrome's covers ${covered} pixels`);
-    assert.ok(missed <= covered / 400, `${missed} of the ${covered} pixels differ`);
+    assert.ok(missed < MAX_MISSED, `${missed} of the ${covered} pixels differ`);
   });
 
 test("the mask covers the other persistent overlays and highlightNode's, as Chrome's", async () => {
@@ -142,7 +152,7 @@ test("the mask covers the other persistent overlays and highlightNode's, as Chro
   };
   const { covered, missed } = await compare(['cb'], grid);
   assert.ok(covered > 10000, `Chrome's covers ${covered} pixels`);
-  assert.ok(missed <= covered / 400, `${missed} of the ${covered} pixels differ`);
+  assert.ok(missed < MAX_MISSED, `${missed} of the ${covered} pixels differ`);
 });
 
 test("the hole clears highlightNode's highlight under it, as Chrome's", async () => {
@@ -168,7 +178,7 @@ test("the hole clears highlightNode's highlight under it, as Chrome's", async ()
         });
       const { covered, missed } = await compare([id ?? ''], highlight);
       assert.ok(covered > 10000, `${id}, ${highlighted}: Chrome's covers ${covered} pixels`);
-      assert.ok(missed <= covered / 400, `${id}, ${highlighted}: ${missed} of the ${covered} pixels differ`);
+      assert.ok(missed < MAX_MISSED, `${id}, ${highlighted}: ${missed} of the ${covered} pixels differ`);
     })();
 });
 

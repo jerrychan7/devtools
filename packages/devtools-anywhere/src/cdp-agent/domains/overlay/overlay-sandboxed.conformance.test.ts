@@ -540,9 +540,9 @@ test("dragging a sandboxed iframe's isolated element's handle resizes it, as in 
 });
 
 test("the iframe's agent draws the persistent overlays its own clients ask for, by its own ids", async () => {
-  // from 2^32, which it must not take for another frame's. Isolation's resizer elements, which are
-  // there without inspector-overlay.js, which a page of an opaque origin loads only with CORS.
-  // inspector-overlay.js, which a page of an opaque origin loads only with CORS.
+  // Its node ids start from 2^32, which it must not take for another frame's. Shown is told by
+  // isolation's resizer elements, which are there without inspector-overlay.js (a page of an
+  // opaque origin loads it only with CORS).
   const shown = await run(oursOverlays, async side => {
     const reply = await side.send('Runtime.evaluate', {
       contextId: await childContext(side),
