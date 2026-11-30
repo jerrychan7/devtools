@@ -1,14 +1,23 @@
 // The flex overlay's data, as Blink gives it to Chrome's overlay (`flexInfo`, drawn by
 // inspector_overlay's drawLayoutFlexContainerHighlight).
 import type { Protocol } from 'devtools-protocol';
-import { realmOf } from '../../../core/realm';
+import type { Box } from '../../../core/frames/geometry';
+import { styleOf } from '../../../core/realm';
 import { borderBoxToTop } from '../../dom/dom';
 import { convert, rectPath, type PathCommands } from './common';
+import { elementBaseline, flexChildren, pseudoBaseline, textItem, toFrame, type FlexChild } from './flex-items';
 
 const px = (value: string) => parseFloat(value) || 0;
 
+/** Whether an element is a flex container (`-webkit-box` is not one to Chrome's overlay). */
+const isFlex = (style: CSSStyleDeclaration) => /\bflex$/.test(style.display);
+
+/** Whether a flex container's main axis is horizontal on the screen (before transforms). */
+const horizontalFlow = (style: CSSStyleDeclaration) =>
+  style.flexDirection.startsWith('row') === style.writingMode.startsWith('horizontal');
+
 /** An element's margin box in its own border-box coordinates. */
-function marginBox(style: CSSStyleDeclaration, width: number, height: number) {
+function marginBox(style: CSSStyleDeclaration, width: number, height: number): Box {
   return {
     left: -px(style.marginLeft),
     top: -px(style.marginTop),
@@ -17,72 +26,201 @@ function marginBox(style: CSSStyleDeclaration, width: number, height: number) {
   };
 }
 
+/** The bounds of a path's points, mapped through `m`. */
+function boundsOf(path: PathCommands, m: DOMMatrixReadOnly): Box {
+  const points = [0, 1, 2, 3].map(i => m.transformPoint({ x: Number(path[1 + i * 3]), y: Number(path[2 + i * 3]) }));
+  const xs = points.map(p => p.x);
+  const ys = points.map(p => p.y);
+  return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) };
+}
+
+const alignmentOf = (item: CSSStyleDeclaration, container: CSSStyleDeclaration) =>
+  (item.alignSelf === 'auto' ? container.alignItems : item.alignSelf).replace(/^(un)?safe /, '');
+
+/** An item placed: its margin box as Blink's path, in the container's local coordinates too. */
+interface Placed {
+  child: FlexChild;
+  itemBorder: PathCommands | null;
+  local: Box | null;
+  baseline: number;
+}
+
 /**
- * The content box of a flex container and its in-flow items' margin boxes, by flex line, or null
- * for an element that is none. A line ends where the next item starts back along the main axis, past it on the cross axis;
- * items are taken in the order of their `order`, then the document's. Baselines are not known (0).
+ * The content box of a flex container and its items' margin boxes, by flex line, with their
+ * baselines, or null for an element that is none. Items are those Blink lays out (flex-items.ts),
+ * in their order; a line ends where the next item starts back along the main axis. Anonymous and
+ * ::before/::after items, which have no box of their own to measure, are placed from their text
+ * and their used sizes next to their neighbors.
  */
 export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContainerHighlightConfig) {
-  const win = realmOf(el);
-  const style = win.getComputedStyle(el);
-  if (!/flex/.test(style.display)) return null;
+  const style = styleOf(el);
+  if (!isFlex(style)) return null;
   // Not rendered (in a hidden iframe, say): nothing to draw, as in Chrome.
   if (!el.getClientRects().length) return null;
   const container = borderBoxToTop(el);
-  const horizontal = style.flexDirection.startsWith('row') === style.writingMode.startsWith('horizontal');
+  const horizontal = horizontalFlow(style);
+  const row = style.flexDirection.startsWith('row');
   const reverse = style.flexDirection.endsWith('-reverse');
-  // The main axis in the top viewport (rotated containers included), signed the way items go
-  // along it: the inline direction for a row, the block direction for a column.
+  // The main axis in the container's own coordinates, signed the way items go along it: the inline
+  // direction for a row, the block direction for a column.
   const wm = style.writingMode;
   const rtl = style.direction === 'rtl';
-  const forward = style.flexDirection.startsWith('row')
-    ? rtl === (wm === 'sideways-lr')
-    : !(wm === 'vertical-rl' || wm === 'sideways-rl');
-  const [mx, my] = horizontal ? [container.m.a, container.m.b] : [container.m.c, container.m.d];
-  const [cx, cy] = horizontal ? [container.m.c, container.m.d] : [container.m.a, container.m.b];
+  const forward = row ? rtl === (wm === 'sideways-lr') : !(wm === 'vertical-rl' || wm === 'sideways-rl');
   const sign = forward === reverse ? -1 : 1;
-  const along = (x: number, y: number) => sign * (x * mx + y * my);
-  const across = (x: number, y: number) => x * cx + y * cy;
-  const items = Array.from(el.children)
-    .map((item, index) => ({ item, index, style: win.getComputedStyle(item) }))
-    .filter(({ item, style: s }) => s.position !== 'absolute' && s.position !== 'fixed' && item.getClientRects().length)
-    .sort((a, b) => px(a.style.order) - px(b.style.order) || a.index - b.index);
+  // The cross axis likewise: the block direction for a row, the inline one for a column.
+  const crossSign =
+    (row ? (wm === 'vertical-rl' || wm === 'sideways-rl' ? -1 : 1) : rtl === (wm === 'sideways-lr') ? -1 : 1) *
+    (style.flexWrap === 'wrap-reverse' ? -1 : 1);
+  const content: Box = {
+    left: px(style.borderLeftWidth) + px(style.paddingLeft),
+    top: px(style.borderTopWidth) + px(style.paddingTop),
+    right: container.width - px(style.borderRightWidth) - px(style.paddingRight),
+    bottom: container.height - px(style.borderBottomWidth) - px(style.paddingBottom),
+  };
+  const main = (b: Box): [number, number] => (horizontal ? [b.left, b.right] : [b.top, b.bottom]);
+  const cross = (b: Box): [number, number] => (horizontal ? [b.top, b.bottom] : [b.left, b.right]);
+  const box = (m: [number, number], c: [number, number]): Box =>
+    horizontal
+      ? { left: m[0], right: m[1], top: c[0], bottom: c[1] }
+      : { left: c[0], right: c[1], top: m[0], bottom: m[1] };
+  const toLocal = container.m.inverse();
+  const inFrame = toFrame(el, container.m);
+  const single = style.flexWrap === 'nowrap';
+  const mainGap = px(horizontal ? style.columnGap : style.rowGap);
+
+  const along = (range: [number, number]) => [
+    Math.min(sign * range[0], sign * range[1]),
+    Math.max(sign * range[0], sign * range[1]),
+  ];
+
+  const placed: Placed[] = flexChildren(el).map(child => {
+    if (child.kind === 'element') {
+      const { m, width, height } = borderBoxToTop(child.el);
+      const b = marginBox(child.style, width, height);
+      const itemBorder = rectPath(m, b.left, b.top, b.right, b.bottom);
+      const baseline = row
+        ? elementBaseline(child.el, child.style, m, width, height, alignmentOf(child.style, style))
+        : 0;
+      return { child, itemBorder, local: boundsOf(itemBorder, toLocal), baseline };
+    }
+    if (child.kind === 'text') {
+      const item = textItem(style, child.rects, inFrame);
+      if (!item) return { child, itemBorder: null, local: null, baseline: 0 };
+      // Stretched across the line, as anonymous items are unless the container aligns them.
+      const stretch = /^(normal|stretch)$/.test(style.alignItems.replace(/^(un)?safe /, ''));
+      const local = single && stretch ? box(main(item.box), cross(content)) : item.box;
+      return { child, itemBorder: null, local, baseline: row ? item.baseline : 0 };
+    }
+    return { child, itemBorder: null, local: null, baseline: 0 };
+  });
+
+  // An anonymous item that wraps is as long as the line leaves it: up to the next item.
+  placed.forEach((p, i) => {
+    if (p.child.kind !== 'text' || !p.local || !single) return;
+    const tops = new Set(p.child.rects.map(r => Math.round(horizontal ? r.top : r.left)));
+    if (tops.size < 2) return;
+    const next = placed.slice(i + 1).find(q => q.local);
+    const [start] = along(main(p.local));
+    const stop = next?.local ? (along(main(next.local))[0] ?? 0) - mainGap : (along(main(content))[1] ?? 0);
+    const m: [number, number] = sign > 0 ? [start ?? 0, stop] : [-stop, -(start ?? 0)];
+    p.local = box(m, cross(p.local));
+  });
+
+  // ::before and ::after: their used sizes, placed next to the nearest item placed, as the
+  // container's justify-content spaces them (only known for a single line).
+  const sizeOf = (s: CSSStyleDeclaration) => marginBox(s, px(s.width), px(s.height));
+  const mainSize = (p: Placed) =>
+    p.child.kind === 'pseudo'
+      ? -main(sizeOf(p.child.style)).reduce((a, b) => a - b)
+      : p.local
+        ? main(p.local)[1] - main(p.local)[0]
+        : 0;
+  const free =
+    main(content)[1] -
+    main(content)[0] -
+    placed.reduce((sum, p) => sum + mainSize(p), 0) -
+    mainGap * (placed.length - 1);
+  const n = placed.length;
+  const justify = style.justifyContent.replace(/^(un)?safe /, '');
+  const spacing =
+    !single || free <= 0
+      ? 0
+      : justify === 'space-between'
+        ? n > 1
+          ? free / (n - 1)
+          : 0
+        : justify === 'space-around'
+          ? free / n
+          : justify === 'space-evenly'
+            ? free / (n + 1)
+            : 0;
+  // Where the items start when none is placed: as justify-content packs them (`start` and `end`
+  // by the inline direction, which a reversed main axis runs against).
+  const atEnd = justify === 'flex-end' || (justify === 'end' && !reverse) || (justify === 'start' && reverse);
+  const lead =
+    free <= 0
+      ? 0
+      : atEnd
+        ? free
+        : justify === 'center'
+          ? free / 2
+          : justify === 'space-around'
+            ? spacing / 2
+            : justify === 'space-evenly'
+              ? spacing
+              : 0;
+  placed.forEach((p, i) => {
+    if (p.child.kind !== 'pseudo') return;
+    const s = p.child.style;
+    const size = sizeOf(s);
+    const length = main(size)[1] - main(size)[0];
+    const breadth = cross(size)[1] - cross(size)[0];
+    const prev = placed
+      .slice(0, i)
+      .reverse()
+      .find(q => q.local);
+    const next = placed.slice(i + 1).find(q => q.local);
+    const start = prev?.local
+      ? (along(main(prev.local))[1] ?? 0) + mainGap + spacing
+      : next?.local
+        ? (along(main(next.local))[0] ?? 0) - mainGap - spacing - length
+        : (along(main(content))[0] ?? 0) + lead;
+    const m: [number, number] = sign > 0 ? [start, start + length] : [-start - length, -start];
+    const neighbor = prev?.local ?? next?.local;
+    const line = single || !neighbor ? cross(content) : cross(neighbor);
+    const alignment = alignmentOf(s, style);
+    const end = /^(flex-end|end|self-end)$/.test(alignment);
+    const middle = alignment === 'center';
+    const lineStart = crossSign > 0 ? line[0] : line[1] - breadth;
+    const lineEnd = crossSign > 0 ? line[1] - breadth : line[0];
+    const c0 = middle ? (line[0] + line[1] - breadth) / 2 : end ? lineEnd : lineStart;
+    p.local = box(m, [c0, c0 + breadth]);
+    p.baseline = row ? pseudoBaseline(s, px(s.width), px(s.height)) : 0;
+  });
+
   const lines: { itemBorder: PathCommands; baseline: number }[][] = [];
   let end = -Infinity;
-  let cross = { start: Infinity, end: -Infinity };
-  for (const { item, style: s } of items) {
-    const { m, width, height } = borderBoxToTop(item);
-    const box = marginBox(s, width, height);
-    const itemBorder = rectPath(m, box.left, box.top, box.right, box.bottom);
-    const corners = [0, 1, 2, 3].map(i => [Number(itemBorder[1 + i * 3]), Number(itemBorder[2 + i * 3])] as const);
-    const main = corners.map(([x, y]) => along(x, y));
-    const side = corners.map(([x, y]) => across(x, y));
-    const start = Math.min(...main);
-    const item0 = { start: Math.min(...side), end: Math.max(...side) };
-    // A new line: the item starts back along the main axis, and is past the line on the cross
-    // axis (an item pulled back by a negative margin stays on its line).
+  for (const p of placed) {
+    const itemBorder =
+      p.itemBorder ?? (p.local && rectPath(container.m, p.local.left, p.local.top, p.local.right, p.local.bottom));
+    if (!itemBorder || !p.local) continue;
+    // A new line: the item starts back along the main axis. Margin boxes follow one another along
+    // a line (a negative margin's box starts where the item before it ends).
+    const [start, stop] = along(main(p.local));
     const line = lines[lines.length - 1];
-    const wraps = start < end - 0.5 && (item0.start >= cross.end - 0.5 || item0.end <= cross.start + 0.5);
-    if (line && !wraps) {
-      line.push({ itemBorder, baseline: 0 });
-      cross = { start: Math.min(cross.start, item0.start), end: Math.max(cross.end, item0.end) };
-    } else {
-      lines.push([{ itemBorder, baseline: 0 }]);
-      cross = item0;
-    }
-    end = Math.max(...main);
+    if (line && (start ?? 0) >= end - 0.5) line.push({ itemBorder, baseline: p.baseline });
+    else lines.push([{ itemBorder, baseline: p.baseline }]);
+    end = stop ?? 0;
   }
-  const left = px(style.borderLeftWidth) + px(style.paddingLeft);
-  const top = px(style.borderTopWidth) + px(style.paddingTop);
-  const right = container.width - px(style.borderRightWidth) - px(style.paddingRight);
-  const bottom = container.height - px(style.borderBottomWidth) - px(style.paddingBottom);
+  // Blink lists a reversed line's items the other way round.
+  if (reverse) for (const line of lines) line.reverse();
   return {
-    containerBorder: rectPath(container.m, left, top, right, bottom),
+    containerBorder: rectPath(container.m, content.left, content.top, content.right, content.bottom),
     lines,
     isHorizontalFlow: horizontal,
     isReverse: reverse,
     alignItemsStyle: style.alignItems,
-    mainGap: px(horizontal ? style.columnGap : style.rowGap),
+    mainGap,
     crossGap: px(horizontal ? style.rowGap : style.columnGap),
     flexContainerHighlightConfig: convert(config),
   };
