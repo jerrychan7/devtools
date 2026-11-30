@@ -16,7 +16,11 @@ setUpAndTearDown(
 
 /** Chrome draws its overlay outside the page, so only ours is checked. */
 const label = () =>
-  t.page.evaluate(() => document.querySelector('[data-devtools-anywhere="viewport-size"]')?.textContent ?? null);
+  t.page.evaluate(
+    () =>
+      document.querySelector('[data-devtools-anywhere="viewport-size"]')?.shadowRoot?.firstElementChild?.textContent ??
+      null
+  );
 
 test('the viewport size shows briefly after a resize when enabled', async () => {
   await t.page.setViewport({ width: 800, height: 600 });
@@ -39,10 +43,16 @@ test('the viewport size shows briefly after a resize when enabled', async () => 
 /** Boxes drawn by highlightNode: margin, border, padding, content, then the info label. */
 const highlightBoxes = () =>
   t.page.evaluate(() =>
-    Array.from(document.querySelectorAll('[data-devtools-anywhere="overlay"] > div'), d => {
-      const r = d.getBoundingClientRect();
-      return [r.left, r.top, r.width, r.height];
-    })
+    Array.from(
+      [
+        ...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ??
+          []),
+      ],
+      d => {
+        const r = d.getBoundingClientRect();
+        return [r.left, r.top, r.width, r.height];
+      }
+    )
   );
 
 const quadRect = (q: number[]) => {
@@ -60,7 +70,11 @@ test('highlightNode draws the box model, hideHighlight removes it', async () => 
   // Chrome has popovers: the <devtools-anywhere> panel is in the top layer, the overlay can take
   // the highest z-index.
   const zIndex = await t.page.evaluate(
-    () => document.querySelector<HTMLElement>('[data-devtools-anywhere="overlay"]')?.style.zIndex
+    () =>
+      (
+        document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot
+          ?.firstElementChild as HTMLElement | null
+      )?.style.zIndex
   );
   assert.equal(zIndex, '2147483647');
   await t.ours.send('Overlay.hideHighlight');
@@ -168,14 +182,20 @@ test('highlightNode follows a rotated element and labels its layout size', async
   await t.ours.send('Overlay.highlightNode', { nodeId, highlightConfig: { showInfo: true } });
   // Polygon points are relative to their box; shifted back they are viewport points.
   const drawn = await t.page.evaluate(() =>
-    Array.from(document.querySelectorAll<HTMLElement>('[data-devtools-anywhere="overlay"] > div'), d => {
-      const r = d.getBoundingClientRect();
-      const points = d.querySelector('polygon')?.getAttribute('points');
-      return {
-        quad: points ? points.split(/[ ,]/).map((n, i) => Number(n) + (i % 2 ? r.top : r.left)) : null,
-        text: d.textContent,
-      };
-    })
+    Array.from(
+      [
+        ...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ??
+          []),
+      ] as HTMLElement[],
+      d => {
+        const r = d.getBoundingClientRect();
+        const points = d.querySelector('polygon')?.getAttribute('points');
+        return {
+          quad: points ? points.split(/[ ,]/).map((n, i) => Number(n) + (i % 2 ? r.top : r.left)) : null,
+          text: d.textContent,
+        };
+      }
+    )
   );
   const quads = drawn.flatMap(d => (d.quad ? [d.quad] : []));
   const expected = [model.margin, model.border, model.padding, model.content];
@@ -199,7 +219,8 @@ test('highlightQuad outlines a rotated quad', async () => {
     outlineColor: { r: 0, g: 0, b: 255 },
   });
   const drawn = await t.page.evaluate(() => {
-    const div = document.querySelector<HTMLElement>('[data-devtools-anywhere="overlay"] > div');
+    const div = document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild
+      ?.firstElementChild as HTMLElement | null;
     const polygon = div?.querySelector('polygon');
     const r = div?.getBoundingClientRect();
     return {

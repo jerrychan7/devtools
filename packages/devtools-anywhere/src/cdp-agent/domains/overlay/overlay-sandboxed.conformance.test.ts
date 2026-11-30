@@ -78,7 +78,7 @@ test("highlightNode draws a sandboxed iframe's node on the page where Chrome pla
     assert.equal(typeof reply, 'object', String(reply));
     const drawn = await side.send('Runtime.evaluate', {
       returnByValue: true,
-      expression: `Array.from(document.querySelectorAll('[data-devtools-anywhere="overlay"] > div'), d => {
+      expression: `Array.from([...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ?? [])], d => {
         const r = d.getBoundingClientRect();
         return [r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom].map(Math.round);
       })`,

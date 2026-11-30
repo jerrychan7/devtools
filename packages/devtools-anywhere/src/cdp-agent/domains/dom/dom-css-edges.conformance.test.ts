@@ -315,10 +315,16 @@ test('CSS.setStyleTexts keeps disabled and invalid declarations', async () => {
 test('Overlay.highlightNode follows its element when the page scrolls', async () => {
   const boxes = () =>
     t.page.evaluate(() =>
-      Array.from(document.querySelectorAll('[data-devtools-anywhere="overlay"] > div'), d => {
-        const r = d.getBoundingClientRect();
-        return [r.left, r.top, r.width, r.height];
-      }).slice(0, 4)
+      Array.from(
+        [
+          ...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ??
+            []),
+        ],
+        d => {
+          const r = d.getBoundingClientRect();
+          return [r.left, r.top, r.width, r.height];
+        }
+      ).slice(0, 4)
     );
   const rect = (q: number[]) => {
     const [left = 0, top = 0, , , right = 0, bottom = 0] = q;

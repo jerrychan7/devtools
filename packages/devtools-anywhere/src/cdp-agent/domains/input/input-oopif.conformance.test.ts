@@ -264,7 +264,7 @@ async function overlay(side: Side) {
   // Ours draws it in the iframe's page (Chrome's overlay is not in the page): the content box, fourth.
   const drawnAt = await evaluate(
     side,
-    `(() => { const r = document.querySelectorAll('[data-devtools-anywhere="overlay"] > div')[3]?.getBoundingClientRect();
+    `(() => { const r = [...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ?? [])][3]?.getBoundingClientRect();
       return r && [r.left, r.top, r.right, r.bottom].map(Math.round); })()`,
     side.child
   );

@@ -63,13 +63,19 @@ async function nodeIn(side: Side, id: string): Promise<DomNode> {
 /** The polygons (or rectangles) of our highlight, as viewport quads. */
 const drawnQuads = () =>
   t.page.evaluate(() =>
-    Array.from(document.querySelectorAll<HTMLElement>('[data-devtools-anywhere="overlay"] > div'), d => {
-      const r = d.getBoundingClientRect();
-      const points = d.querySelector('polygon')?.getAttribute('points');
-      return points
-        ? points.split(/[ ,]/).map((n, i) => Number(n) + (i % 2 ? r.top : r.left))
-        : [r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom];
-    })
+    Array.from(
+      [
+        ...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ??
+          []),
+      ] as HTMLElement[],
+      d => {
+        const r = d.getBoundingClientRect();
+        const points = d.querySelector('polygon')?.getAttribute('points');
+        return points
+          ? points.split(/[ ,]/).map((n, i) => Number(n) + (i % 2 ? r.top : r.left))
+          : [r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom];
+      }
+    )
   );
 
 const close = (ours: number[], chrome: number[], what: string) => {

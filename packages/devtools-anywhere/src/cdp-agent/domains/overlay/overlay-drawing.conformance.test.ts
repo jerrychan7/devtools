@@ -283,7 +283,7 @@ test("neither a strict CSP with Trusted Types nor the page's styles keep the ove
     await showOurs(['g'], []);
     await drawn(1);
     await t.page.evaluate(() => {
-      const el = document.querySelector('[data-devtools-anywhere="overlay-drawing"]');
+      const el = document.querySelector('[data-devtools-anywhere="overlay-drawing"]')?.shadowRoot?.firstElementChild;
       const doc = el instanceof HTMLIFrameElement ? el.contentDocument : null;
       doc?.addEventListener('securitypolicyviolation', e =>
         window.__violations.push(`overlay: ${e.violatedDirective}`)
@@ -314,14 +314,14 @@ test('the iframe goes when nothing is drawn, and comes back when the page takes 
   assert.equal(await frame(), 1);
   // Moved: a new document, which the package goes into again.
   await t.page.evaluate(() => {
-    const el = document.querySelector('[data-devtools-anywhere="overlay-drawing"]');
+    const el = document.querySelector('[data-devtools-anywhere="overlay-drawing"]')?.shadowRoot?.firstElementChild;
     if (el) document.body.append(el);
   });
   await frames();
   await frames();
   assert.equal(
     await t.page.evaluate(() => {
-      const el = document.querySelector('[data-devtools-anywhere="overlay-drawing"]');
+      const el = document.querySelector('[data-devtools-anywhere="overlay-drawing"]')?.shadowRoot?.firstElementChild;
       return el instanceof HTMLIFrameElement && !!el.contentWindow && 'dispatch' in el.contentWindow;
     }),
     true

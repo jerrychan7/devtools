@@ -1,7 +1,8 @@
 // The overlays' drawing layer: Chrome's own overlay drawing code (inspector_overlay, shipped as
 // inspector-overlay.js: inspector-overlay/README.md), run in an iframe of its own over the page,
 // which the overlay tells what to draw in the format Blink tells Chrome's (highlights/).
-import { OWN_ATTRIBUTE, markOwn } from '../../core/nodes/nodes';
+import { markOwn } from '../../core/nodes/nodes';
+import { createTopLayer, dropTopLayer, keepOnTop, unzoom, type TopLayer } from '../../core/top-layer';
 
 /** What inspector-overlay.js exports. */
 export interface InspectorOverlayModule {
@@ -69,18 +70,21 @@ const FRAME_STYLE = (zIndex: number) =>
     mask: 'none',
     zoom: '1',
     'pointer-events': 'none',
+    overflow: 'visible',
     'z-index': String(zIndex),
   })
     .map(([property, value]) => `${property}:${value}!important`)
     .join(';');
 
 /**
- * Chrome's persistent overlay in an iframe over the top page: `draw` gives each frame's calls, which
- * it makes after a reset to the viewport, only when they or the viewport changed. The iframe is
- * there while something is drawn; made again when the page moved or removed it.
+ * Chrome's persistent overlay in an iframe over the top page, in the top layer at its rank
+ * (top-layer.ts): `draw` gives each frame's calls, which it makes after a reset to the viewport,
+ * only when they or the viewport changed. The iframe is there while something is drawn; put back
+ * when the page moved or removed it.
  */
 export class OverlayDrawing {
   private frame: HTMLIFrameElement | null = null;
+  private layer: TopLayer | null = null;
   private module: InspectorOverlayModule | null = null;
   private loading: Promise<void> | null = null;
   /** When loading last failed: tried again a while after, not on every frame. */
@@ -90,26 +94,32 @@ export class OverlayDrawing {
 
   private readonly load: InspectorOverlayLoader | undefined;
   private readonly zIndex: number;
-  /** The iframe's OWN_ATTRIBUTE. */
+  /** The layer's OWN_ATTRIBUTE. */
   private readonly name: string;
-  /** Whether the iframe goes over the highlight's layer (the highlight's own grid), not under. */
-  private readonly above: boolean;
+  /** Its rank in the top layer (top-layer.ts's RANK). */
+  private readonly rank: number;
 
-  constructor(load: InspectorOverlayLoader | undefined, zIndex: number, name: string, above = false) {
+  constructor(load: InspectorOverlayLoader | undefined, zIndex: number, name: string, rank: number) {
     this.load = load;
     this.zIndex = zIndex;
     this.name = name;
-    this.above = above;
+    this.rank = rank;
+  }
+
+  /** Takes the iframe out. */
+  private removeFrame() {
+    if (this.layer) dropTopLayer(this.layer);
+    this.layer = null;
+    this.frame = null;
+    drawnBy.delete(this);
   }
 
   /** Draws `calls` in place of what was drawn; none removes the iframe. */
   draw(calls: DrawCall[]) {
     this.pending = calls;
     if (!calls.length) {
-      this.frame?.remove();
-      this.frame = null;
+      this.removeFrame();
       this.drawn = '';
-      drawnBy.delete(this);
       return;
     }
     if (this.module) this.render(this.module);
@@ -134,22 +144,22 @@ export class OverlayDrawing {
 
   /** The package's dispatch in a connected iframe of its own, installed there if not yet. */
   private dispatcher(module: InspectorOverlayModule): Dispatch | null {
-    const frame = this.frame ?? document.createElement('iframe');
-    if (!frame.isConnected) {
-      frame.setAttribute(OWN_ATTRIBUTE, this.name);
+    let frame = this.frame;
+    if (!frame || !this.layer) {
+      frame = document.createElement('iframe');
       markOwn(frame);
-      frame.setAttribute('aria-hidden', 'true');
       frame.tabIndex = -1;
       frame.inert = true;
       frame.style.cssText = FRAME_STYLE(this.zIndex);
-      // After the page's own iframes, which keep their indexes in `frames`, and before the
-      // highlight's layer, which goes above it at the same z-index.
-      // The highlight's grid goes last, over the highlight's layer, as Chrome draws it after the boxes.
-      const root = document.documentElement;
-      root.insertBefore(frame, this.above ? null : root.querySelector(`:scope > [${OWN_ATTRIBUTE}="overlay"]`));
+      this.layer = createTopLayer(document, frame, this.name);
       this.frame = frame;
-      this.drawn = '';
     }
+    const { host } = this.layer;
+    // Taken out of its shadow root, or the host out of the page: put back, as a new document.
+    if (frame.parentNode !== host.shadowRoot) host.shadowRoot?.append(frame);
+    // The host goes after the page's own iframes, which keep their indexes in `frames`.
+    keepOnTop(this.layer, this.rank);
+    unzoom(frame);
     const win = frame.contentWindow;
     if (!win) return null;
     // A new document each time the iframe is inserted again: the package goes in anew.
@@ -172,9 +182,7 @@ export class OverlayDrawing {
       // The package would not install (a global it needs is gone, say): tried again a while
       // after, as a failed load is, rather than on every frame.
       // The iframe goes too: half installed, it would not be installed again.
-      this.frame?.remove();
-      this.frame = null;
-      drawnBy.delete(this);
+      this.removeFrame();
       this.module = null;
       this.failed = performance.now();
       return;

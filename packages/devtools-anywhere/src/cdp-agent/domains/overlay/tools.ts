@@ -1,10 +1,10 @@
 import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
-import { OWN_ATTRIBUTE, markOwn } from '../../core/nodes/nodes';
 import { ownerOfId } from '../../core/frames/merged-frames';
 import { isElement, isHtmlElement, isSvgElement, realmOf } from '../../core/realm';
 import { CdpError } from '../../core/session';
 import { boxModel, resolveNode } from '../dom/dom';
+import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
 import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
 import { flexHighlight } from './highlights/flex';
 import { gridHighlight } from './highlights/grid';
@@ -270,8 +270,9 @@ interface Tools {
  */
 export function registerOverlayTools(ctx: Context, zIndex: number, load: InspectorOverlayLoader | undefined) {
   const tools: Tools = { grid: new Map(), flex: new Map(), container: new Map(), snap: new Map(), isolated: new Map() };
+  const own = new OwnLayer('overlay-tools', RANK.tools, LAYER_STYLE(zIndex));
   let layer: HTMLDivElement | null = null;
-  const drawing = new OverlayDrawing(load, zIndex, 'overlay-drawing');
+  const drawing = new OverlayDrawing(load, zIndex, 'overlay-drawing', RANK.drawing);
   let frame = 0;
   let drawn = '';
 
@@ -283,7 +284,7 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
   function draw() {
     frame = 0;
     if (!active()) {
-      layer?.remove();
+      own.remove();
       layer = null;
       drawn = '';
       drawing.draw([]);
@@ -310,21 +311,14 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
     // No layer for grid and flex alone, which the drawing layer draws: its SVG markup is what pages
     // requiring Trusted Types refuse.
     if (!s.parts.length && !isolated.length) {
-      layer?.remove();
+      own.remove();
       layer = null;
       drawn = '';
       schedule();
       return;
     }
-    if (!layer?.isConnected) {
-      layer = document.createElement('div');
-      layer.setAttribute(OWN_ATTRIBUTE, 'overlay-tools');
-      markOwn(layer);
-      layer.style.cssText = `position:fixed;inset:0;pointer-events:none;z-index:${zIndex}`;
-      // In the top page, before the highlight's layer, which goes above it.
-      document.documentElement.prepend(layer);
-      drawn = '';
-    }
+    if (!own.shown) drawn = '';
+    layer = own.show();
     // Rebuilt only when something moved: the isolation handles are rebuilt with the rest.
     const key = s.parts.join('') + JSON.stringify(isolated.map(([el, c]) => [bounds(boxModel(el).border), c]));
     if (key !== drawn) {

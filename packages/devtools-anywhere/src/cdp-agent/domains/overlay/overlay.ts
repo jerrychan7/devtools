@@ -1,6 +1,6 @@
 import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
-import { OWN_ATTRIBUTE, closestOwn, markOwn } from '../../core/nodes/nodes';
+import { closestOwn } from '../../core/nodes/nodes';
 import type { Frame } from '../../core/frames/frames';
 import { mapPoints, ownerContentToTop, parentFrameDocument } from '../../core/frames/geometry';
 import { childTargets } from '../../core/frames/child-targets';
@@ -11,6 +11,7 @@ import { CdpError } from '../../core/session';
 import { walkFrameOwners } from '../../core/frames/frames';
 import { registerOverlayTools } from './tools';
 import { OverlayDrawing, type InspectorOverlayLoader } from './drawing';
+import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
 import { gridHighlight } from './highlights/grid';
 
 /**
@@ -42,7 +43,7 @@ const color = (c: RGBA | undefined, fallback: string) => (c ? `rgba(${c.r},${c.g
 
 /** Draws highlights in a fixed, click-through layer that the DOM domain hides from the page tree. */
 class Highlighter {
-  private layer: HTMLDivElement | null = null;
+  private readonly layer = new OwnLayer('overlay', RANK.highlight, LAYER_STYLE(Z_INDEX));
   /** Draws the highlighted element's grid, if its config asks for one (none for null). */
   private readonly grid: (el: Element | null, config: Config) => void;
 
@@ -64,26 +65,19 @@ class Highlighter {
   }
 
   private ensureLayer(): HTMLDivElement {
-    if (this.layer?.isConnected) return this.layer;
-    const layer = document.createElement('div');
-    layer.setAttribute(OWN_ATTRIBUTE, 'overlay');
-    markOwn(layer);
-    layer.style.cssText = `position:fixed;inset:0;pointer-events:none;z-index:${Z_INDEX}`;
-    document.documentElement.appendChild(layer);
-    return (this.layer = layer);
+    return this.layer.show();
   }
 
   hide() {
     this.drawn++;
     this.untrack();
-    this.layer?.remove();
-    this.layer = null;
+    this.layer.remove();
     this.grid(null, {});
   }
 
   /** Whether `el` is highlighted right now. */
   showing(el: Element): boolean {
-    return this.current?.el === el && !!this.layer?.isConnected;
+    return this.current?.el === el && this.layer.shown;
   }
 
   /** Highlights an element's margin, border, padding and content boxes, with a size label. */
@@ -262,27 +256,26 @@ function labelOf(described: unknown): string {
 
 /** Shows the viewport size in the top right corner for a moment after each resize, like Chrome. */
 function viewportSizeOnResize() {
-  let label: HTMLDivElement | null = null;
+  const label = new OwnLayer(
+    'viewport-size',
+    RANK.viewportSize,
+    `all:initial!important;position:fixed!important;inset:0 0 auto auto!important;margin:0!important;border:0!important;
+    overflow:visible!important;z-index:${Z_INDEX}!important;pointer-events:none!important;padding:2px 6px!important;
+    background:rgba(255,255,255,.85)!important;color:#222!important;font:11px/16px system-ui,sans-serif!important;
+    border-radius:0 0 0 2px!important;width:auto!important;height:auto!important`
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const onResize = () => {
-    if (!label) {
-      label = document.createElement('div');
-      label.setAttribute(OWN_ATTRIBUTE, 'viewport-size');
-      markOwn(label);
-      label.style.cssText = `position:fixed;top:0;right:0;z-index:${Z_INDEX};pointer-events:none;padding:2px 6px;
-        background:rgba(255,255,255,.85);color:#222;font:11px/16px system-ui,sans-serif;border-radius:0 0 0 2px`;
-    }
-    label.textContent = `${innerWidth}px × ${innerHeight}px`;
-    if (!label.isConnected) document.documentElement.appendChild(label);
+    label.show().textContent = `${innerWidth}px × ${innerHeight}px`;
     clearTimeout(timer);
-    timer = setTimeout(() => label?.remove(), 1000);
+    timer = setTimeout(() => label.remove(), 1000);
   };
   return (show: boolean) => {
     if (show) addEventListener('resize', onResize);
     else {
       removeEventListener('resize', onResize);
       clearTimeout(timer);
-      label?.remove();
+      label.remove();
     }
   };
 }
@@ -328,7 +321,12 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
   const { session, nodes } = ctx;
   // Like Chrome's highlight, a grid container's grid when the config asks for it: the deprecated
   // cssGridColor first, as dashed lines of that color, else gridHighlightConfig.
-  const gridDrawing = new OverlayDrawing(loadInspectorOverlay, Z_INDEX, 'overlay-highlight-drawing', true);
+  const gridDrawing = new OverlayDrawing(
+    loadInspectorOverlay,
+    Z_INDEX,
+    'overlay-highlight-drawing',
+    RANK.highlightDrawing
+  );
   const highlighter = new Highlighter((el, config) => {
     const legacy = config.cssGridColor;
     const grid =

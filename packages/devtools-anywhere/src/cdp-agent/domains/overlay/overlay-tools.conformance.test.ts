@@ -53,10 +53,14 @@ async function failure(run: () => Promise<unknown>): Promise<string | null> {
 const shapes = (kind: string) =>
   t.page.evaluate(
     k =>
-      Array.from(document.querySelectorAll(`[data-devtools-anywhere="overlay-tools"] [data-kind="${k}"]`), e =>
-        ['x', 'y', 'width', 'height', 'x1', 'y1', 'x2', 'y2']
-          .filter(a => e.hasAttribute(a))
-          .map(a => Number(e.getAttribute(a)))
+      Array.from(
+        document
+          .querySelector('[data-devtools-anywhere="overlay-tools"]')
+          ?.shadowRoot?.querySelectorAll(`[data-kind="${k}"]`) ?? [],
+        e =>
+          ['x', 'y', 'width', 'height', 'x1', 'y1', 'x2', 'y2']
+            .filter(a => e.hasAttribute(a))
+            .map(a => Number(e.getAttribute(a)))
       ),
     kind
   );
@@ -386,10 +390,16 @@ test('an isolated element is masked and resized by its handles', async () => {
 /** Boxes drawn by highlightNode and highlightFrame. */
 const highlightBoxes = () =>
   t.page.evaluate(() =>
-    Array.from(document.querySelectorAll('[data-devtools-anywhere="overlay"] > div'), d => {
-      const r = d.getBoundingClientRect();
-      return [r.left, r.top, r.width, r.height];
-    })
+    Array.from(
+      [
+        ...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ??
+          []),
+      ],
+      d => {
+        const r = d.getBoundingClientRect();
+        return [r.left, r.top, r.width, r.height];
+      }
+    )
   );
 
 test('highlightFrame highlights the content box of the frame owner, the top frame nothing', async () => {
@@ -409,7 +419,10 @@ test('highlightFrame highlights the content box of the frame owner, the top fram
   assert.deepEqual(boxes[4], quadRect(model.content));
   const fills = await t.page.evaluate(() =>
     Array.from(
-      document.querySelectorAll<HTMLElement>('[data-devtools-anywhere="overlay"] > div'),
+      [
+        ...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ??
+          []),
+      ] as HTMLElement[],
       d => d.style.backgroundColor
     )
   );
