@@ -30,11 +30,8 @@
 |---|---|---|---|
 | `setShowContainerQueryOverlays` | `containerQueryHighlightConfigs[].nodeId` | 支持：未知 id 报「Could not find node with given id」（有对照测试）；先解析全部 id，一个错就不改；非元素跳过；并入沙箱 iframe 的 id 跳过 | `tools.ts:385-395, 424-428` |
 | | `containerQueryContainerHighlightConfig.containerBorder`、`descendantBorder` | 支持：由 Chrome 的绘制代码画，数据同 Blink（overlay-container-query 卡，2026-11-30） | `highlights/container-query.ts` |
-| `setShowScrollSnapOverlays` | `scrollSnapHighlightConfigs[].nodeId` | 支持，同上 | `tools.ts:429-433` |
-| | `scrollSnapContainerHighlightConfig.snapportBorder` | 支持，且照 `pattern` 画虚线（Chrome 的 JS 固定实线） | `tools.ts:106` |
-| | `….snapAreaBorder` | 支持，描在 border box 上 | `tools.ts:118` |
-| | `….scrollMarginColor` | 支持，铺满 border box 加 scroll-margin | `tools.ts:111-117` |
-| | `….scrollPaddingColor` | 支持 | `tools.ts:99-105` |
+| `setShowScrollSnapOverlays` | `scrollSnapHighlightConfigs[].nodeId` | 支持，同上 | `tools.ts` 的 `setShowScrollSnapOverlays` |
+| | `scrollSnapContainerHighlightConfig` 的 `snapportBorder`、`snapAreaBorder`、`scrollMarginColor`、`scrollPaddingColor` | 支持：由 Chrome 的绘制代码画，数据同 Blink（overlay-scroll-snap 卡，2026-11-30） | `highlights/scroll-snap.ts` |
 | `setShowIsolatedElements` | `isolatedElementHighlightConfigs[].nodeId` | 支持，同上 | `tools.ts:434-438` |
 | | `isolationModeHighlightConfig.resizerColor` | 支持 | `tools.ts:237` |
 | | `….resizerHandleColor` | 忽略（Chrome 叠加层的 JS 也没用到） | `tools.ts:213-244` |

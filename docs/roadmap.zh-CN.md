@@ -25,7 +25,7 @@
 
 | 项目 | 现状 | 页面内的做法 |
 |---|---|---|
-| 常驻叠加层的剩余差距 | Grid 和 Flex 由 Chrome 的叠加层代码绘制，但数据不全：grid 同一条线有多个名字时按我们的顺序列出，不是 Blink 的（它哈希表的顺序），一个标签里的多个线名可能排得不一样；没有 flex 基线；scroll-snap 和隔离叠加层是近似绘制；容器查询叠加层标出的后代每秒重找一次，哪些后代查询它有变化时最多晚一秒才画出来（后代的框每帧都跟）；合并的沙箱 iframe 里的节点没有常驻叠加层，highlightNode 也不画它们的 grid | Grid、Flex：补算 Chrome 叠加层代码要的字段；其余：也改由它画 |
+| 常驻叠加层的剩余差距 | Grid 和 Flex 由 Chrome 的叠加层代码绘制，但数据不全：grid 同一条线有多个名字时按我们的顺序列出，不是 Blink 的（它哈希表的顺序），一个标签里的多个线名可能排得不一样；没有 flex 基线；隔离叠加层是近似绘制；容器查询叠加层标出的后代、scroll-snap 叠加层画的 snap area 每秒重找一次，是哪些有变化时最多晚一秒才画出来（它们的框每帧都跟）；合并的沙箱 iframe 里的节点没有常驻叠加层，highlightNode 也不画它们的 grid | Grid、Flex：补算 Chrome 叠加层代码要的字段；其余：也改由它画 |
 | 窗口控件叠加层 | `Overlay.setShowWindowControlsOverlay` 返回成功，并像 Chrome 一样结束当前高亮，但不画标题栏：Chrome 在视口顶部按平台（Windows、Linux、Mac）以主题色画出窗口按钮 | 随接入 Chrome 叠加层代码的绘制层一起做（`tool_window_controls`） |
 | `::backdrop` 伪元素 | 模态 dialog、打开的 popover、全屏元素下，DOM 里没有 `::backdrop` 节点，它上面的动画指向宿主元素；Chrome 会显示该伪元素（`DOM.pseudoElementAdded`，并列在宿主的 `pseudoElements` 里），动画也指向它 | 把 `backdrop` 加入伪元素节点，宿主位于顶层（`:modal`、`:popover-open`、`:fullscreen`）时存在。难点：伪元素类型表与 CSS 域共用（匹配样式、层叠、计算样式更新、浏览器默认样式），加入后 CSS 域的输出会变，需另行与 Chrome 对照；`showPopover()` 和全屏不改任何属性，要监听 `toggle` 与 `fullscreenchange` 事件 |
 | Firefox、Safari 的浏览器默认样式 | 只附带 Chromium 的 `html.css`：页面在 Firefox 或 Safari 里时，Styles 显示的 user agent stylesheet 规则是 Chrome 的，与实际生效的不同 | 按内核加载对应的样式表，匹配逻辑不用改：Firefox 的在 `layout/style/res/`（`html.css`、`forms.css`、`ua.css` 等，MPL-2.0），Safari 用 WebKit 的 `html.css`（LGPL，与 Chromium 同源）。难点：大量 `-moz-` 私有语法会被页面的解析器丢掉，先实测能保留多少规则；没有 CDP 可以逐条对照，只能和各家 DevTools 人工比对或用 `getComputedStyle` 间接校验；只能钉住一个版本作为近似 |

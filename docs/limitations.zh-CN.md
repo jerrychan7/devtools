@@ -39,7 +39,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 | 强制颜色 | 部分支持 | [系统调色板和画布色通过自有样式表实现，表单控件只改颜色](#forced-colors) |
 | 模拟安全区 | 部分支持 | [在页面的样式表和 style 属性里，通过自定义属性读取](#safe-area-insets) `env(safe-area-inset-*)` |
 | 色觉缺陷模拟 | 完整支持 | 和 Chrome 相同的 SVG 滤镜，作为顶层（top layer）里一个透明遮罩的 backdrop-filter：页面自己在 `<html>` 上的 `filter` 保留，`getComputedStyle` 看不到；页面之后打开的 dialog、popover、全屏元素会立即被压回遮罩之下，内嵌面板保持在遮罩之上（页面先打开 modal dialog 时，面板显示在遮罩之上但随页面一起 inert，鼠标点不到；不开滤镜时面板本来就被 modal 盖住）。滤不到：浏览器自己的弹层（`<select>` 下拉、日期选择器、customizable select 的 `::picker`）和 closed 声明式 shadow root 里的顶层元素（页面和我们都拿不到）。与 Chrome 的差异：同源 iframe 和页面一起滤一次，而不是各滤各的；模糊在视口边缘不向外淡出（约 4px：backdrop-filter 会重复边缘像素，把遮罩外扩到视口之外也不变） |
-| 布局叠加层 | 部分支持 | Grid、Flex、容器查询叠加层由 Chrome 的代码绘制；scroll-snap、隔离、铰链、刘海和 frame 叠加层[按计算样式近似绘制](#layout-overlays) |
+| 布局叠加层 | 部分支持 | Grid、Flex、scroll-snap、容器查询叠加层由 Chrome 的代码绘制；隔离、铰链、刘海和 frame 叠加层[按计算样式近似绘制](#layout-overlays) |
 | 专用 Worker | 部分支持 | [作为 `worker` 目标接入](#dedicated-workers)，没有断点 |
 | 网络条件 | 部分支持 | [对探针拦截的请求生效，外壳模式下还有 Service Worker 经手的请求](#network-conditions)；不支持限速，改不了 `User-Agent` 请求头 |
 | 无障碍树 | 部分支持 | Accessibility 窗格和 `Accessibility` 命令，由 `accessibility.js` [在页面里算出](#accessibility) |
@@ -462,7 +462,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 布局叠加层
 
 - **Chrome**：按布局引擎的结果绘制叠加层。
-- **devtools-anywhere**：Grid、Flex 和容器查询叠加层由 Chrome 自己的叠加层绘制代码（`inspector-overlay.js`，约 80 KB，第一次显示时从 bundle 旁边加载：自托管时放在同一目录；加载不到时不绘制，显示期间每隔几秒重试加载）按页面算出的布局来画；scroll-snap、隔离、铰链、刘海和 frame 叠加层按计算样式近似绘制。grid 轨道尺寸标签里的声明尺寸只来自页面读得到的样式表：没有 CORS 的[跨源样式表](#cross-origin-style-sheets)里的读不到，只显示计算尺寸；只经这类样式表里的 `@container` 规则查询容器的后代，容器查询叠加层也不标出（`DOM.getQueryingDescendantsForContainer` 也不列出）；flex 子项的基线算不出，基线对齐的标记画在子项顶端；隔离模式的拖拽调整大小不跨 iframe。显示叠加层期间，页面根元素末尾有我们的元素，每层一个（Grid、Flex 那层的 iframe 在它的 shadow root 里，不计入 `window.length` 和 `frames`）：页面脚本能在 DOM 查询和 MutationObserver 里看到它们。它们在顶层（top layer）里，盖在页面的模态对话框、popover 和全屏元素之上，与 Chrome 画叠加层的位置一致；模态对话框打开期间，它们和对话框之外的一切一样是 inert 的，所以隔离模式的手柄仍能拖动调整大小，但不显示调整大小的光标。还能补的部分见[路线图](roadmap.zh-CN.md#其他能在页面里补上的功能)。
+- **devtools-anywhere**：Grid、Flex、scroll-snap 和容器查询叠加层由 Chrome 自己的叠加层绘制代码（`inspector-overlay.js`，约 80 KB，第一次显示时从 bundle 旁边加载：自托管时放在同一目录；加载不到时不绘制，显示期间每隔几秒重试加载）按页面算出的布局来画；隔离、铰链、刘海和 frame 叠加层按计算样式近似绘制。grid 轨道尺寸标签里的声明尺寸只来自页面读得到的样式表：没有 CORS 的[跨源样式表](#cross-origin-style-sheets)里的读不到，只显示计算尺寸；只经这类样式表里的 `@container` 规则查询容器的后代，容器查询叠加层也不标出（`DOM.getQueryingDescendantsForContainer` 也不列出）；flex 子项的基线算不出，基线对齐的标记画在子项顶端；隔离模式的拖拽调整大小不跨 iframe。显示叠加层期间，页面根元素末尾有我们的元素，每层一个（Grid、Flex 那层的 iframe 在它的 shadow root 里，不计入 `window.length` 和 `frames`）：页面脚本能在 DOM 查询和 MutationObserver 里看到它们。它们在顶层（top layer）里，盖在页面的模态对话框、popover 和全屏元素之上，与 Chrome 画叠加层的位置一致；模态对话框打开期间，它们和对话框之外的一切一样是 inert 的，所以隔离模式的手柄仍能拖动调整大小，但不显示调整大小的光标。还能补的部分见[路线图](roadmap.zh-CN.md#其他能在页面里补上的功能)。
 
 <a id="accessibility"></a>
 
