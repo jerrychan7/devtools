@@ -46,11 +46,11 @@ export interface Context {
    */
   declaredValue?: (el: Element, property: string) => string | null;
   /**
-   * The @container rules around the rules that match an element (those whose conditions hold), as
-   * the CSS domain reports them: what Blink's ContainerQueriedByElement looks through. Set by the CSS
-   * domain, enabled or not.
+   * For each element, the @container rules around the rules that match it (those whose conditions
+   * hold), as the CSS domain reports them: what Blink's ContainerQueriedByElement looks through.
+   * Taken for many elements at once, which share the work. Set by the CSS domain, enabled or not.
    */
-  containerQueries?: (el: Element) => Protocol.CSS.CSSContainerQuery[];
+  containerQueries?: (els: Element[]) => Protocol.CSS.CSSContainerQuery[][];
 }
 
 /** The top frame's id; its execution context is EXECUTION_CONTEXT_ID (core/frames/frames.ts). @internal */

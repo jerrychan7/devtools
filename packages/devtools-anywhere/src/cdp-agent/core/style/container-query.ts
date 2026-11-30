@@ -131,25 +131,25 @@ export interface ContainerQueryText {
  * GetContainerQueryingDescendants: elements of its light tree (not of shadow trees in it), with a
  * matching rule inside an @container answered by it. Rules whose condition does not hold do not
  * match, nor do pseudo-elements' rules; elements in a `display: none` subtree have no style there,
- * so none. `queries` gives an element's matching @container rules (the CSS domain's).
+ * so none. `queries` gives elements' matching @container rules (the CSS domain's).
  */
 export function queryingDescendants(
   container: Element,
-  queries: ((el: Element) => ContainerQueryText[]) | undefined
+  queries: ((els: Element[]) => ContainerQueryText[][]) | undefined
 ): Element[] {
   if (!queries) return [];
-  const out: Element[] = [];
+  const styled: Element[] = [];
   const hidden = new Set<Element>();
   for (const el of Array.from(container.querySelectorAll('*'))) {
     const parent = el.parentElement;
-    if ((parent && hidden.has(parent)) || styleOf(el).display === 'none') {
-      hidden.add(el);
-      continue;
-    }
-    const start = el.assignedSlot ?? parentOf(el);
-    if (queries(el).some(q => queriedContainer(start, q.name ?? '', q.text) === container)) out.push(el);
+    if ((parent && hidden.has(parent)) || styleOf(el).display === 'none') hidden.add(el);
+    else styled.push(el);
   }
-  return out;
+  const rules = queries(styled);
+  return styled.filter((el, i) => {
+    const start = el.assignedSlot ?? parentOf(el);
+    return (rules[i] ?? []).some(q => queriedContainer(start, q.name ?? '', q.text) === container);
+  });
 }
 
 /** What `DOM.getContainerForNode` asks a container to be, as Chrome's ContainerSelector holds it. */

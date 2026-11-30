@@ -40,6 +40,26 @@ function contentPath(el: Element): PathCommands {
   ];
 }
 
+/** How long a container's list of querying descendants is kept, in ms. */
+const KEEP_FOR = 1000;
+
+/** Each container's querying descendants, and when they were found. */
+const found = new WeakMap<Element, { at: number; descendants: Element[] }>();
+
+/**
+ * The descendants querying a container, found again at most every {@link KEEP_FOR} ms: finding
+ * them matches every descendant's rules, too slow to do on each frame for a large container, while
+ * their boxes are taken on each frame.
+ */
+function descendantsOf(el: Element, queries: ((els: Element[]) => ContainerQueryText[][]) | undefined): Element[] {
+  const now = performance.now();
+  const kept = found.get(el);
+  if (kept && now - kept.at < KEEP_FOR) return kept.descendants.filter(d => d.isConnected);
+  const descendants = queryingDescendants(el, queries);
+  found.set(el, { at: now, descendants });
+  return descendants;
+}
+
 /** A line style as Blink writes it into the config: none when absent or fully transparent, solid by default. */
 function lineStyle(style: Protocol.Overlay.LineStyle | undefined) {
   if (!style?.color || (style.color.a ?? 1) === 0) return undefined;
@@ -54,7 +74,7 @@ function lineStyle(style: Protocol.Overlay.LineStyle | undefined) {
 export function containerQueryHighlight(
   el: Element,
   config: Protocol.Overlay.ContainerQueryContainerHighlightConfig,
-  queries: ((el: Element) => ContainerQueryText[]) | undefined
+  queries: ((els: Element[]) => ContainerQueryText[][]) | undefined
 ) {
   if (!hasBox(el)) return null;
   const containerBorder = lineStyle(config.containerBorder);
@@ -62,7 +82,7 @@ export function containerQueryHighlight(
   return {
     containerBorder: contentPath(el),
     ...(descendantBorder && {
-      queryingDescendants: queryingDescendants(el, queries)
+      queryingDescendants: descendantsOf(el, queries)
         .filter(hasBox)
         .map(d => ({ descendantBorder: contentPath(d) })),
     }),

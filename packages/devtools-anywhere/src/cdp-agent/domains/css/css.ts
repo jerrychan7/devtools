@@ -201,7 +201,10 @@ export function registerCss(ctx: Context) {
       declarations.find(d => d.getPropertyValue(property) !== '');
     return winner?.getPropertyValue(property) || null;
   };
-  ctx.containerQueries = el => cascade.matchedRules(el).flatMap(({ rule }) => rule.containerQueries ?? []);
+  ctx.containerQueries = els =>
+    cascade.forRequest(() =>
+      els.map(el => cascade.matchedRules(el).flatMap(({ rule }) => rule.containerQueries ?? []))
+    );
   const updates = new ComputedStyleUpdates(
     nodes,
     () => [...documents(), ...shadowRoots()],
