@@ -281,3 +281,57 @@ test("highlightNode draws a flex container's and a flex item's parts as Chrome d
   assert.equal(await layers(), 0);
   await t.ours.send('Overlay.hideHighlight');
 });
+
+test("a scroller's flex container box leaves out its classic scrollbars, as in Chrome", async () => {
+  // A browser of its own that shows scrollbars (the tests' default hides them).
+  const shown = await launch([], { ignoreDefaultArgs: ['--hide-scrollbars'] });
+  try {
+    const page = await openPage(shown, [], undefined, { testBundle: true });
+    await page.page.setViewport({ width: 900, height: 700, deviceScaleFactor: 1 });
+    await page.page.evaluate(() =>
+      document.body.insertAdjacentHTML(
+        'beforeend',
+        ['', 'direction:rtl', 'scrollbar-gutter:stable both-edges;overflow:auto']
+          .map(
+            (extra, i) =>
+              `<div id=s${i} style="display:flex;overflow:scroll;width:200px;height:60px;margin:8px;border:3px solid;padding:4px;${extra}"><b style="flex:none;width:300px;height:100px">x</b><b style="flex:none;width:20px">y</b></div>`
+          )
+          .join('')
+      )
+    );
+    await page.chrome.send('DOM.enable');
+    await page.chrome.send('Overlay.enable');
+    await page.ours.send('Overlay.enable');
+    for (const id of ['s0', 's1', 's2']) {
+      const { root: chromeRoot } = await page.chrome.send('DOM.getDocument', { depth: -1 });
+      const { root: ourRoot } = await page.ours.send('DOM.getDocument', { depth: -1 });
+      const find = (n: Protocol.DOM.Node): number | undefined => {
+        const a = n.attributes ?? [];
+        for (let i = 0; i < a.length; i += 2) if (a[i] === 'id' && a[i + 1] === id) return n.nodeId;
+        for (const c of n.children ?? []) {
+          const f = find(c);
+          if (f) return f;
+        }
+        return undefined;
+      };
+      const { highlight } = await page.chrome.send('Overlay.getHighlightObjectForTest', {
+        nodeId: find(chromeRoot) ?? 0,
+      });
+      const chrome = Reflect.get(highlight, 'flexInfo')?.[0] as Record<string, unknown>;
+      await page.ours.send('Overlay.setShowFlexOverlays', {
+        flexNodeHighlightConfigs: [{ nodeId: find(ourRoot) ?? 0, flexContainerHighlightConfig: FLEX }],
+      });
+      let ours: Record<string, unknown> | undefined;
+      for (let i = 0; i < 100 && !ours; i++) {
+        await page.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const [call] = await page.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
+        if (call?.[0] === 'drawFlexContainerHighlight') ours = call[1] as Record<string, unknown>;
+      }
+      assert.deepEqual(round(ours?.['containerBorder'], 0.1), round(chrome['containerBorder'], 0.1), id);
+      assert.deepEqual(lines(ours, 0.1), lines(chrome, 0.1), `${id} lines`);
+      await page.ours.send('Overlay.setShowFlexOverlays', { flexNodeHighlightConfigs: [] });
+    }
+  } finally {
+    await shown.close();
+  }
+});

@@ -29,7 +29,7 @@ const STYLE = `<style>body { margin: 0 }
  * its shadow tree (one slotted), with absolute and fixed areas that belong to other containers; a
  * vertical one snapping along its block axis, with calc() in scroll-padding, and one along x; one
  * with no areas; one that does not scroll; one that does not snap; a flex container also shown as
- * flex, with no scrollbars (the flex overlay does not leave them out yet).
+ * flex.
  */
 const PAGE = `<div id=s1 class=c style="left:20px;top:20px;scroll-padding:10px 20%">
   <i style="scroll-snap-align:start"></i><i style="scroll-snap-align:center;margin-left:80px"></i>
@@ -61,7 +61,7 @@ const PAGE = `<div id=s1 class=c style="left:20px;top:20px;scroll-padding:10px 2
 <div id=empty class=c style="left:620px;top:320px;width:100px;height:60px"><i style="scroll-snap-align:none"></i></div>
 <div id=visible class=c style="left:620px;top:420px;width:100px;height:60px;overflow:visible"><i style="scroll-snap-align:start"></i></div>
 <div id=none class=c style="left:620px;top:520px;width:100px;height:60px;scroll-snap-type:none"><i style="scroll-snap-align:start"></i></div>
-<div id=flex class=c style="left:320px;top:560px;width:200px;height:80px;display:flex;gap:10px;overflow:hidden"><i style="scroll-snap-align:center"></i><i></i></div>`;
+<div id=flex class=c style="left:320px;top:560px;width:200px;height:80px;display:flex;gap:10px"><i style="scroll-snap-align:center"></i><i></i></div>`;
 
 setUpAndTearDown(
   async () => {
