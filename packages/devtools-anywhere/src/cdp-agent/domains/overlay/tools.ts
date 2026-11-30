@@ -5,6 +5,9 @@ import { ownerOfId } from '../../core/frames/merged-frames';
 import { isElement, isHtmlElement, isSvgElement, realmOf } from '../../core/realm';
 import { CdpError } from '../../core/session';
 import { boxModel, resolveNode } from '../dom/dom';
+import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
+import { flexHighlight } from './highlights/flex';
+import { gridHighlight } from './highlights/grid';
 
 type RGBA = Protocol.DOM.RGBA;
 type LineStyle = Protocol.Overlay.LineStyle;
@@ -25,15 +28,6 @@ const styleOf = (el: Element) => realmOf(el).getComputedStyle(el);
 
 /** A CSS length in px, 0 for `normal`, `auto` and the like. */
 const px = (value: string) => parseFloat(value) || 0;
-
-/** The px sizes of a resolved `grid-template-*` value (`[a] 50px [b] 240px`), line names left out. */
-function tracks(value: string): number[] {
-  return value
-    .replace(/\[[^\]]*\]/g, ' ')
-    .split(/\s+/)
-    .filter(v => v.endsWith('px'))
-    .map(px);
-}
 
 /**
  * What the tools draw, as SVG markup in viewport coordinates: each shape says what it is
@@ -80,65 +74,6 @@ function scaleOf(el: Element, model: Protocol.DOM.BoxModel) {
   const border = bounds(model.border);
   const { width, height } = el.getBoundingClientRect();
   return { x: width ? (border.right - border.left) / width : 1, y: height ? (border.bottom - border.top) / height : 1 };
-}
-
-/**
- * Grid lines, gaps and border, from the tracks the computed style resolves (in px). The tracks
- * start at the content box's start: a grid aligned otherwise (`justify-content`, `align-content`)
- * or written right to left is drawn from that corner still.
- */
-function drawGrid(s: Shapes, el: Element, config: Protocol.Overlay.GridHighlightConfig) {
-  const style = styleOf(el);
-  if (!/grid/.test(style.display)) return;
-  const model = boxModel(el);
-  const c = bounds(model.content);
-  const k = scaleOf(el, model);
-  const cols = tracks(style.gridTemplateColumns).map(n => n * k.x);
-  const rows = tracks(style.gridTemplateRows).map(n => n * k.y);
-  const colGap = px(style.columnGap) * k.x;
-  const rowGap = px(style.rowGap) * k.y;
-  const right = c.left + cols.reduce((a, n) => a + n, 0) + colGap * Math.max(cols.length - 1, 0);
-  const bottom = c.top + rows.reduce((a, n) => a + n, 0) + rowGap * Math.max(rows.length - 1, 0);
-  const grid = { left: c.left, top: c.top, right, bottom };
-  s.rect('grid-background', grid, css(config.gridBackgroundColor));
-  const rowColor = css(config.rowLineColor ?? config.cellBorderColor);
-  const colColor = css(config.columnLineColor ?? config.cellBorderColor);
-  const rowDash = config.rowLineDash ?? config.cellBorderDash ?? false;
-  const colDash = config.columnLineDash ?? config.cellBorderDash ?? false;
-  const ext = config.showGridExtensionLines === true;
-  // Each track's two edges; a gap between two tracks is filled.
-  for (let i = 0, x = c.left; i < cols.length; i++) {
-    const end = x + (cols[i] ?? 0);
-    for (const at of [x, end]) {
-      s.line('column', at, c.top, at, bottom, colColor, colDash);
-      if (ext) s.line('column-extension', at, 0, at, innerHeight, colColor, true);
-    }
-    if (i < cols.length - 1)
-      s.rect('column-gap', { left: end, top: c.top, right: end + colGap, bottom }, css(config.columnGapColor));
-    x = end + colGap;
-  }
-  for (let i = 0, y = c.top; i < rows.length; i++) {
-    const end = y + (rows[i] ?? 0);
-    for (const at of [y, end]) {
-      s.line('row', c.left, at, right, at, rowColor, rowDash);
-      if (ext) s.line('row-extension', 0, at, innerWidth, at, rowColor, true);
-    }
-    if (i < rows.length - 1)
-      s.rect('row-gap', { left: c.left, top: end, right, bottom: end + rowGap }, css(config.rowGapColor));
-    y = end + rowGap;
-  }
-  s.rect('grid-border', grid, '', css(config.gridBorderColor), config.gridBorderDash === true);
-}
-
-/** The flex container's content box and its in-flow items' margin boxes. */
-function drawFlex(s: Shapes, el: Element, config: Protocol.Overlay.FlexContainerHighlightConfig) {
-  if (!/flex/.test(styleOf(el).display)) return;
-  s.outline('flex-container', bounds(boxModel(el).content), config.containerBorder);
-  for (const item of Array.from(el.children)) {
-    const position = styleOf(item).position;
-    if (position === 'absolute' || position === 'fixed' || !item.getClientRects().length) continue;
-    s.outline('flex-item', bounds(boxModel(item).margin), config.itemSeparator);
-  }
 }
 
 /** The container's border box; its descendants that query it are not found, so not drawn. */
@@ -329,12 +264,14 @@ interface Tools {
 
 /**
  * The persistent overlays (grid, flex, container query, scroll snap, isolation mode, hinge,
- * display cutout): drawn in a click-through layer under highlightNode's, redrawn every frame
- * while any is shown, since Chrome's follow layout, scrolling and resizing alike.
+ * display cutout): drawn under highlightNode's, redrawn every frame while any is shown, since
+ * Chrome's follow layout, scrolling and resizing alike. Grid and flex are drawn by Chrome's own
+ * drawing code (drawing.ts), the others in a click-through SVG layer.
  */
-export function registerOverlayTools(ctx: Context, zIndex: number) {
+export function registerOverlayTools(ctx: Context, zIndex: number, load: InspectorOverlayLoader | undefined) {
   const tools: Tools = { grid: new Map(), flex: new Map(), container: new Map(), snap: new Map(), isolated: new Map() };
   let layer: HTMLDivElement | null = null;
+  const drawing = new OverlayDrawing(load, zIndex, 'overlay-drawing');
   let frame = 0;
   let drawn = '';
 
@@ -349,6 +286,34 @@ export function registerOverlayTools(ctx: Context, zIndex: number) {
       layer?.remove();
       layer = null;
       drawn = '';
+      drawing.draw([]);
+      return;
+    }
+    const calls: DrawCall[] = [];
+    const live = <T>(map: Map<Element, T>) => Array.from(map).filter(([el]) => el.isConnected);
+    for (const [el, config] of live(tools.grid)) {
+      const highlight = gridHighlight(el, config);
+      if (highlight) calls.push(['drawGridHighlight', highlight]);
+    }
+    for (const [el, config] of live(tools.flex)) {
+      const highlight = flexHighlight(el, config);
+      if (highlight) calls.push(['drawFlexContainerHighlight', highlight]);
+    }
+    drawing.draw(calls);
+    const s = new Shapes();
+    for (const [el, config] of live(tools.container)) drawContainer(s, el, config);
+    for (const [el, config] of live(tools.snap)) drawScrollSnap(s, el, config);
+    const isolated = live(tools.isolated);
+    const { hinge, cutout } = tools;
+    if (hinge) drawHinge(s, hinge);
+    if (cutout) drawCutout(s, cutout);
+    // No layer for grid and flex alone, which the drawing layer draws: its SVG markup is what pages
+    // requiring Trusted Types refuse.
+    if (!s.parts.length && !isolated.length) {
+      layer?.remove();
+      layer = null;
+      drawn = '';
+      schedule();
       return;
     }
     if (!layer?.isConnected) {
@@ -360,16 +325,6 @@ export function registerOverlayTools(ctx: Context, zIndex: number) {
       document.documentElement.prepend(layer);
       drawn = '';
     }
-    const s = new Shapes();
-    const live = <T>(map: Map<Element, T>) => Array.from(map).filter(([el]) => el.isConnected);
-    for (const [el, config] of live(tools.grid)) drawGrid(s, el, config);
-    for (const [el, config] of live(tools.flex)) drawFlex(s, el, config);
-    for (const [el, config] of live(tools.container)) drawContainer(s, el, config);
-    for (const [el, config] of live(tools.snap)) drawScrollSnap(s, el, config);
-    const isolated = live(tools.isolated);
-    const { hinge, cutout } = tools;
-    if (hinge) drawHinge(s, hinge);
-    if (cutout) drawCutout(s, cutout);
     // Rebuilt only when something moved: the isolation handles are rebuilt with the rest.
     const key = s.parts.join('') + JSON.stringify(isolated.map(([el, c]) => [bounds(boxModel(el).border), c]));
     if (key !== drawn) {

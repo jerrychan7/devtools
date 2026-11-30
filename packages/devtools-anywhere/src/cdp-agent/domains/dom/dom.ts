@@ -148,6 +148,22 @@ export function boxModel(el: Element): Protocol.DOM.BoxModel {
   };
 }
 
+/**
+ * Maps an element's border-box coordinates (origin at its top left, before transforms) to the top
+ * viewport, as {@link boxModel} places its boxes, with the untransformed size of its border box:
+ * for what is drawn over parts of an element (the overlay's grid tracks, say).
+ */
+export function borderBoxToTop(el: Element): { m: DOMMatrix; width: number; height: number } {
+  const rect = el.getBoundingClientRect();
+  const layout = transformedLayout(el, rect) ?? {
+    m: new DOMMatrix().translate(rect.left, rect.top),
+    width: rect.width,
+    height: rect.height,
+  };
+  const frame = frameToTop(el.ownerDocument);
+  return frame ? { ...layout, m: frame.multiply(layout.m) } : layout;
+}
+
 /** {@link boxModel} in the viewport of the element's own document. */
 function boxModelInFrame(el: Element): Protocol.DOM.BoxModel {
   const svg = svgLayout(el);

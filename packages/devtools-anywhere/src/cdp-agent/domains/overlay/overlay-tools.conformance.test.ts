@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 
@@ -14,9 +13,7 @@ setUpAndTearDown(
     await t.page.evaluate(() => {
       document.body.insertAdjacentHTML(
         'beforeend',
-        `<div id=g style="display:grid;grid-template-columns:50px 1fr;grid-template-rows:20px 30px;gap:10px 6px;width:300px"><i>a</i><i>b</i><i>c</i></div>
-      <div id=f style="display:flex;gap:5px"><b style="margin:2px">x</b><b>y</b></div>
-      <div id=c style="container-type:inline-size;width:100px;height:10px"></div>
+        `<div id=c style="container-type:inline-size;width:100px;height:10px"></div>
       <div id=s style="overflow:scroll;scroll-snap-type:x mandatory;scroll-padding:4px;height:50px;width:100px">
         <div style="width:300px;height:10px;scroll-snap-align:start;scroll-margin:3px"></div></div>
       <div id=iso style="width:40px;height:40px"></div>
@@ -222,66 +219,10 @@ test('errors match Chrome', async () => {
   assert.deepEqual(codes, [-32602, -32602, -32602]);
 });
 
-test('a node that is no grid, or no element, is left out as in Chrome', async () => {
-  for (const side of [t.chrome, t.ours]) {
-    // The text in the first item of #g, known once the whole tree is.
-    const { root } = await side.send('DOM.getDocument', { depth: -1 });
-    const find = (n: Protocol.DOM.Node): Protocol.DOM.Node | undefined =>
-      n.nodeValue === 'a' ? n : (n.children ?? []).map(find).find(Boolean);
-    const text = find(root)?.nodeId ?? 0;
-    const { nodeId: body } = await side.send('DOM.querySelector', { nodeId: root.nodeId, selector: 'body' });
-    for (const id of [body, text])
-      await side.send('Overlay.setShowGridOverlays', {
-        gridNodeHighlightConfigs: [{ nodeId: id, gridHighlightConfig: {} }],
-      });
-  }
-  await frames();
-  assert.deepEqual(await shapes('column'), []);
-});
-
-test('grid lines and gaps are where Chrome draws them', async () => {
-  const gridHighlightConfig = {
-    columnLineColor: { r: 1, g: 2, b: 3 },
-    rowLineColor: { r: 1, g: 2, b: 3 },
-    columnGapColor: { r: 0, g: 0, b: 255, a: 0.2 },
-    rowGapColor: { r: 0, g: 0, b: 255, a: 0.2 },
-    gridBorderColor: { r: 9, g: 9, b: 9 },
-  };
-  const ours = await nodeId(t.ours, '#g');
-  await t.ours.send('Overlay.setShowGridOverlays', {
-    gridNodeHighlightConfigs: [{ nodeId: ours, gridHighlightConfig }],
-  });
-  const { highlights } = await t.chrome.send('Overlay.getGridHighlightObjectsForTest', {
-    nodeIds: [await nodeId(t.chrome, '#g')],
-  });
-  const grid: unknown = Reflect.get(highlights, 'gridHighlights');
-  const first: unknown = Array.isArray(grid) ? grid[0] : undefined;
-  /** The distinct coordinates of a path's points on an axis (0 for x, 1 for y). */
-  const coords = (key: string, axis: number) => {
-    const path: unknown = typeof first === 'object' && first !== null ? Reflect.get(first, key) : undefined;
-    const numbers = Array.isArray(path) ? path.filter(v => typeof v === 'number') : [];
-    return [...new Set(numbers.filter((_, i) => i % 2 === axis))].sort((a, b) => a - b);
-  };
-  await frames();
-  const ourColumns = [...new Set((await shapes('column')).map(([x1]) => x1))].sort((a, b) => (a ?? 0) - (b ?? 0));
-  const ourRows = [...new Set((await shapes('row')).map(([, y1]) => y1))].sort((a, b) => (a ?? 0) - (b ?? 0));
-  assert.deepEqual(ourColumns, coords('columns', 0));
-  assert.deepEqual(ourRows, coords('rows', 1));
-  assert.equal((await shapes('column-gap')).length, 1);
-  assert.equal((await shapes('row-gap')).length, 1);
-  await t.ours.send('Overlay.setShowGridOverlays', { gridNodeHighlightConfigs: [] });
-  await frames();
-  assert.deepEqual(await shapes('column'), []);
-});
-
-test('flex, container query and scroll snap overlays follow the box models', async () => {
+// Grid and flex are drawn by Chrome's overlay code: overlay-drawing.conformance.test.ts.
+test('container query and scroll snap overlays follow the box models', async () => {
   const border = { color: { r: 1, g: 2, b: 3 } };
   const id = (s: string) => nodeId(t.ours, s);
-  await t.ours.send('Overlay.setShowFlexOverlays', {
-    flexNodeHighlightConfigs: [
-      { nodeId: await id('#f'), flexContainerHighlightConfig: { containerBorder: border, itemSeparator: border } },
-    ],
-  });
   await t.ours.send('Overlay.setShowContainerQueryOverlays', {
     containerQueryHighlightConfigs: [
       { nodeId: await id('#c'), containerQueryContainerHighlightConfig: { containerBorder: border } },
@@ -297,22 +238,12 @@ test('flex, container query and scroll snap overlays follow the box models', asy
   });
   await frames();
   const model = async (s: string) => (await t.ours.send('DOM.getBoxModel', { nodeId: await id(s) })).model;
-  assert.deepEqual(await shapes('flex-container'), [quadRect((await model('#f')).content)]);
-  assert.deepEqual(await shapes('flex-item'), [
-    quadRect((await model('#f b')).margin),
-    quadRect((await model('#f b + b')).margin),
-  ]);
   assert.deepEqual(await shapes('container'), [quadRect((await model('#c')).border)]);
   const [x = 0, y = 0, w = 0, h = 0] = quadRect((await model('#s')).padding);
   assert.deepEqual(await shapes('snapport'), [[x + 4, y + 4, w - 8, h - 8]]);
   assert.deepEqual(await shapes('snap-area'), [quadRect((await model('#s > div')).border)]);
-  for (const method of [
-    'Overlay.setShowFlexOverlays',
-    'Overlay.setShowContainerQueryOverlays',
-    'Overlay.setShowScrollSnapOverlays',
-  ] as const) {
+  for (const method of ['Overlay.setShowContainerQueryOverlays', 'Overlay.setShowScrollSnapOverlays'] as const) {
     const key = {
-      'Overlay.setShowFlexOverlays': 'flexNodeHighlightConfigs',
       'Overlay.setShowContainerQueryOverlays': 'containerQueryHighlightConfigs',
       'Overlay.setShowScrollSnapOverlays': 'scrollSnapHighlightConfigs',
     }[method];

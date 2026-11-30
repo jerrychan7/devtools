@@ -202,7 +202,7 @@ export function createCdpSession(options: CdpSessionOptions = {}): CdpSession {
   registerReporting(ctx.session);
   registerPage(ctx);
   registerDom(ctx);
-  registerOverlay(ctx);
+  registerOverlay(ctx, options.loadInspectorOverlay);
   registerCss(ctx);
   registerStorage(ctx);
   registerServiceWorker(ctx);

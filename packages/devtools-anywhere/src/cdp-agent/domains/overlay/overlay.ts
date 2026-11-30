@@ -10,6 +10,7 @@ import { boxModel, resolveNode } from '../dom/dom';
 import { CdpError } from '../../core/session';
 import { walkFrameOwners } from '../../core/frames/frames';
 import { registerOverlayTools } from './tools';
+import type { InspectorOverlayLoader } from './drawing';
 
 /**
  * The overlay's z-index: the highest there is. Where popovers are missing, <devtools-anywhere>
@@ -311,12 +312,12 @@ function checkWindowControls(config: Protocol.Overlay.WindowControlsOverlayConfi
   for (const [name] of types) if (fields.get(name) === undefined) bad(name, 'BINDINGS: mandatory field missing');
 }
 
-export function registerOverlay(ctx: Context) {
+export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOverlayLoader | undefined) {
   const { session, nodes } = ctx;
   const highlighter = new Highlighter();
   let stopInspect: (() => void) | null = null;
   const showViewportSize = viewportSizeOnResize();
-  const overlayTools = registerOverlayTools(ctx, Z_INDEX);
+  const overlayTools = registerOverlayTools(ctx, Z_INDEX, loadInspectorOverlay);
 
   /**
    * The element holding a frame, as Chrome finds it; none for the top frame, whose highlight is
