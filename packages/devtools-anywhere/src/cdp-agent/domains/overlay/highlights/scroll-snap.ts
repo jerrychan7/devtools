@@ -171,10 +171,43 @@ const isTransparent = (c: Protocol.DOM.RGBA) => !c.r && !c.g && !c.b && Math.tru
 
 /**
  * Whether a scrollbar is shown along an axis: always for `scroll`, for `auto` (`visible` on the
- * root, where the viewport scrolls) when the content overflows.
+ * root, where the viewport scrolls) when the content overflows. The root's own overflow is read
+ * even where the body's is the viewport's (`visible` on the root): the widths taken are those of
+ * the client box, with no scrollbar where the viewport shows none (`hidden` given by the body,
+ * measured in Chrome 159).
  */
 const showsScrollbar = (overflow: string, overflows: boolean) =>
   overflow === 'scroll' || ((overflow === 'auto' || overflow === 'visible') && overflows);
+
+/**
+ * The room the scrollbars and their gutters take across and down: the padding box's size less the
+ * client box's, rounded as the client box's size is (scrollbars are whole pixels), so that a
+ * fractional size with no scrollbar takes none.
+ */
+function scrollbarSpace(el: Element, padding: Rect) {
+  return {
+    across: Math.round(padding.right - padding.left - el.clientWidth),
+    down: Math.round(padding.bottom - padding.top - el.clientHeight),
+  };
+}
+
+/**
+ * Blink's PhysicalPaddingBoxRect: the padding box inside the scrollbars and the gutters kept for
+ * them, as the client box is, its edges where the padding box's are (in fractions of a pixel,
+ * which the client box rounds). The gutter on the left (or top) is where the client box starts
+ * past the border.
+ */
+function insideScrollbars(el: Element, s: CSSStyleDeclaration, padding: Rect): Rect {
+  const { across, down } = scrollbarSpace(el, padding);
+  const left = Math.min(across, Math.max(0, Math.round(el.clientLeft - px(s.borderLeftWidth))));
+  const top = Math.min(down, Math.max(0, Math.round(el.clientTop - px(s.borderTopWidth))));
+  return {
+    left: padding.left + left,
+    top: padding.top + top,
+    right: padding.right - (across - left),
+    bottom: padding.bottom - (down - top),
+  };
+}
 
 /**
  * The padding box less the scrollbars there are, as Blink's OverflowClipRect takes it (its
@@ -183,8 +216,7 @@ const showsScrollbar = (overflow: string, overflows: boolean) =>
  * padding box is the viewport, its scrollbar on the right.
  */
 function scrollport(el: Element, s: CSSStyleDeclaration, padding: Rect, isRoot: boolean): Rect {
-  const across = padding.right - padding.left - el.clientWidth;
-  const down = padding.bottom - padding.top - el.clientHeight;
+  const { across, down } = scrollbarSpace(el, padding);
   const bothEdges = /both-edges/.test(s.scrollbarGutter);
   // scrollbar-gutter is about the scrollbar across the inline axis: the vertical one in horizontal writing.
   const h = horizontal(s);
@@ -317,13 +349,8 @@ export function scrollSnapHighlight(el: Element, config: Protocol.Overlay.Scroll
   const snapAreaBorder = lineStyle(config.snapAreaBorder);
   return {
     snapport: path(m, snapport),
-    // PhysicalPaddingBoxRect: inside the scrollbars and the gutters kept for them, as the client box is.
-    paddingBox: path(m, {
-      left: isRoot ? 0 : el.clientLeft,
-      top: isRoot ? 0 : el.clientTop,
-      right: (isRoot ? 0 : el.clientLeft) + el.clientWidth,
-      bottom: (isRoot ? 0 : el.clientTop) + el.clientHeight,
-    }),
+    // The root's: the viewport less its scrollbars (measured in Chrome 159).
+    paddingBox: path(m, insideScrollbars(el, style, padding)),
     snapAreas: snapAreas.map(a => a.data),
     ...(snapportBorder && { snapportBorder }),
     ...(snapAreaBorder && { snapAreaBorder }),
