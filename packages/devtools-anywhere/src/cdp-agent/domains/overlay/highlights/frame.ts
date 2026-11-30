@@ -2,7 +2,7 @@
 // (InspectorOverlayAgent::highlightFrame, inspector_overlay_agent.cc): a node highlight of the
 // frame's owner whose config sets only the content box's fill and outline and the element info,
 // which Chrome's drawHighlight draws (the outline 2px wide, astride the edge; the label with the
-// border box's size and the accessibility section).
+// bounding client rect's size and the accessibility section).
 import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../../core/context';
 import { nativesInUse } from '../../../core/natives';
@@ -85,14 +85,17 @@ function keyboardFocusable(el: Element): boolean {
 /** The drawHighlight call of a frame's highlight of `el`, its owner. */
 export function frameHighlightCall(el: Element, frame: FrameHighlight): DrawCall {
   const model = boxModel(el);
+  const rect = el.getBoundingClientRect();
   const outline = transparent(frame.contentOutlineColor) ? {} : { outlineColor: css(frame.contentOutlineColor) };
   const classes = [...new Set(Array.from(el.classList))];
   const elementInfo = {
     tagName: el.localName,
     idValue: el.id,
     ...(classes.length ? { className: classes.map(c => `.${c}`).join('') } : {}),
-    nodeWidth: model.width,
-    nodeHeight: model.height,
+    // The bounding client rect's, transforms and fractions included, as Blink's String::Number
+    // writes a float (six significant digits at most).
+    nodeWidth: String(Number(rect.width.toPrecision(6))),
+    nodeHeight: String(Number(rect.height.toPrecision(6))),
     isLocked: false,
     isLockedAncestor: false,
     isKeyboardFocusable: keyboardFocusable(el),
