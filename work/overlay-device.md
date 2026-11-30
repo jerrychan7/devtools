@@ -2,13 +2,32 @@
 
 - 目标：刘海叠加层（`setShowDisplayCutout`）与 Chrome 一致（铰链、窗口控件在 overlay-errors）；前端无入口，排在有入口的卡之后
 - 验收：新建 `overlay-device.conformance.test.ts` 全绿
-- 负责会话：<未领取>
-- 基准版本：<开工时填>
-- 开始：<未开始>　最后更新：2026-11-30
+- 状态：进行中
+- 负责会话：overlay-device（分支 claude/overlay-device-eb0e94）
+- 基准版本：159.0.8154.13（前端 REVISION 3d48567）
+- 开始：2026-11-30　最后更新：2026-11-30
 
 由 overlay-others 拆出（用户 2026-11-30）。测试页、截图办法与协议字段对照见 overlay-others 卡（拆分时共用，开工时把本卡相关的抄过来）。绘制采用路线 B（用户 2026-11-30）：由 overlay-drawing 卡把 Chrome 的 inspector_overlay 包接进页面，本卡只算几何数据交给它画；绘制类改动等 overlay-drawing 完成再做。
 
 路径缩写：`agent/` = `packages/devtools-anywhere/src/cdp-agent/`，`overlay/` = `agent/domains/overlay/`，`support/` = `packages/devtools-anywhere/test-support/`；`fe/` = `devtools-frontend.ignore/devtools-frontend/front_end/`，`io/` = `devtools-frontend.ignore/devtools-frontend/inspector_overlay/`（Chrome 叠加层页面的绘制 JS，随 Chrome 发布；路径和盒子由 Blink 的 C++ 算好传给它），`pdl/` = `devtools-frontend.ignore/devtools-frontend/third_party/blink/public/devtools_protocol/domains/`。后三者在本地前端 checkout 里，行号以 `REVISION` 3d48567555b6 为准。
+
+## 协议字段对照
+
+抄自 overlay-others 卡（2026-11-30），只留本卡的命令；「我们」随本卡改动更新。
+
+| 命令 | 字段 | 我们 | 依据 |
+|---|---|---|---|
+| `setShowHinge` | `hingeConfig`（可选，不给即隐藏） | 支持 | `tools.ts` 的 `setShowHinge` |
+| | `hingeConfig.rect`（必填） | 支持：校验同 Chrome，取整（overlay-errors 已修） | `tools.ts` 的 `checkHinge` |
+| | `hingeConfig.contentColor`（缺省 rgb(38,38,38)）、`outlineColor`（缺省透明） | 支持（像素对照） | `tools.ts` 的 `drawHinge` |
+| `setShowDisplayCutout` | `displayCutoutConfig`（可选，不给即隐藏） | 支持 | `tools.ts` 的 `setShowDisplayCutout` |
+| | `….rect`（必填） | 支持；circle 不用它；有负数报错（有对照测试） | `tools.ts` 的 `drawCutout` |
+| | `….shape`（pill、notch、circle、rectangle；必填） | 支持；未知形状、缺参数的报错同 Chrome（有对照测试） | `tools.ts` 的 `checkCutout` |
+| | `….borderRadius` | 支持（pill） | `tools.ts` 的 `drawCutout` |
+| | `….upperRadius`、`….lowerRadius` | 支持（notch，路径自拟） | `tools.ts` 的 `drawCutout` |
+| | `….cx`、`….cy`、`….radius` | 支持（circle，按视口坐标） | `tools.ts` 的 `drawCutout` |
+| | `….contentColor`（缺省黑） | 支持 | `tools.ts` 的 `drawCutout` |
+| `setShowWindowControlsOverlay` | `windowControlsOverlayConfig`（可选；`showCSS`、`selectedPlatform`、`themeColor` 都必填） | 部分：校验、结束高亮与审查模式，同 Chrome；不画标题栏 | `overlay.ts` 的 `setShowWindowControlsOverlay` |
 
 ## 差异
 
