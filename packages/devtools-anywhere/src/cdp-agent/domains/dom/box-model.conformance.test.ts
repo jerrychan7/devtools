@@ -87,23 +87,19 @@ for (const id of [
 // A text node's quads are its line boxes, transformed with its ancestors: rotated in 2D, with
 // sides of different heights in 3D, one per line when it wraps.
 for (const id of ['bm-text-2d', 'bm-text-3d', 'bm-text-wrap'])
-  test(
-    `getContentQuads of a text node matches Chrome under a transformed ancestor: ${id}`,
-    // Card work/dom-text-quads-transformed.md.
-    { todo: 'text node quads under transforms' },
-    async () => {
-      const text = async (side: TestPage['chrome']) => {
-        const { node } = await side.send('DOM.describeNode', { nodeId: await nodeId(side, `#${id}`), depth: 1 });
-        const child = node.children?.[0];
-        assert.equal(child?.nodeType, 3);
-        return child.backendNodeId;
-      };
-      const oq = await t.ours.send('DOM.getContentQuads', { backendNodeId: await text(t.ours) });
-      const cq = await t.chrome.send('DOM.getContentQuads', { backendNodeId: await text(t.chrome) });
-      assert.equal(oq.quads.length, cq.quads.length, 'quads');
-      oq.quads.forEach((q, i) => close(q, cq.quads[i] ?? [], 'quad'));
-    }
-  );
+  test(`getContentQuads of a text node matches Chrome under a transformed ancestor: ${id}`, async () => {
+    const text = async (side: TestPage['chrome']) => {
+      const { node } = await side.send('DOM.describeNode', { nodeId: await nodeId(side, `#${id}`), depth: 1 });
+      const child = node.children?.[0];
+      assert.equal(child?.nodeType, 3);
+      return child.backendNodeId;
+    };
+    // Chrome first: our 3D measurement leaves it mapping text untransformed until the next frame.
+    const cq = await t.chrome.send('DOM.getContentQuads', { backendNodeId: await text(t.chrome) });
+    const oq = await t.ours.send('DOM.getContentQuads', { backendNodeId: await text(t.ours) });
+    assert.equal(oq.quads.length, cq.quads.length, 'quads');
+    oq.quads.forEach((q, i) => close(q, cq.quads[i] ?? [], 'quad'));
+  });
 
 test('getBoxModel matches Chrome under a positioned, transformed body', async () => {
   await t.page.evaluate(() => {

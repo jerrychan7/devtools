@@ -217,12 +217,7 @@ function boxModelInFrame(el: Element): Protocol.DOM.BoxModel {
  * an element's border box or line boxes, transformed when it is, or a text node's line boxes.
  */
 export function contentQuads(node: Element | Text): Quad[] {
-  let quads: Quad[];
-  if (isText(node)) {
-    const range = documentOf(node).createRange();
-    range.selectNodeContents(node);
-    quads = Array.from(range.getClientRects()).map(quad);
-  } else quads = elementQuads(node);
+  const quads = isText(node) ? textQuads(node) : elementQuads(node);
   const m = reportedFrameToTop(documentOf(node));
   return m ? quads.map(q => mapPoints(m, q)) : quads;
 }
@@ -235,6 +230,22 @@ function reportedFrameToTop(doc: Document): DOMMatrix | null {
   const m = frameToTop(doc);
   const k = frameScale(doc);
   return m && k !== 1 ? new DOMMatrix().scale(1 / k, 1 / k).multiply(m) : m;
+}
+
+/**
+ * Quads of a text node in its document's viewport: its line boxes, transformed with the box they
+ * are laid out in when that is. They are mapped from the border box of the nearest ancestor that
+ * is not an inline box (inline boxes take no transform, and their bounds are not one box).
+ */
+function textQuads(text: Text): Quad[] {
+  const range = documentOf(text).createRange();
+  range.selectNodeContents(text);
+  const rects = Array.from(range.getClientRects());
+  let box = text.parentElement;
+  while (box && isInlineBox(box)) box = box.parentElement;
+  const layout = rects.length && box ? transformedLayout(box, box.getBoundingClientRect()) : null;
+  const local = layout && box && (unmapRects(layout.m, rects) ?? untransformedBoxes(box, () => range.getClientRects()));
+  return layout && local ? local.map(b => mapQuad(layout.m, b)) : rects.map(quad);
 }
 
 /** Quads of an element in its document's viewport: its border box, or its line boxes; transformed when it is. */

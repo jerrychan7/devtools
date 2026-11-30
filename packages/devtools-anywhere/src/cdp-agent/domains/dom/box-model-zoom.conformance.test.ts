@@ -190,25 +190,21 @@ for (const which of ['root', 'inner'] as const)
     }
   });
 
-// A text node's quads (its line boxes) under a zoomed perspective and a 3D rotation.
+// A text node's quads (its line boxes) under a zoomed perspective and a 3D rotation. Chrome is
+// asked first: our 3D measurement switches transforms off for a moment with an animation, and until
+// the next frame Chrome maps text through that animation's state.
 for (const which of ['root', 'inner'] as const)
-  test(
-    `getContentQuads of a text node matches Chrome under zoom (${which})`,
-    // Text under a transformed ancestor gets its bounding boxes, zoomed or not: card
-    // work/dom-text-quads-transformed.md.
-    { todo: 'text node quads under transforms' },
-    async () => {
-      const t = pages[which];
-      assert.ok(t);
-      const text = async (side: Side) => {
-        const { root } = await side.send('DOM.getDocument', { depth: -1, pierce: true });
-        const node = find(root, 'z-text-host')?.children?.[0];
-        assert.equal(node?.nodeType, 3);
-        return node.backendNodeId;
-      };
-      const ours = await t.ours.send('DOM.getContentQuads', { backendNodeId: await text(t.ours) });
-      const chrome = await t.chrome.send('DOM.getContentQuads', { backendNodeId: await text(t.chrome) });
-      assert.equal(ours.quads.length, chrome.quads.length, 'quads');
-      ours.quads.forEach((q, i) => close(q, chrome.quads[i] ?? [], 'quad'));
-    }
-  );
+  test(`getContentQuads of a text node matches Chrome under zoom (${which})`, async () => {
+    const t = pages[which];
+    assert.ok(t);
+    const text = async (side: Side) => {
+      const { root } = await side.send('DOM.getDocument', { depth: -1, pierce: true });
+      const node = find(root, 'z-text-host')?.children?.[0];
+      assert.equal(node?.nodeType, 3);
+      return node.backendNodeId;
+    };
+    const chrome = await t.chrome.send('DOM.getContentQuads', { backendNodeId: await text(t.chrome) });
+    const ours = await t.ours.send('DOM.getContentQuads', { backendNodeId: await text(t.ours) });
+    assert.equal(ours.quads.length, chrome.quads.length, 'quads');
+    ours.quads.forEach((q, i) => close(q, chrome.quads[i] ?? [], 'quad'));
+  });

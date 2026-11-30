@@ -645,13 +645,17 @@ export function svgRootLayout(el: Element): { m: DOMMatrix; width: number; heigh
 
 /**
  * An inline element's line boxes relative to its border box (the union of them), measured with
- * the transforms of it and its ancestors switched off for the moment (2D transforms that do not
+ * the transforms of it and its ancestors switched off for the moment (or other boxes laid out in it,
+ * such as a text node's: `rects`, relative to the same border box) (2D transforms that do not
  * move anything, so that containing blocks stay), by animations that are gone before anything is
  * drawn and change no attribute. Null when the page's own !important transform wins over the
  * animation, and when a scrolled ancestor (or the document) may owe its scroll position to the
  * transformed boxes, as the smaller overflow could clamp it and fire a scroll event.
  */
-export function untransformedBoxes(el: Element): Box[] | null {
+export function untransformedBoxes(
+  el: Element,
+  rects: () => ArrayLike<DOMRect> = () => el.getClientRects()
+): Box[] | null {
   const off = { transform: 'translate(0px)', translate: 'none', rotate: 'none', scale: 'none' };
   const animated: Element[] = [];
   for (let a: Element | null = el; a; a = a.parentElement) {
@@ -668,7 +672,7 @@ export function untransformedBoxes(el: Element): Box[] | null {
   try {
     if (animated.some(a => styleOf(a).transform !== 'matrix(1, 0, 0, 1, 0, 0)')) return null;
     const origin = el.getBoundingClientRect();
-    return Array.from(el.getClientRects(), r => ({
+    return Array.from(rects(), r => ({
       left: r.left - origin.left,
       top: r.top - origin.top,
       right: r.right - origin.left,
