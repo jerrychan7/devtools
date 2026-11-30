@@ -32,7 +32,7 @@
 ## 实测结果（无头 Chrome for Testing 159.0.8154.13，对照 Chromium `refs/tags/159.0.8154.13`）
 
 - 源码：`third_party/blink/renderer/core/inspector/inspector_highlight.cc` 的 `BuildSnapContainerInfo`（2699 行起）：容器是根元素时取 LayoutView，否则取元素的 LayoutBox；没有 ScrollableArea（不是滚动容器）或没有 SnapContainerData 就不画。`snapport` 是 SnapContainerData 的 rect 经 `LocalToAbsoluteQuad`；`paddingBox` 是 `PhysicalPaddingBoxRect`（`layout_box.h` 280 行、`layout_box.cc` 3749 行的 `PhysicalContractedBoxRect`：去边框再去 fragment 的滚动条条带，含 gutter，即 client 盒）；每个 snap area 的 `path` 是 area 的 rect 减去滚动位置再映射，`borderBox` 是 area 自己的 border box quad；areas 按 rect 原点排序（先 y 后 x）；`alignBlock` 在吸附轴为 y、both 时给，`alignInline` 在 x、both 时给（`BuildSnapAlignment`，728 行）。`snapportBorder`、`snapAreaBorder` 缺省时不写（`AppendLineStyleConfig`，448 行），`scrollMarginColor`、`scrollPaddingColor` 总写（缺省透明）。
-- `third_party/blink/renderer/core/page/scrolling/snap_coordinator.cc`：`scroll-snap-type: none` 不建数据；snapport = `OverflowClipRect`（`layout_box.cc` 2254 行：border box 去边框，滚动容器再 `ExcludeScrollbars(..., kExcludeScrollbarGutter)`，即只扣实际存在的滚动条，不扣 scrollbar-gutter 留出的空槽）减 scroll-padding，百分比按 snapport 的对应边长（宽对左右、高对上下）；area 的 rect = 所有 fragment 在容器坐标里（不计滚动）的外接矩形取整（`EnclosingRect`）再加 scroll-margin；对齐值换成物理方向：横排时 inline→x、block→y，竖排对调，容器 RTL（竖排时 vertical-rl）翻转 start/end，area 比容器 border box 大时按 area 自己的书写模式翻转（`GetPhysicalAlignment`）；吸附轴是逻辑值（block、inline）时按容器书写模式换成 x、y。
+- `third_party/blink/renderer/core/page/scrolling/snap_coordinator.cc`：`scroll-snap-type: none` 不建数据；snapport = `OverflowClipRect`（`layout_box.cc` 2254 行：border box 去边框，滚动容器再 `ExcludeScrollbars(..., kExcludeScrollbarGutter)`，即只扣实际存在的滚动条，不扣 scrollbar-gutter 留出的空槽）减 scroll-padding，百分比按 snapport 的对应边长（宽对左右、高对上下）；area 的 rect = 所有 fragment 在容器坐标里（不计滚动）的外接矩形按 LayoutUnit（1/64 像素）向外取整（`EnclosingRect`，不是取整像素）再加 scroll-margin；对齐值换成物理方向：横排时 inline→x、block→y，竖排对调，容器 RTL（竖排时 vertical-rl）翻转 start/end，area 比容器 border box 大时按 area 自己的书写模式翻转（`GetPhysicalAlignment`）；吸附轴是逻辑值（block、inline）时按容器书写模式换成 x、y。
 - 实测（逐项，见对照测试）：
   - 没有 snap area 的容器什么都不画（连 scroll-padding 也不画）；`overflow: visible`、`clip` 不画；`scroll-snap-type: none` 不画；body 不画。
   - snap area 是包含块链上最近的滚动容器为本容器的元素：不吸附的内层滚动容器里的子项不归外层（外层因此可能不画）；吸附轴不同的内层也不把剩下的轴交给外层；absolute 子项的包含块在容器外时不归本容器，fixed 子项归根；shadow tree 里的算；`display: none` 的不算；`scroll-snap-align: none` 的不算。
@@ -83,19 +83,19 @@
 - 决定：做了（eee6dbe0）：只画会吸附、有 snap area 的滚动容器；snapport 只扣实际存在的滚动条、不扣空 gutter，padding 区取 client 盒（显示滚动条实测并对照源码，ee0d1d57、6bd4de48；复审后补测竖排、小数尺寸与根的视口滚动条，68a0ca5d、48a9891e）、百分比与 calc 按滚动视口算；area 按包含块链找最近滚动容器，穿透 shadow tree；area 列表留 1 秒（与容器查询叠加层同法），记进 roadmap「Remaining gaps of the persistent overlays」（72b891df）。4000 个元素、200 个 area 的容器开着叠加层仍稳定 60 帧。
 
 
-### scroll-snap：RTL 容器在小数位置时 area 框差亚像素
-- Chrome：`direction: rtl`、`overflow: scroll`、left 20.7px、宽 200.6px 的容器里 400px 宽的 area，area 的 `path` 右缘落在整像素上（描边清晰，蓝色约 874 像素）
-- 我们：同一 area 的右缘偏半像素（描边跨两列，约 1258 像素）；整数位置的 RTL 容器一致。复审返工时实测发现，与滚动条无关（改滚动条前后都如此）
-- 用户可感知：只在小数位置的 RTL 滚动容器上，area 虚线差 1 像素的抗锯齿
-- 能否做、成本：大概能，需对照 Blink 的 scroll origin 在 `snap_coordinator.cc` 里怎么参与 area rect 的取整，未查
+### scroll-snap：小数位置的 area 框差亚像素（原记为 RTL）
+- Chrome：area 的框不取整像素，保留 LayoutUnit（1/64 像素）的小数。源码（`refs/tags/159.0.8154.13`）：`snap_coordinator.cc:336-366` 以 `kIgnoreScrollOffset` 把 area 的 quad 映射到容器，取外接矩形再 `PhysicalRect::EnclosingRect`；`core/layout/geometry/physical_rect.h:175-181` 的 `EnclosingRect` 用 `LayoutUnit::FromFloatFloor/FromFloatCeil`，即按 1/64 像素向外取整；`layout_object.cc:4356-4369` 在 `kIgnoreScrollOffset` 下加的是 `ScrollOrigin`，它在 `paint_layer_scrollable_area.cc:955-959` 由溢出区原点 `ToFlooredPoint` 得来，是整数，不改变小数；`inspector_highlight.cc:2746-2747` 再减 `ScrollPosition`（滚动原点加偏移）。所以 scroll origin 对小数位没有影响，area 边缘就在它 border box 的小数位置（加 scroll-margin）。实测（无头 159.0.8154.13，4 倍设备像素比量描边中心）：RTL left 20.7px、宽 200.6px 的容器，area 右缘（加 3px margin）在 246.25 左右，即 border box 右缘 243.28 + 3，而不是取整像素后的 246.69；滚动到 30px 的小 area（LTR、RTL）两缘也都在小数位置；整数位置的容器两种取法相同
+- 我们：改前在容器内容坐标里按整像素 floor/ceil，RTL 容器的内容原点带小数时边缘偏出半像素（描边跨两列）；LTR 容器里 area 在小数位置并且滚动时同样偏（实测发现，不限于 RTL）
+- 用户可感知：只在小数位置的滚动容器上，area 虚线差 1 像素的抗锯齿
+- 能否做、成本：能，小：去掉整像素取整，保留 LayoutUnit
 - 做错的代价：低
-- 推荐：下次接着查源码后修
-- 处理：未做
-- 决定：待用户
+- 推荐：做
+- 处理：已修（cc2d0aea），对照测试 ecc15fac（改前失败：RTL left 20.7px、宽 200.6px 的 8087 像素里 1048 个不同）：RTL（有无滚动条）与 LTR、大 area 不滚动与小 area 滚动后，都与 Chrome 一致
+- 决定：已查清并修复：取整是按 LayoutUnit 不是整像素，scroll origin 是整数、不参与小数（依据见「Chrome」）；页面 JS 做得到，不写 limitations
 
 ## 进度
 
 - 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0
 - 卡住：无
-- 已完成：Chrome 实测与源码对照（滚动条在交审后按用户要求补测，ee0d1d57、6bd4de48；复审返工补测竖排、小数尺寸、根的视口滚动条，68a0ca5d、48a9891e，限制 3cd3a680）；对照测试（4cc7f8f7，改前全失败）；实现（eee6dbe0）；文档：CHANGELOG、limitations、roadmap、overlay-others 协议对照（72b891df）；两路复审（正确性对照 Blink；测试/文档/性能）后返工（e7f991dd、c78a13ec），复审无问题。对照测试 11 例全过；overlay 其余对照测试、lint、typecheck 通过。新增一条「JS 做不到」：叠加层盖不住视口的滚动条（3cd3a680）。
+- 已完成：Chrome 实测与源码对照（滚动条在交审后按用户要求补测，ee0d1d57、6bd4de48；复审返工补测竖排、小数尺寸、根的视口滚动条，68a0ca5d、48a9891e，限制 3cd3a680）；对照测试（4cc7f8f7，改前全失败）；实现（eee6dbe0）；文档：CHANGELOG、limitations、roadmap、overlay-others 协议对照（72b891df）；两路复审（正确性对照 Blink；测试/文档/性能）后返工（e7f991dd、c78a13ec），复审无问题。对照测试 12 例全过（小数位置 area 的取整 ecc15fac、cc2d0aea）；overlay 其余对照测试、lint、typecheck 通过。新增一条「JS 做不到」：叠加层盖不住视口的滚动条（3cd3a680）。
 - 范围外：容器有经典滚动条时 flex 叠加层的容器框没扣滚动条（本卡实测，flex 单独显示也差约 600 像素）：已告知 overlay-flex 会话，由其在 56a82815 修好（归 overlay-flex 卡，带滚动条的对照测试待两边合入后补）。本卡顺序用例里 flex 容器的 `overflow: hidden` 是为绕开它，合入后可去掉。另：overlay-flex 卡「线型与线条位置」里「Shapes 由 grid、容器查询、scroll-snap 共用」已过时，该卡在别的会话认领，写进了共享笔记未直接改。容器查询的 `lineStyle` 把任何 a=0 的颜色都省掉，而 Blink 只省 rgba(0,0,0,0)（本卡实测）：overlay-container-query 卡待最终审查、由别的会话负责，写进了共享笔记。
