@@ -157,7 +157,7 @@
 - 能否做、成本：能，小到中（高亮层按挖空矩形裁掉，或把高亮也交给同一画布）
 - 做错的代价：低
 - 推荐：做
-- 处理：已做（764b519c 的测试、a946ac66）：常驻层把挖空做成 evenodd clip-path 裁剪高亮层；多个洞重叠时不处理（Chrome 按哈希顺序，不可预测）
+- 处理：已做（7aa47ed8 的测试、4c398d4e）：常驻层把挖空做成 evenodd clip-path 裁剪高亮层；多个洞重叠时不处理（Chrome 按哈希顺序，不可预测）
 - 决定：按推荐做
 
 ### 常驻 set* 命令清掉 highlightNode 高亮
@@ -167,7 +167,7 @@
 - 能否做、成本：能，小；各 set* 命令是否都如此先实测
 - 做错的代价：低
 - 推荐：做
-- 处理：已做（7e0fb77b 的测试、d3cd3e8c）：实测 grid、flex、scroll-snap、容器查询、隔离五个 set* 成功时（空列表也）清掉高亮，参数错不清；Hinge、DisplayCutout、ViewportSizeOnResize 不清（`PickTheRightTool`）
+- 处理：已做（f63b0b86 的测试、e942c8d9）：实测 grid、flex、scroll-snap、容器查询、隔离五个 set* 成功时（空列表也）清掉高亮，参数错不清；Hinge、DisplayCutout、ViewportSizeOnResize 不清（`PickTheRightTool`）
 - 决定：按推荐做
 
 ## 进度
