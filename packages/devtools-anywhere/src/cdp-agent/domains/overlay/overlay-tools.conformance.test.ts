@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -64,11 +65,6 @@ const shapes = (kind: string) =>
 
 /** Waits for the next frames, when the tools draw. */
 const frames = () => t.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-
-const quadRect = (q: number[]) => {
-  const [left = 0, top = 0, , , right = 0, bottom = 0] = q;
-  return [left, top, right - left, bottom - top];
-};
 
 /**
  * Our side, its errors with their data appended as Puppeteer appends Chrome's (what failed to
@@ -249,6 +245,13 @@ test('errors match Chrome', async () => {
       s => s.send('Overlay.setShowDisplayCutout', JSON.parse(`{"displayCutoutConfig":${config}}`)),
     ]),
     ['cutout off', s => s.send('Overlay.setShowDisplayCutout', {})],
+    // Mandatory parameters left out, which the types do not allow.
+    ['highlightNode without a config', s => s.send('Overlay.highlightNode', JSON.parse('{"nodeId":1}'))],
+    ['highlightQuad without a quad', s => s.send('Overlay.highlightQuad', JSON.parse('{"color":{"r":1,"g":2,"b":3}}'))],
+    ['highlightQuad with nothing', s => s.send('Overlay.highlightQuad', JSON.parse('{}'))],
+    ['setInspectMode none without a config', s => s.send('Overlay.setInspectMode', { mode: 'none' })],
+    ['setInspectMode search without a config', s => s.send('Overlay.setInspectMode', { mode: 'searchForNode' })],
+    ['setInspectMode none', s => s.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} })],
   ];
   const ours: string[] = [];
   const chrome: string[] = [];
@@ -339,7 +342,7 @@ test('an isolated element is masked and resized by its handles', async () => {
   });
 });
 
-/** Boxes drawn by highlightNode and highlightFrame. */
+/** Boxes drawn by highlightNode. */
 const highlightBoxes = () =>
   t.page.evaluate(() =>
     Array.from(
@@ -354,44 +357,6 @@ const highlightBoxes = () =>
     )
   );
 
-test('highlightFrame highlights the content box of the frame owner, the top frame nothing', async () => {
-  const { frameTree } = await t.ours.send('Page.getFrameTree');
-  const child = frameTree.childFrames?.find(f => f.frame.url === 'about:srcdoc')?.frame.id ?? '';
-  await t.ours.send('Overlay.highlightFrame', {
-    frameId: frameTree.frame.id,
-    contentColor: { r: 1, g: 2, b: 3 },
-  });
-  assert.deepEqual(await highlightBoxes(), []);
-  await t.ours.send('Overlay.highlightFrame', {
-    frameId: child,
-    contentColor: { r: 1, g: 2, b: 3, a: 0.5 },
-    contentOutlineColor: { r: 255, g: 0, b: 0 },
-  });
-  const { model } = await t.ours.send('DOM.getBoxModel', {
-    nodeId: await nodeId(t.ours, '#fr'),
-  });
-  const boxes = await highlightBoxes();
-  assert.deepEqual(boxes[3], quadRect(model.content));
-  // The outline of the content box.
-  assert.deepEqual(boxes[4], quadRect(model.content));
-  const fills = await t.page.evaluate(() =>
-    Array.from(
-      [
-        ...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ??
-          []),
-      ] as HTMLElement[],
-      d => d.style.backgroundColor
-    )
-  );
-  assert.deepEqual(fills.slice(0, 4), [
-    'rgba(0, 0, 0, 0)',
-    'rgba(0, 0, 0, 0)',
-    'rgba(0, 0, 0, 0)',
-    'rgba(1, 2, 3, 0.5)',
-  ]);
-  await t.ours.send('Overlay.hideHighlight');
-});
-
 test('disable removes the overlays', async () => {
   await t.ours.send('Overlay.setShowIsolatedElements', {
     isolatedElementHighlightConfigs: [
@@ -405,4 +370,187 @@ test('disable removes the overlays', async () => {
   assert.equal((await shapes('mask')).length, 4);
   await t.ours.send('Overlay.disable');
   assert.equal(await t.page.evaluate(() => document.querySelector('[data-devtools-anywhere="overlay-tools"]')), null);
+});
+
+test('the tool commands need Overlay.enable, as in Chrome', async () => {
+  assert.ok(env);
+  const page = await openPage(env, []);
+  try {
+    await page.page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<iframe srcdoc=hi></iframe>'));
+    await page.chrome.send('DOM.enable');
+    const red = { r: 255, g: 0, b: 0 };
+    const results: string[][] = [];
+    for (const side of [page.chrome, page.ours]) {
+      const { frameTree } = await side.send('Page.getFrameTree');
+      const child = frameTree.childFrames?.[0]?.frame.id ?? '';
+      const node = await nodeId(side, 'body');
+      const cases: [string, () => Promise<unknown>][] = [
+        [
+          'highlightNode',
+          () =>
+            side.send('Overlay.highlightNode', {
+              nodeId: node,
+              highlightConfig: {},
+            }),
+        ],
+        [
+          'highlightRect',
+          () =>
+            side.send('Overlay.highlightRect', {
+              x: 1,
+              y: 1,
+              width: 5,
+              height: 5,
+              color: red,
+            }),
+        ],
+        [
+          'highlightQuad',
+          () =>
+            side.send('Overlay.highlightQuad', {
+              quad: [1, 1, 9, 1, 9, 9, 1, 9],
+              color: red,
+            }),
+        ],
+        [
+          'highlightFrame',
+          () =>
+            side.send('Overlay.highlightFrame', {
+              frameId: child,
+              contentColor: red,
+            }),
+        ],
+        [
+          'setInspectMode',
+          () =>
+            side.send('Overlay.setInspectMode', {
+              mode: 'none',
+              highlightConfig: {},
+            }),
+        ],
+        [
+          'setShowGridOverlays',
+          () =>
+            side.send('Overlay.setShowGridOverlays', {
+              gridNodeHighlightConfigs: [],
+            }),
+        ],
+        ['setShowHinge', () => side.send('Overlay.setShowHinge', {})],
+        ['setShowViewportSizeOnResize', () => side.send('Overlay.setShowViewportSizeOnResize', { show: false })],
+        ['hideHighlight', () => side.send('Overlay.hideHighlight')],
+      ];
+      const out: string[] = [];
+      for (const [name, run] of cases) out.push(`${name}: ${await failure(run)}`);
+      results.push(out);
+    }
+    assert.deepEqual(results[1], results[0]);
+    // Puppeteer drops the code of Chrome's errors: an invalid request in Chrome's source
+    // (InspectorOverlayAgent::SetInspectTool).
+    const code = await page.page.evaluate(() =>
+      window.__session.call('Overlay.highlightRect', { x: 1, y: 1, width: 5, height: 5 }).then(
+        () => 0,
+        (e: { code?: number }) => e.code
+      )
+    );
+    assert.equal(code, -32600);
+  } finally {
+    await page.page.close();
+  }
+});
+
+// highlightFrame, and the highlights of the top frame and of an empty config, each against
+// Chrome's own overlay, pixel for pixel, on a page of their own: it loads the tests' bundle by its
+// URL, so that the overlay loads inspector-overlay.js and accessibility.js from next to it.
+test('highlightFrame and highlightNode draw as Chrome draws them', async () => {
+  assert.ok(env);
+  const p = await openPage(env, [], undefined, { testBundle: true });
+  await p.page.setViewport({ width: 600, height: 400, deviceScaleFactor: 1 });
+  await p.page.evaluate(() => {
+    document.documentElement.style.background = '#fff';
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      `<div id=box style="width:80px;height:30px;margin:10px;background:#eee"></div>
+      <iframe id=f srcdoc="hi" style="display:block;width:200px;height:100px;border:5px solid #888;padding:10px;margin:80px 100px"></iframe>`
+    );
+  });
+  await p.chrome.send('DOM.enable');
+  await p.chrome.send('Overlay.enable');
+  await p.ours.send('Overlay.enable');
+  const frames = () => p.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const shot = async (): Promise<Pixels> => decodePng(new Uint8Array(await p.page.screenshot({ type: 'png' })));
+  const tree = async (side: Side) => (await side.send('Page.getFrameTree')).frameTree;
+  const hide = (side: Side) => side.send('Overlay.hideHighlight');
+  /** Runs `show` on Chrome, then on ours, each followed by hideHighlight: Chrome's pixels, and those that differ. */
+  async function compare(show: (side: Side) => Promise<unknown>) {
+    await frames();
+    const none = await shot();
+    const all = { x: 0, y: 0, width: none.width, height: none.height };
+    await show(p.chrome);
+    await frames();
+    const chrome = await shot();
+    await hide(p.chrome);
+    await show(p.ours);
+    // Ours draws once inspector-overlay.js is loaded.
+    let ours = await shot();
+    for (let i = 0; i < 50 && mismatches(chrome, ours, all, 64); i++) {
+      await frames();
+      ours = await shot();
+    }
+    await hide(p.ours);
+    await frames();
+    return {
+      covered: mismatches(chrome, none, all),
+      missed: mismatches(chrome, ours, all, 64),
+    };
+  }
+  // The frontend's colors (OverlayModel's highlightFrame).
+  const colors = {
+    contentColor: { r: 111, g: 168, b: 220, a: 0.66 },
+    contentOutlineColor: { r: 255, g: 229, b: 153, a: 0.66 },
+  };
+  const child = async (side: Side) => (await tree(side)).childFrames?.[0]?.frame.id ?? '';
+  try {
+    // The owner's content box, outlined, with the label of its border box.
+    const frame = await compare(async side =>
+      side.send('Overlay.highlightFrame', {
+        frameId: await child(side),
+        ...colors,
+      })
+    );
+    assert.ok(frame.covered > 10000, `the frame: Chrome's covers ${frame.covered} pixels`);
+    assert.equal(frame.missed, 0, `the frame: ${frame.missed} of the ${frame.covered} pixels differ`);
+    // An opaque outline, which shows where it lies on the edge.
+    const opaque = await compare(async side =>
+      side.send('Overlay.highlightFrame', {
+        frameId: await child(side),
+        contentColor: { r: 0, g: 0, b: 255, a: 0.3 },
+        contentOutlineColor: { r: 255, g: 0, b: 0 },
+      })
+    );
+    assert.equal(opaque.missed, 0, `the opaque outline: ${opaque.missed} of the ${opaque.covered} pixels differ`);
+    // The top frame's takes the highlight away.
+    const top = await compare(async side => {
+      await side.send('Overlay.highlightNode', {
+        nodeId: await nodeId(side, '#box'),
+        highlightConfig: { contentColor: { r: 255, g: 0, b: 0 } },
+      });
+      await side.send('Overlay.highlightFrame', {
+        frameId: (await tree(side)).frame.id,
+        ...colors,
+      });
+    });
+    assert.equal(top.covered, 0, `the top frame: Chrome's covers ${top.covered} pixels`);
+    assert.equal(top.missed, 0, `the top frame: ${top.missed} pixels differ`);
+    // An empty config: no color given, no label.
+    const empty = await compare(async side =>
+      side.send('Overlay.highlightNode', {
+        nodeId: await nodeId(side, '#box'),
+        highlightConfig: {},
+      })
+    );
+    assert.equal(empty.covered, 0, `an empty config: Chrome's covers ${empty.covered} pixels`);
+    assert.equal(empty.missed, 0, `an empty config: ${empty.missed} pixels differ`);
+  } finally {
+    await p.page.close();
+  }
 });
