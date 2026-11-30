@@ -2,9 +2,10 @@
 
 - 目标：grid 常驻叠加层（Overlay.setShowGridOverlays）与悬停高亮（highlightNode / setInspectMode 的 gridHighlightConfig）的绘制与 Chrome 一致
 - 验收：grid 的对照测试已有 `overlay-drawing.conformance.test.ts`（数据对 `Overlay.getGridHighlightObjectsForTest`、截图对 Chrome、跳过非 grid 与非元素，overlay-drawing 卡建立）；本卡的新差异在那里或新文件里加用例，标签对照数据中的位置字段并做截图比对。`overlay-tools.conformance.test.ts` 已不含 grid，只剩未知节点报错（:71-77 一带）
-- 负责会话：<未领取>
-- 基准版本：<开工时填>（本次读码按 159.0.8154.13、前端 REVISION 3d48567；开工时若已升级，下文行号要重核）
-- 开始：<未开始>　最后更新：2026-11-30（overlay-drawing 收尾时按实现现状更新了字段表与各条「我们」）
+- 状态：进行中
+- 负责会话：overlay-grid（local 会话，worktree overlay-grid-ab6456）
+- 基准版本：159.0.8154.13（前端 REVISION 3d48567）
+- 开始：2026-11-30　最后更新：2026-11-30
 
 ## 复现与截图
 
