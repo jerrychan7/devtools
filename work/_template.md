@@ -2,6 +2,7 @@
 
 - 目标：<一句话：要和 Chrome 的哪种行为一致>
 - 验收：<对照测试文件，全绿即达成>
+- 状态：<未开始 / 进行中 / 待拍板 / 待最终审查>
 - 负责会话：<会话名；一张卡同时只归一个会话写>
 - 基准版本：<开工时 `packages/devtools-frontend/package.json` 的 `chrome` 字段>
 - 开始：<YYYY-MM-DD>　最后更新：<YYYY-MM-DD>
