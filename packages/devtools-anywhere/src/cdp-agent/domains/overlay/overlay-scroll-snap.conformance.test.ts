@@ -4,9 +4,8 @@
 // container's snap areas (the containing block chain's nearest scroll container, shadow trees
 // included, nothing not rendered), the scroll-margin ring and the alignment points.
 //
-// Classic scrollbars are not measured: the test's Chrome hides scrollbars, on both sides. Blink
-// takes the snapport inside them (SnapCoordinator's OverflowClipRect), as the overlay takes it
-// inside clientLeft/clientTop/clientWidth/clientHeight.
+// Chrome is launched showing its scrollbars (Puppeteer hides them by default), which the snapport
+// leaves out, unlike the empty gutters scrollbar-gutter keeps.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
@@ -30,7 +29,7 @@ const STYLE = `<style>body { margin: 0 }
  * its shadow tree (one slotted), with absolute and fixed areas that belong to other containers; a
  * vertical one snapping along its block axis, with calc() in scroll-padding, and one along x; one
  * with no areas; one that does not scroll; one that does not snap; a flex container also shown as
- * flex.
+ * flex, with no scrollbars (the flex overlay does not leave them out yet).
  */
 const PAGE = `<div id=s1 class=c style="left:20px;top:20px;scroll-padding:10px 20%">
   <i style="scroll-snap-align:start"></i><i style="scroll-snap-align:center;margin-left:80px"></i>
@@ -62,11 +61,11 @@ const PAGE = `<div id=s1 class=c style="left:20px;top:20px;scroll-padding:10px 2
 <div id=empty class=c style="left:620px;top:320px;width:100px;height:60px"><i style="scroll-snap-align:none"></i></div>
 <div id=visible class=c style="left:620px;top:420px;width:100px;height:60px;overflow:visible"><i style="scroll-snap-align:start"></i></div>
 <div id=none class=c style="left:620px;top:520px;width:100px;height:60px;scroll-snap-type:none"><i style="scroll-snap-align:start"></i></div>
-<div id=flex class=c style="left:320px;top:560px;width:200px;height:80px;display:flex;gap:10px"><i style="scroll-snap-align:center"></i><i></i></div>`;
+<div id=flex class=c style="left:320px;top:560px;width:200px;height:80px;display:flex;gap:10px;overflow:hidden"><i style="scroll-snap-align:center"></i><i></i></div>`;
 
 setUpAndTearDown(
   async () => {
-    env = await launch();
+    env = await launch([], { ignoreDefaultArgs: ['--hide-scrollbars'] });
     t = await openPage(env, [], undefined, { testBundle: true });
     await t.page.setViewport({ width: 900, height: 700, deviceScaleFactor: 1 });
     await t.page.evaluate(
@@ -271,6 +270,35 @@ test("the root's overlay: the viewport less scroll-padding, every area the viewp
     const { covered, missed } = await compare(persistent(['html']), 1);
     assert.ok(covered > 3000, `Chrome's overlay covers ${covered} pixels`);
     assert.ok(missed < covered / 100, `${missed} of the ${covered} pixels differ`);
+  } finally {
+    await set(false);
+  }
+});
+
+test('the snapport leaves out the scrollbars there are, not the gutters scrollbar-gutter keeps', async () => {
+  const set = (on: boolean) =>
+    t.page.evaluate(on => {
+      for (const el of document.querySelectorAll('.c')) el.classList.toggle('hide', on);
+      if (on)
+        document.body.insertAdjacentHTML(
+          'beforeend',
+          `<div id=bars><style>#bars .c::-webkit-scrollbar { width: 12px; height: 12px; background: #ddd }</style>
+            <div id=g1 class=c style="left:20px;top:20px"><i style="scroll-snap-align:start"></i></div>
+            <div id=g2 class=c style="left:320px;top:20px;direction:rtl"><i style="scroll-snap-align:start"></i></div>
+            <div id=g3 class=c style="left:620px;top:20px;overflow:auto;scrollbar-gutter:stable"><i style="scroll-snap-align:start"></i></div>
+            <div id=g4 class=c style="left:20px;top:300px;overflow:auto;scrollbar-gutter:stable both-edges"><i style="scroll-snap-align:start"></i></div>
+            <div id=g5 class=c style="left:320px;top:300px;overflow:auto;scrollbar-gutter:stable both-edges;direction:rtl"><i style="scroll-snap-align:start;height:300px"></i></div>
+            <div id=g6 style="position:absolute;left:620px;top:300px;width:200px;height:150px;border:5px solid #ccc;overflow:scroll;scroll-snap-type:both mandatory;scroll-padding:10%"><i style="scroll-snap-align:end"></i></div></div>`
+        );
+      else document.getElementById('bars')?.remove();
+    }, on);
+  await set(true);
+  try {
+    for (const selector of ['#g1', '#g2', '#g3', '#g4', '#g5', '#g6']) {
+      const { covered, missed } = await compare(persistent([selector]), 1);
+      assert.ok(covered > 500, `${selector}: Chrome's overlay covers ${covered} pixels`);
+      assert.ok(missed < covered / 100, `${selector}: ${missed} of the ${covered} pixels differ`);
+    }
   } finally {
     await set(false);
   }

@@ -20,7 +20,10 @@ export interface Env {
  * leaves pages the window's size and the screen's scale factor, rather than Puppeteer's 800 × 600
  * at 1.
  */
-export async function launch(args: string[] = [], options: { defaultViewport?: null } = {}): Promise<Env> {
+export async function launch(
+  args: string[] = [],
+  options: { defaultViewport?: null; ignoreDefaultArgs?: string[] } = {}
+): Promise<Env> {
   const server = await startServer(0);
   let browser: Browser;
   try {
