@@ -243,10 +243,17 @@ export const LAYER_STYLE = (zIndex: number) =>
   margin:0!important;padding:0!important;border:0!important;overflow:visible!important;
   background:transparent!important;pointer-events:none!important;z-index:${zIndex}!important`;
 
+/** The clip-path each element was given last, as written. */
+const clipped = new WeakMap<HTMLElement, string>();
+
 /** Sets an element of ours' clip-path, inline and important as the rest of its style; none for ''. */
 export function clipTo(el: HTMLElement, path: string): void {
-  if (el.style.getPropertyValue('clip-path') !== (path || 'none'))
-    el.style.setProperty('clip-path', path || 'none', 'important');
+  const value = path || 'none';
+  // Against what was written last, not what the style reads back (serialized otherwise: numbers,
+  // spaces): no write each frame.
+  if (clipped.get(el) === value) return;
+  clipped.set(el, value);
+  el.style.setProperty('clip-path', value, 'important');
 }
 
 /**
