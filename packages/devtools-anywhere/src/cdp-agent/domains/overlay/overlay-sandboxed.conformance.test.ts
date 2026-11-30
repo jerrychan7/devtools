@@ -307,6 +307,19 @@ test("a sandboxed iframe's persistent overlays are drawn on the page, past its e
   const missed = mismatches(chrome, ours, all, 48);
   assert.ok(covered > 2000, `Chrome's overlays cover ${covered} pixels`);
   assert.ok(missed < covered / 50, `${missed} of the ${covered} pixels Chrome's overlays cover differ`);
+  // Each container's overlay on its own, so that one missing is not lost among the others' pixels:
+  // its box in the iframe (sandboxed-overlays.html), placed by the iframe (at 0, 54), 6px around.
+  const boxes = { grid: [20, 10, 160, 80], flex: [220, 10, 150, 60], container: [20, 120, 160, 60] };
+  for (const [name, [x = 0, y = 0, w = 0, h = 0]] of Object.entries({
+    ...boxes,
+    snap: [220, 120, 150, 80],
+    wide: [300, 230, 200, 40],
+  })) {
+    const box = { x: x - 6, y: y + 54 - 6, width: w + 12, height: h + 12 };
+    const c = mismatches(chrome, none, box);
+    const m = mismatches(chrome, ours, box, 48);
+    assert.ok(c > 50 && m < c / 10, `#${name}: ${m} of the ${c} pixels Chrome's overlay covers differ`);
+  }
 });
 
 /** Only the iframe's #iso isolated, its mask `mask`. */
@@ -347,8 +360,23 @@ test("a sandboxed iframe's isolated element masks the whole page, as in Chrome",
     return shot(side);
   });
   const all = { x: 0, y: 0, width: chrome.width, height: chrome.height };
+  // The mask, all over the page, the iframe's area and beyond it alike.
+  for (const [x, y] of [
+    [5, 5],
+    [790, 490],
+    [600, 100],
+    [200, 200],
+  ] as const)
+    for (const [side, pixels] of [
+      ['chrome', chrome],
+      ['ours', ours],
+    ] as const) {
+      const i = (y * pixels.width + x) * 4;
+      assert.deepEqual(Array.from(pixels.data.slice(i, i + 3)), [40, 40, 40], `${side} at ${x}, ${y}`);
+    }
+  // What differs: Chrome's handles are 20px wide, ours 16px (overlay-others card), about 400 pixels.
   const missed = mismatches(chrome, ours, all, 48);
-  assert.ok(missed < 2000, `${missed} pixels differ`);
+  assert.ok(missed < 800, `${missed} pixels differ`);
 });
 
 /** Rounded paths and points: Blink's are floats of layout units, ours of the CSSOM. */
@@ -392,43 +420,49 @@ test("a bad id among a sandboxed iframe's nodes fails the command and changes no
   const act = async (side: MergedSide, drawn: (side: MergedSide) => Promise<unknown>) => {
     await side.send('Overlay.enable');
     const { flex, grid } = await childNodeIds(side, 'flex', 'grid');
+    const blank = await shot(side);
     const config = { containerBorder: { color: GREEN } };
     await side.send('Overlay.setShowFlexOverlays', {
       flexNodeHighlightConfigs: [{ nodeId: flex, flexContainerHighlightConfig: config }],
     });
-    const before = await drawn(side);
+    await drawn(side);
+    const before = await shot(side);
     const reply = await side.send('Overlay.setShowFlexOverlays', {
       flexNodeHighlightConfigs: [
         { nodeId: grid, flexContainerHighlightConfig: config },
         { nodeId: 987654, flexContainerHighlightConfig: config },
       ],
     });
-    return { reply, unchanged: (await drawn(side)) === before };
+    await drawn(side);
+    const all = { x: 0, y: 0, width: blank.width, height: blank.height };
+    return {
+      reply,
+      drawn: mismatches(before, blank, all) > 200,
+      unchanged: mismatches(await shot(side), before, all, 48) === 0,
+    };
   };
-  const expected = await run(chromeOverlays, side =>
-    act(side, async s => {
-      await settle(s);
-      return Buffer.from(await s.screenshot()).toString('base64');
-    })
-  );
-  const actual = await run(oursOverlays, side => act(side, async s => JSON.stringify(await oursDrawnAtLeast(s, 1))));
+  const expected = await run(chromeOverlays, side => act(side, settle));
+  const actual = await run(oursOverlays, side => act(side, s => oursDrawnAtLeast(s, 1)));
   assert.deepEqual(actual, expected);
-  assert.deepEqual(expected, { reply: 'Could not find node with given id', unchanged: true });
+  assert.deepEqual(expected, { reply: 'Could not find node with given id', drawn: true, unchanged: true });
 });
 
 test("a sandboxed iframe's persistent overlays go when it reloads, as in Chrome", async () => {
-  // Chrome's screenshot after the reload is the page's without overlays (measured); ours draws nothing.
-  const calls = await run(oursOverlays, async side => {
-    await showAll(side);
-    await oursDrawnAtLeast(side, 5);
+  const reload = async (side: MergedSide, drawn: (side: MergedSide) => Promise<unknown>) => {
+    const blank = await shot(side);
+    await showAll(side, null);
+    await drawn(side);
+    const shown = await shot(side);
     await side.send('Runtime.evaluate', { expression: 'location.reload()', contextId: await childContext(side) });
-    for (let i = 0; i < 100; i++) {
-      await settle(side);
-      if (!(await oursDrawn(side)).length) break;
-    }
-    return oursDrawn(side);
-  });
-  assert.deepEqual(calls, []);
+    await new Promise(r => setTimeout(r, 1500));
+    await settle(side);
+    const all = { x: 0, y: 0, width: blank.width, height: blank.height };
+    return { shown: mismatches(shown, blank, all) > 2000, left: mismatches(await shot(side), blank, all, 48) };
+  };
+  const expected = await run(chromeOverlays, side => reload(side, settle));
+  const actual = await run(oursOverlays, side => reload(side, s => oursDrawnAtLeast(s, 5)));
+  assert.deepEqual(expected, { shown: true, left: 0 });
+  assert.deepEqual(actual, expected);
 });
 
 test("the grid and flex parts of a sandboxed iframe's node's highlight are Blink's, in the page's viewport", async () => {

@@ -237,4 +237,7 @@ test("getBoxModel and getContentQuads of a zoomed sandboxed frame's node are Chr
   const chrome = await read(await chromeSide(env, { zoom: '2' }));
   const ours = await read(await oursSide(env, { zoom: '2' }));
   assert.deepEqual(ours, chrome);
+  // Divided: within the iframe's unzoomed 400px, not the 800px it is shown at.
+  const [content] = chrome.boxes;
+  assert.ok(Array.isArray(content) && Math.max(...content.map(Number)) <= 400, JSON.stringify(content));
 });
