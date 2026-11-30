@@ -65,7 +65,7 @@ const FRAME_STYLE = (zIndex: number) =>
     mask: 'none',
     zoom: '1',
     'pointer-events': 'none',
-    'z-index': String(zIndex - 1),
+    'z-index': String(zIndex),
   })
     .map(([property, value]) => `${property}:${value}!important`)
     .join(';');
@@ -135,9 +135,10 @@ export class OverlayDrawing {
       frame.tabIndex = -1;
       frame.inert = true;
       frame.style.cssText = FRAME_STYLE(this.zIndex);
-      // Last, so that the page's own iframes keep their indexes in `frames`; one below the
-      // highlight's z-index, which goes above it wherever that is.
-      document.documentElement.append(frame);
+      // After the page's own iframes, which keep their indexes in `frames`, and before the
+      // highlight's layer, which goes above it at the same z-index.
+      const root = document.documentElement;
+      root.insertBefore(frame, root.querySelector(`:scope > [${OWN_ATTRIBUTE}="overlay"]`));
       this.frame = frame;
       this.drawn = '';
     }
@@ -162,6 +163,9 @@ export class OverlayDrawing {
     } catch {
       // The package would not install (a global it needs is gone, say): tried again a while
       // after, as a failed load is, rather than on every frame.
+      // The iframe goes too: half installed, it would not be installed again.
+      this.frame?.remove();
+      this.frame = null;
       this.module = null;
       this.failed = performance.now();
       return;

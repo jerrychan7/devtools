@@ -29,6 +29,13 @@ const PAGE = `<style>
 <div id=a style="position:absolute;left:250px;top:250px;display:flex;width:200px;height:120px">
   <b style="height:10px;width:30px;align-self:flex-start"></b><b style="height:10px;width:30px;align-self:flex-end"></b>
   <b style="height:100px;width:30px"></b><b style="width:0;height:0"></b></div>
+<div id=rtl dir=rtl style="position:absolute;left:600px;top:250px;display:flex;flex-wrap:wrap;width:150px;gap:4px">
+  <b style="width:60px">1</b><b style="width:60px">2</b><b style="width:60px">3</b></div>
+<div id=n style="position:absolute;left:600px;top:330px;display:flex;width:150px"><b style="width:60px">1</b><b
+  style="width:60px;margin-left:-20px">2</b></div>
+<div id=v style="position:absolute;left:780px;top:250px;display:flex;flex-direction:column;flex-wrap:wrap;
+  writing-mode:vertical-rl;width:100px;height:60px"><b style="width:40px">1</b><b style="width:40px">2</b><b
+  style="width:40px">3</b></div>
 <iframe id=fr style="position:absolute;left:420px;top:320px;width:300px;height:200px;border:4px solid;padding:6px"
   srcdoc="<body style=margin:0><div id=ig style='display:grid;grid-template-columns:50px 70px;grid-template-rows:30px 30px;gap:5px;margin:7px'><i>a</i></div>"></iframe>`;
 
@@ -181,8 +188,8 @@ test('the grid data is what Blink gives Chrome: in the page, rotated, zoomed, in
 });
 
 test('the flex data is what Blink gives Chrome: lines, items, axes, gaps', async () => {
-  // Wrapping; a column; one line of items aligned apart, one of them empty.
-  for (const id of ['f', 'c', 'a']) {
+  // Wrapping; a column; items aligned apart, one empty; right to left; a negative margin; vertical.
+  for (const id of ['f', 'c', 'a', 'rtl', 'n', 'v']) {
     const [node = 0] = await nodeIds(t.chrome, [id]);
     const { highlight } = await t.chrome.send('Overlay.getHighlightObjectForTest', { nodeId: node });
     const chrome: unknown = Reflect.get(highlight, 'flexInfo')?.[0];

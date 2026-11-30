@@ -155,15 +155,13 @@ export function boxModel(el: Element): Protocol.DOM.BoxModel {
  */
 export function borderBoxToTop(el: Element): { m: DOMMatrix; width: number; height: number } {
   const rect = el.getBoundingClientRect();
-  // Untransformed: placed by its bounds, scaled from its layout size where CSS zoom scales it
-  // (its computed lengths are not zoomed).
-  const sx = isHtmlElement(el) && el.offsetWidth > 1 ? rect.width / el.offsetWidth : 1;
-  const sy = isHtmlElement(el) && el.offsetHeight > 1 ? rect.height / el.offsetHeight : 1;
-  const k = (v: number) => (Math.abs(v - 1) > 0.02 ? v : 1);
+  // Untransformed: placed by its bounds, scaled by its CSS zoom (its computed lengths are not zoomed).
+  const zoom = Reflect.get(el, 'currentCSSZoom');
+  const k = typeof zoom === 'number' && zoom > 0 ? zoom : 1;
   const layout = transformedLayout(el, rect) ?? {
-    m: new DOMMatrix().translate(rect.left, rect.top).scale(k(sx), k(sy)),
-    width: rect.width / k(sx),
-    height: rect.height / k(sy),
+    m: new DOMMatrix().translate(rect.left, rect.top).scale(k, k),
+    width: rect.width / k,
+    height: rect.height / k,
   };
   const frame = frameToTop(el.ownerDocument);
   return frame ? { ...layout, m: frame.multiply(layout.m) } : layout;
