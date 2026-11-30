@@ -41,9 +41,9 @@
 | | `….resizerHandleColor` | 忽略（Chrome 叠加层的 JS 也没用到） | `tools.ts:233-277` |
 | | `….maskColor` | 支持 | `tools.ts:241-245` |
 | `setShowHinge` | `hingeConfig`（可选，不给即隐藏） | 支持 | `tools.ts:417-423` |
-| | `hingeConfig.rect`（`DOM.Rect`：x、y、width、height；必填） | 支持：有负数报「Invalid hinge rectangle.」（有对照测试）；宽或高为 0 什么也不画；缺了不报错，之后重画循环抛错 | `tools.ts:418-421, 330-338` |
-| | `hingeConfig.contentColor`（缺省深色） | 部分：给了才填，缺省不填 | `tools.ts:335` |
-| | `hingeConfig.outlineColor`（缺省透明） | 支持，1px | `tools.ts:336` |
+| | `hingeConfig.rect`（`DOM.Rect`：x、y、width、height；必填） | 支持：缺 `rect`、缺字段或类型不对，按 -32602 报 Chrome 的反序列化错误；取整后有负数报「Invalid hinge rectangle.」（-32602）；宽或高为 0 照样描边（均有对照测试，overlay-errors 已修） | `tools.ts` 的 `checkHinge`、`drawHinge` |
+| | `hingeConfig.contentColor`（缺省深色） | 支持：缺省 rgb(38,38,38)，同 Chrome（像素对照） | `tools.ts` 的 `drawHinge` |
+| | `hingeConfig.outlineColor`（缺省透明） | 支持：2px，跨在边线上，同 Chrome（像素对照） | `tools.ts` 的 `drawHinge` |
 | `setShowDisplayCutout` | `displayCutoutConfig`（可选，不给即隐藏） | 支持 | `tools.ts:424-428` |
 | | `….rect`（必填） | 支持；circle 不用它；有负数报错（有对照测试） | `tools.ts:181-216` |
 | | `….shape`（pill、notch、circle、rectangle；必填） | 支持；未知形状、缺参数的报错同 Chrome（有对照测试） | `tools.ts:217-224` |
@@ -51,20 +51,30 @@
 | | `….upperRadius`、`….lowerRadius` | 支持（notch，路径自拟） | `tools.ts:199-208` |
 | | `….cx`、`….cy`、`….radius` | 支持（circle，按视口坐标） | `tools.ts:194-198` |
 | | `….contentColor`（缺省黑） | 支持 | `tools.ts:184` |
-| `setShowWindowControlsOverlay` | `windowControlsOverlayConfig`（可选；`showCSS`、`selectedPlatform`、`themeColor` 都必填） | 未注册 | `agent/core/session.ts:177` |
+| `setShowWindowControlsOverlay` | `windowControlsOverlayConfig`（可选；`showCSS`、`selectedPlatform`、`themeColor` 都必填） | 部分：校验必填与类型（-32602），结束当前高亮与审查模式，返回成功，同 Chrome；不画标题栏（已记 roadmap，留给绘制层） | `overlay.ts` 的 `setShowWindowControlsOverlay`、`checkWindowControls` |
 | `highlightFrame`（协议标为 deprecated） | `frameId` | 支持：未知报「Invalid frame id」（有对照测试）；顶层 frame 什么也不画 | `overlay.ts:296-307, 442-454` |
 | | `contentColor` | 支持 | `overlay.ts:451` |
 | | `contentOutlineColor` | 支持：1px CSS outline，画在盒外 | `overlay.ts:161-162, 176-181` |
-| `highlightNode`、`setInspectMode` | `highlightConfig.containerQueryContainerHighlightConfig` | 忽略 | `overlay.ts:150-174` |
+| `highlightNode`、`setInspectMode` | `highlightConfig.containerQueryContainerHighlightConfig` | 忽略（Styles 面板悬停容器链接时发；容器虚线框已记 roadmap，留给绘制层） | `overlay.ts:150-174` |
 | `disable` | — | 清掉上面全部常驻层 | `overlay.ts:433-438`，`tools.ts:381-386` |
-| `DOM.getContainerForNode`（`pdl/DOM.pdl:775-785`） | `nodeId`、`containerName`、`physicalAxes`、`logicalAxes`、`queriesScrollState`、`queriesAnchored` | 未注册（前端 Styles 面板会调） | `agent/core/session.ts:177` |
+| `DOM.getContainerForNode`（`pdl/DOM.pdl:775-785`） | `nodeId`、`containerName`、`physicalAxes`、`logicalAxes`、`queriesScrollState`、`queriesAnchored` | 支持：与 Chrome 159 实测一致（有对照测试，含并入的沙箱 iframe），overlay-errors 已做 | `agent/core/style/container-query.ts` 的 `containerFor`，`agent/domains/dom/dom.ts` 的 `getContainerForNode` |
 | `DOM.getQueryingDescendantsForContainer`（`pdl/DOM.pdl:787-795`） | `nodeId` | 未注册（前端不调） | 同上 |
 
 ## 差异
 
 容器查询、scroll-snap、刘海、并入沙箱 iframe 的差异已拆到各自卡片；本卡的「复现与截图」「协议字段对照」暂留作各卡共用参考。
 
-「容器查询：Styles 面板的容器框」「铰链」「窗口控件叠加层」三条现在就会报错，已移到卡片 overlay-errors（用户 2026-11-30）。
+「容器查询：Styles 面板的容器框」「铰链」「窗口控件叠加层」三条已由 overlay-errors 卡修完（2026-11-30，卡已删）：报错和停摆都已消除；剩下的绘制（WCO 标题栏、`highlightNode` 的容器虚线框）记在 roadmap「Window controls overlay and container outline」，留给绘制层。
+
+### Overlay 未 enable 时的工具命令
+- Chrome：159.0.8154.13 实测：未 `Overlay.enable` 时 `setShowWindowControlsOverlay` 报「Overlay must be enabled before a tool can be shown」。源码：`third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc` 的 `SetInspectTool`（1890 行起）返回 `InvalidRequest`（-32600）；`highlightNode`、`highlightRect`、`highlightQuad`、`setInspectMode` 等经它的命令应同样报错，待实测
+- 我们：Overlay 域不记 enable 状态（`overlay.ts` 的 `enable: () => {}`），这些命令未 enable 也照常执行
+- 用户可感知：前端总是先 enable，看不到；只有直接发 CDP 的脚本会发现我们不报错
+- 能否做、成本：能，小（记 enabled 标志，经 `SetInspectTool` 的命令先查；估计 10–20 行，加对照测试）
+- 做错的代价：低，可改回；若前端有命令在 enable 之前发，会引入新报错，先实测
+- 推荐：做，理由：协议语义对齐，成本小
+- 处理：待定（overlay-errors 发现，不在其范围内）
+- 决定：
 
 以下差异都还没有实测。「我们」是 2026-11-30 读代码得出的现状；「Chrome」只写源码里能确定的部分：叠加层页面的绘制 JS（`io/`）和前端发什么（`fe/`），由 C++ 决定的标「待对照源码」，实际表现一律「<待实测>」。「容器查询：标出被查询的后代」和「并入的沙箱 iframe 里的常驻叠加层」来自 roadmap；原来笼统的「scroll-snap、隔离、铰链、刘海、框架的细节」拆成了下面各条；其余是读代码新发现的。「能否做、成本」里的行数都是估计，「推荐」是实测前的初步意见。
 
