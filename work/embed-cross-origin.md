@@ -6,9 +6,10 @@
   - 做：下列全绿即达成：`embed-oopif.conformance.test.ts` 的 `ours:` 端到端（子目标、DOM `frameId`、`DOM.getFrameOwner`）；`packages/devtools-anywhere/src/frame-links/frame-links.test.ts` 新增 embed 用例（单个跨域 embed 链接、被 ping 后重链、移动后换 frame id、同一文档两个跨域 embed 时都不链接）；`packages/devtools-anywhere/src/cdp-agent/domains/dom/dom-oopif-scroll.conformance.test.ts` 的 embed 版；`packages/devtools-anywhere/src/cdp-agent/domains/input/input-oopif.conformance.test.ts` 的 embed 与 `<object>` 按下聚焦（差异 4）
   - 写进 limitations：上面的 `chrome:` 测试全绿，limitations 与 roadmap 中英文已同步
   - 差异 3：`packages/devtools-anywhere/src/cdp-agent/core/frames/frames-shadow.conformance.test.ts` 加 shadow 树里的同域 `<embed>`
-- 负责会话：<未领取>
-- 基准版本：<开工时填>（本轮读代码时 `chrome` 为 159.0.8154.13，前端 REVISION 3d485675；Q1–Q8 在 159.0.8154.13 实测）
-- 开始：<未开始>　最后更新：2026-11-30
+- 状态：进行中
+- 负责会话：embed-cross-origin（worktree `embed-cross-origin-5523a5`）
+- 基准版本：159.0.8154.13（本轮读代码时 `chrome` 为 159.0.8154.13，前端 REVISION 3d485675；Q1–Q8 在 159.0.8154.13 实测）
+- 开始：2026-11-30　最后更新：2026-11-30
 
 ## 复现与截图
 
@@ -66,8 +67,8 @@
 - 能否做、成本：部分能（「方案评估」B）：每个文档至多一个跨域 embed 时可以确定认出；多个时，页面 JS 没有不扰动页面的确定办法（A、C–E）。改动都在 bundle，不涉及探针体积；量中等：`parent.ts` 的 hello 与 ping、`contentWindowOf` 取认出的窗口、`input.ts` 按下聚焦，加两源测试页与对照测试
 - 做错的代价：认错高：A 文档嫁接到 B 元素下，输入按 B 的位置送进 A，滚动和高亮落在错的元素上，而且静默；代码可回退。只写 limitations 的代价低，日后可改
 - 推荐：做 B（含 ping 未认领窗口），多候选与 shadow 树里的不链接并写进 limitations；不做 A。实测后 B 的前提成立：Q4 `window[i] === event.source`，Q5 `window[i]` 不含 shadow 树里的 frame；A 被 Q4 否定（解析器插入时 `window[i]` 顺序与文档顺序不同）。Q6：图片、`display:none`、无 `src`/`type`、未显示的回退 embed 没有窗口，可剔出候选；PDF embed 有窗口但不 hello，留作候选（只会拒绝）。Q7：有 `name` 的 embed 可用 D 作加试
-- 处理：待拍板（部分支持是产品取舍；Q1、Q4、Q5 已实测）
-- 决定：
+- 处理：按推荐做 B
+- 决定：做 B（主会话 2026-11-30 定）：唯一候选时认出并链接；多候选、shadow 树里的不链接，写进 limitations；不做 A
 
 ### 2. 跨域 `<embed>` 里的 `scrollIntoViewIfNeeded` 不滚动父页
 - Chrome（实测 Q2）：与 iframe 相同，子页滚动且继续滚动父页（父 `scrollY` 0→888，子 0→1822）
