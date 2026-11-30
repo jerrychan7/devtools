@@ -1,6 +1,6 @@
 # overlay-others
 
-- 目标：容器查询、scroll-snap、隔离、铰链、刘海（display cutout）、窗口控件（Window Controls Overlay）、框架叠加层与 Chrome 一致；并入的沙箱 iframe 也能显示常驻叠加层。grid、flex 的绘制归 overlay-grid、overlay-flex 两张卡
+- 目标：隔离模式、框架高亮（`highlightFrame`）与 Chrome 一致，并统一三张叠加层卡共用的绘制代码。已拆出：overlay-container-query、overlay-scroll-snap、overlay-device、overlay-merged-frames（用户 2026-11-30）；报错类在 overlay-errors；grid、flex 在各自卡片
 - 验收：`packages/devtools-anywhere/src/cdp-agent/domains/overlay/` 下的对照测试全绿（文件名为建议，实测时可调）：新建 `overlay-container-query.conformance.test.ts`、`overlay-scroll-snap.conformance.test.ts`、`overlay-isolation.conformance.test.ts`、`overlay-device.conformance.test.ts`（铰链、刘海、窗口控件）；扩充 `overlay-tools.conformance.test.ts`（框架、共用绘制）与 `overlay-sandboxed.conformance.test.ts`（并入沙箱 iframe 的常驻叠加层）
 - 负责会话：<未领取>
 - 基准版本：<开工时填>（本轮读代码时：`chrome` 159.0.8154.13，前端 `REVISION` 3d48567555b6）
@@ -62,53 +62,11 @@
 
 ## 差异
 
+容器查询、scroll-snap、刘海、并入沙箱 iframe 的差异已拆到各自卡片；本卡的「复现与截图」「协议字段对照」暂留作各卡共用参考。
+
 「容器查询：Styles 面板的容器框」「铰链」「窗口控件叠加层」三条现在就会报错，已移到卡片 overlay-errors（用户 2026-11-30）。
 
 以下差异都还没有实测。「我们」是 2026-11-30 读代码得出的现状；「Chrome」只写源码里能确定的部分：叠加层页面的绘制 JS（`io/`）和前端发什么（`fe/`），由 C++ 决定的标「待对照源码」，实际表现一律「<待实测>」。「容器查询：标出被查询的后代」和「并入的沙箱 iframe 里的常驻叠加层」来自 roadmap；原来笼统的「scroll-snap、隔离、铰链、刘海、框架的细节」拆成了下面各条；其余是读代码新发现的。「能否做、成本」里的行数都是估计，「推荐」是实测前的初步意见。
-
-### 容器查询：标出被查询的后代
-- Chrome：<待实测>。源码：`io/highlight_container_query.ts:20-36` 先描容器框（线宽 2），再给 `queryingDescendants` 里每个后代按 `descendantBorder` 描框（线宽 1）；哪些后代算「被查询」、框取哪个盒，由 C++ 决定，待对照源码。另要测：对非容器元素画不画
-- 我们：只描容器自己，`descendantBorder` 整个忽略（`overlay/tools.ts:138-143`）。协议里含义相同的 `DOM.getQueryingDescendantsForContainer`（`pdl/DOM.pdl:787-795`）也没注册，前端不调它
-- 用户可感知：入口是 Elements 面板的 container 徽章，前端两项都给（LayoutLine 色虚线，`fe/core/sdk/OverlayPersistentHighlighter.ts:246-257`）；我们只画出容器一个框。与 Chrome 的差别 <待实测>
-- 能否做、成本：能（估计 100–200 行加测试）。`agent/core/style/container-query.ts` 已能为元素找容器（`findContainer`，101 行，未导出）、判断条件（`containerMatches`，318 行）：遍历样式表里的 @container 规则，取命中其选择器的后代，找各自的容器，等于本容器的就描。结果要缓存到样式表或 DOM 变化时再算，否则每帧都算（`overlay/tools.ts:355`）。不进探针
-- 做错的代价：低，只影响绘制，可改回
-- 推荐：做，理由：徽章入口常用，前端已给出后代的样式；同一套逻辑顺带实现 `DOM.getQueryingDescendantsForContainer`
-- 处理：<待定>
-- 决定：
-
-### scroll-snap：margin 填充、snap area 描边与 snapport 线型
-- Chrome：<待实测>。源码 `io/highlight_scroll_snap.ts`：先用 `scrollPaddingColor` 填 padding box，再以 destination-out 擦掉 snapport（104-115 行）；每个 snap area 用 `scrollMarginColor` 填 `path`、按 `snapAreaBorder` 描 `path`，再擦掉 `borderBox`（117-135 行），所以 margin 色只剩 border box 外的一圈；snapport 描边不传线型，总是实线（152-157 行）；这几处描边线宽 2（`io/highlight_common.ts:276-298`）。destination-out 会连同先画在同一画布上的其他叠加层一起擦掉。`io/debug/tool_persistent_scroll_snap.html:32` 的样例数据里 `path` 比 `borderBox` 四边各大 25px（即 border box 加 scroll-margin）；三条路径实际怎么算由 C++ 决定，待对照源码
-- 我们：margin 色铺满整个「border box + scroll-margin」，不挖空（`overlay/tools.ts:170-176`）；`snapAreaBorder` 描在 border box 上（177 行）；snapport 照 `pattern` 画虚线（165 行）；scroll-padding 用两段反向子路径挖空（158-164 行），只挖自己
-- 用户可感知：入口是 Elements 面板的 scroll-snap 徽章，前端给 Margin 色的 `scrollMarginColor`、虚线的 `snapAreaBorder`（`fe/core/sdk/OverlayPersistentHighlighter.ts:125-136`）；我们每个 snap 子项整块盖着 margin 色，虚线贴着子项。与 Chrome 的差别 <待实测>
-- 能否做、成本：能，小（估计 10–20 行）：margin 区挖掉 border box，描边移到外框，snapport 固定实线
-- 做错的代价：低
-- 推荐：做，理由：徽章入口常用，改动小
-- 处理：<待定>
-- 决定：
-
-### scroll-snap：对齐点
-- Chrome：<待实测>。源码：`io/highlight_scroll_snap.ts:25-102, 137-150`：每个 snap area 按 `alignInline`、`alignBlock`（start、center、end）在边的中点或中心画一个蓝点（外圈半径 6、描 5px 白边，内圈半径 4、填 #4585f6；落在边上的画半圆）；对齐值由 C++ 传来
-- 我们：不画（`overlay/tools.ts:145-179` 没有这部分）
-- 用户可感知：<待实测>
-- 能否做、成本：能，小（估计 30–50 行）：读 `scroll-snap-align` 的计算值（一值，或 block、inline 两值）
-- 做错的代价：低
-- 推荐：做
-- 处理：<待定>
-- 决定：
-
-### scroll-snap：snapport 与 snap area 的取法
-- Chrome：<待实测>。snapport 扣不扣滚动条、哪些后代算 snap area、百分比的 scroll-padding 怎么算，由 C++ 决定，待对照源码；`io/debug/tool_persistent_scroll_snap.html:32` 的样例里有 snap area 画在 snapport 之外（滚出可视区的子项也画）。另要测：对非 snap 容器画不画
-- 我们：
-  - snapport = padding box 减 scroll-padding（`overlay/tools.ts:151-157`）；padding box 是 border box 减边框（`agent/domains/dom/dom.ts:157-178`），滚动条占的地方算在里面
-  - scroll-padding 只用 `parseFloat` 读（`overlay/tools.ts:27`），百分比当成 px
-  - snap area 取 `el.querySelectorAll('*')` 中 `scroll-snap-align` 不为 none 的（166-168 行）：嵌套滚动容器自己的子项也算进来，shadow root 里的不算，`display: none` 的也画（盒为 0，带 scroll-margin 时在左上角画一小块）
-  - 常驻层每帧重画（355 行），即每帧对容器的所有后代取一次计算样式，大容器上开销明显
-- 用户可感知：<待实测>
-- 能否做、成本：能（估计 30–60 行）：只收最近滚动容器是本元素的后代，穿透 shadow root，百分比按容器尺寸换算，扣掉滚动条；后代列表缓存起来
-- 做错的代价：低
-- 推荐：做
-- 处理：<待定>
-- 决定：
 
 ### 隔离模式
 - Chrome：<待实测>。源码：`io/highlight_isolated_element.ts:33-71`：整张画布铺 `maskColor`，再 `clearRect` 挖出 (currentX, currentY, currentWidth, currentHeight)；三条 resizer 路径填 `resizerColor`；`resizerHandleColor` 在这段 JS 里没有用到。拖动：新宽高为 `Math.round(起始值 + 位移)`（`io/drag_resize_handler.ts:123-141`），以 px 发回后端（`io/tool_persistent.ts:41-48`）；松开鼠标或触发 mouseout（离开画布）即结束（`io/drag_resize_handler.ts:103-117`）。resizer 的位置大小、currentWidth 取哪个盒、后端怎么写回样式，由 C++ 决定，待对照源码
@@ -125,16 +83,6 @@
 - 处理：<待定>
 - 决定：
 
-### 刘海（display cutout）
-- Chrome：<待实测>。绘制在 C++，待对照源码。参数校验已有对照测试（`overlay/overlay-tools.conformance.test.ts:117-131`）
-- 我们：四种形状自己画（`overlay/tools.ts:181-209`）：`circle` 只用 cx、cy、radius，不看 `rect`，cx、cy 当视口坐标；`notch` 的路径（上肩外弯、下角圆）是自拟的；缺省黑色，同协议（`pdl/Overlay.pdl:262`）
-- 用户可感知：前端用不到。设备模式只在 `hostConfig.devToolsMobileSafeAreaEmulation.enabled` 时发带配置的命令（`fe/models/emulation/DeviceModeModel.ts:1012-1022, 1024-1027`），托管模式的 host config 没有这一项（`fe/core/host/InspectorFrontendHostStub.ts:386-398`），我们的入口也不改它（`packages/devtools-frontend/src/anywhere_app/anywhere_app.ts`），所以前端只发 `setShowDisplayCutout({})`。只有直接发 CDP 的脚本看得到
-- 能否做、成本：能，小（估计 20–40 行，几何照实测改）
-- 做错的代价：低
-- 推荐：推迟到 roadmap，理由：前端无入口；实测若差别明显再顺手改
-- 处理：<待定>
-- 决定：
-
 ### 框架（highlightFrame）
 - Chrome：<待实测>（C++，待对照源码）。早先实测（提交 915d7b39 的说明，版本未记）：顶层 frame 什么也不画；未知 id 报「Invalid frame id」（有对照测试，`overlay/overlay-tools.conformance.test.ts:115`）。要测：带不带信息标签；对顶层 frame 调用时清不清已有的高亮；outline 的线宽和位置。叠加层 JS 一侧：有 `elementInfo` 才画标签（`io/tool_highlight.ts:185-186`），路径描边线宽 2（`io/tool_highlight.ts:151` 调 `io/highlight_common.ts:276-298`）
 - 我们：给 owner 元素的 content box 填色（另三个盒透明），content outline 用 1px 的 CSS outline，画在盒外（`overlay/overlay.ts:176-181`）；不带标签（442-454 行没给 `showInfo`）；顶层 frame 什么也不画，但之前的高亮也不清（446 行只在有 owner 时画）。协议已把它标为 deprecated（`pdl/Overlay.pdl:363-374`）
@@ -143,23 +91,6 @@
 - 做错的代价：低
 - 推荐：做，实测后对齐
 - 处理：<待定>
-- 决定：
-
-### 并入的沙箱 iframe 里的常驻叠加层
-- Chrome：<待实测>。要测：画不画；画在 iframe 边界之外还是被 iframe 裁掉（现有注释说 Chrome 把这种 iframe 里节点的 highlightNode 画在页面上、可越出 iframe 边，`overlay/overlay.ts:409-412`）
-- 我们：
-  - `elements()` 跳过属于并入 iframe 的节点 id，命令照样成功，什么也不画（`overlay/tools.ts:362-373`）
-  - Overlay 域只把 enable、disable、setInspectMode、hideHighlight 扇出给 iframe 的代理（`overlay/overlay.ts:281-283`），`setShow*` 不转
-  - 就算转过去，iframe 代理自己的节点 id 从 ns×2^32 起（`agent/core/nodes/nodes.ts:128-133`），`ownerOfId` 只看数值（`agent/core/frames/merged-frames.ts:64-75`），它的 `elements()` 也会把自己的节点当成别人的跳过
-  - grid、flex 同样如此；overlay-grid、overlay-flex 两卡已写明这一条归本卡
-- 用户可感知：页面的 `data-frame-origins` 含 `sandboxed` 时，Elements 面板里沙箱 iframe 中元素的 grid、flex、container、scroll-snap 徽章照常出现（计算样式已转给 iframe 的代理，`agent/domains/css/css.ts:90-94`），点了没有叠加层，也不报错
-- 能否做、成本：能（估计 100–150 行加测试）。两条路：
-  - (a) 按命名空间拆开配置，经 `mergedFrames.forSession(session).ask(ns, …)`（`agent/core/frames/merged-frames.ts:261`）交给 iframe 的代理在 iframe 里画，会被 iframe 的视口裁掉；要记住每个 iframe 上次发的列表以便清空，`elements()` 改成只跳过别的命名空间，「一个 id 错就全不改」要先问 iframe 代理校验；iframe 重载后前端会按路径重发（`fe/core/sdk/OverlayPersistentHighlighter.ts:393-441`）
-  - (b) 每帧向 iframe 代理要几何，在页面上画：异步，开销大
-  - 都不进探针
-- 做错的代价：低到中（转发出错会连带 iframe 的其他叠加层），可改回
-- 推荐：实测后定，倾向 (a)，理由：沿用现有转发机制，开销小。五种常驻层（含 grid、flex）的转发一起做
-- 处理：<待定>（若 Chrome 画到 iframe 外，(a) 只能部分一致，需拍板）
 - 决定：
 
 ### 共用绘制：线宽、点线、变换、页面样式
@@ -182,8 +113,7 @@
   1. 确认 Chrome 的 `Page.captureScreenshot` 带不带叠加层，定截图办法，建测试页
   2. 逐条实测，填「Chrome」栏，写成会失败的对照测试
   3. 找基准版本标签（如 `refs/tags/159.0.8154.13`）的 Chromium C++ 源码（如 `third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc`、`inspector_highlight.cc`），补齐「待对照源码」
-  4. 按下面的建议拆卡
-- 拆卡建议（卡片偏大）：
+- 拆卡（已按此拆，用户 2026-11-30）：
   - overlay-container-query：容器查询两条（含 `DOM.getContainerForNode`、`DOM.getQueryingDescendantsForContainer`）
   - overlay-scroll-snap：scroll-snap 三条
   - overlay-device：铰链、刘海、窗口控件
@@ -191,7 +121,7 @@
   - 本卡留隔离、框架、共用绘制（共用绘制也牵涉 grid、flex 的 `Shapes`）
   - 先后按前端能否触达：有入口的（容器查询、scroll-snap、铰链、窗口控件、框架、沙箱 iframe）先做，只有直接发 CDP 才用得到的（隔离、刘海）后做；同时进行的卡最多 2 张，拆出的卡排队
 - 跨卡事项：
-  - overlay-grid 卡为标签类差异提了「路线 B」（在页面里跑前端构建出的 inspector_overlay 包，我们只算 C++ 那半的数据），待拍板。若采用，本卡的绘制类差异（共用绘制、scroll-snap 的填充与对齐点、窗口控件的按钮条、容器框的线宽）都随 Chrome 的绘制代码解决，只剩路径和盒子要算；拍板前本卡的绘制类改动先别做
+  - overlay-grid 卡为标签类差异提了「路线 B」（在页面里跑前端构建出的 inspector_overlay 包，我们只算 C++ 那半的数据），由 overlay-drawing 卡实测后定。若采用，本卡的绘制类差异（共用绘制、scroll-snap 的填充与对齐点、窗口控件的按钮条、容器框的线宽）都随 Chrome 的绘制代码解决，只剩路径和盒子要算；拍板前本卡的绘制类改动先别做
   - overlay-grid 卡记的「顶层元素里的 grid」（叠加层被模态 dialog、popover、全屏元素盖住）对本卡所有叠加层同样成立，另开卡片 overlay-top-layer（用户 2026-11-30），本卡不重复记
   - `tools.ts` 三张卡都要改：overlay-flex 卡打算把 flex 拆到自己的文件；本卡实现时同样把容器查询、scroll-snap、隔离、设备类（铰链、刘海、窗口控件）各拆出去，免得互相冲突
 - 卡住：无。本地没有 Chromium 的 C++ 源码，由 C++ 决定的几何都标了「待对照源码」

@@ -1,0 +1,37 @@
+# overlay-merged-frames
+
+- 目标：并入的沙箱 iframe 里也能显示常驻叠加层，连带 grid、flex 及其他常驻叠加层的转发
+- 验收：扩充 `overlay-sandboxed.conformance.test.ts` 全绿
+- 负责会话：<未领取>
+- 基准版本：<开工时填>
+- 开始：<未开始>　最后更新：2026-11-30
+
+由 overlay-others 拆出（用户 2026-11-30）。测试页、截图办法与协议字段对照见 overlay-others 卡（拆分时共用，开工时把本卡相关的抄过来）。绘制路线待 overlay-drawing 卡定，定之前不做绘制类改动。
+
+路径缩写：`agent/` = `packages/devtools-anywhere/src/cdp-agent/`，`overlay/` = `agent/domains/overlay/`，`support/` = `packages/devtools-anywhere/test-support/`；`fe/` = `devtools-frontend.ignore/devtools-frontend/front_end/`，`io/` = `devtools-frontend.ignore/devtools-frontend/inspector_overlay/`（Chrome 叠加层页面的绘制 JS，随 Chrome 发布；路径和盒子由 Blink 的 C++ 算好传给它），`pdl/` = `devtools-frontend.ignore/devtools-frontend/third_party/blink/public/devtools_protocol/domains/`。后三者在本地前端 checkout 里，行号以 `REVISION` 3d48567555b6 为准。
+
+## 差异
+
+### 并入的沙箱 iframe 里的常驻叠加层
+- Chrome：<待实测>。要测：画不画；画在 iframe 边界之外还是被 iframe 裁掉（现有注释说 Chrome 把这种 iframe 里节点的 highlightNode 画在页面上、可越出 iframe 边，`overlay/overlay.ts:409-412`）
+- 我们：
+  - `elements()` 跳过属于并入 iframe 的节点 id，命令照样成功，什么也不画（`overlay/tools.ts:362-373`）
+  - Overlay 域只把 enable、disable、setInspectMode、hideHighlight 扇出给 iframe 的代理（`overlay/overlay.ts:281-283`），`setShow*` 不转
+  - 就算转过去，iframe 代理自己的节点 id 从 ns×2^32 起（`agent/core/nodes/nodes.ts:128-133`），`ownerOfId` 只看数值（`agent/core/frames/merged-frames.ts:64-75`），它的 `elements()` 也会把自己的节点当成别人的跳过
+  - grid、flex 同样如此；overlay-grid、overlay-flex 两卡已写明这一条归本卡
+- 用户可感知：页面的 `data-frame-origins` 含 `sandboxed` 时，Elements 面板里沙箱 iframe 中元素的 grid、flex、container、scroll-snap 徽章照常出现（计算样式已转给 iframe 的代理，`agent/domains/css/css.ts:90-94`），点了没有叠加层，也不报错
+- 能否做、成本：能（估计 100–150 行加测试）。两条路：
+  - (a) 按命名空间拆开配置，经 `mergedFrames.forSession(session).ask(ns, …)`（`agent/core/frames/merged-frames.ts:261`）交给 iframe 的代理在 iframe 里画，会被 iframe 的视口裁掉；要记住每个 iframe 上次发的列表以便清空，`elements()` 改成只跳过别的命名空间，「一个 id 错就全不改」要先问 iframe 代理校验；iframe 重载后前端会按路径重发（`fe/core/sdk/OverlayPersistentHighlighter.ts:393-441`）
+  - (b) 每帧向 iframe 代理要几何，在页面上画：异步，开销大
+  - 都不进探针
+- 做错的代价：低到中（转发出错会连带 iframe 的其他叠加层），可改回
+- 推荐：实测后定，倾向 (a)，理由：沿用现有转发机制，开销小。五种常驻层（含 grid、flex）的转发一起做
+- 处理：<待定>（若 Chrome 画到 iframe 外，(a) 只能部分一致，需拍板）
+- 决定：
+
+
+## 进度
+
+- 下一步：等 overlay-drawing 定路线；之后实测本卡各条，写成会失败的对照测试
+- 卡住：绘制路线未定
+- 已完成：无
