@@ -352,3 +352,15 @@ test('ours: a touch that starts over a cross-origin iframe stays with its page t
   );
   assert.equal(touches[0][1], 'target');
 });
+
+// A cross-origin <object> or <embed> is a frame like an iframe in Chrome: a press over it gives
+// its frame the focus too, so that the field pressed in it takes the keys typed next.
+for (const owner of ['object', 'embed'] as const) {
+  test(`ours: mouse and keys over a cross-origin ${owner} go to its page as in Chrome`, async () => {
+    const expected = await run(e => chromeSide(e, { owner }), drive);
+    const actual = await run(e => oursSide(e, { owner }), drive);
+    assert.deepEqual(actual, expected);
+    assert.deepEqual(expected['focus'], ['child', 'field']);
+    assert.equal(expected['typed'], 'abc');
+  });
+}
