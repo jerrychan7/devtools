@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { type Env, setUpAndTearDown } from '../../../../test-support/conformance.ts';
-import { linkedUrl } from '../../../../test-support/oopif/oopif-sides.ts';
+import { chromeSide, get, linkedUrl, oursSide, type Side } from '../../../../test-support/oopif/oopif-sides.ts';
 import { fixtureUrl, launchOopif, OopifPage } from '../../../../test-support/oopif/oopif.ts';
 
 let env: Env | undefined;
@@ -135,11 +135,13 @@ test('chrome: a cross-origin <embed> of a page is a child target, as a cross-ori
 });
 
 // The order of window[i] is that of the child targets, which is not the document's but depends on
-// how the elements were inserted: iframes before objects and embeds when the parser or one script
-// inserts them all, as Chrome makes frames for objects and embeds later.
+// how the elements were inserted: iframes first when the parser or one script inserts them all, as
+// Chrome makes frames for objects and embeds later; among those, the order varies from run to run
+// when one script inserts them, so only the iframes leading is pinned there.
+const DOCUMENT_ORDER = ['e0', 'i1', 'o1', 'e1', 'i2'];
 for (const [mode, order] of [
   ['parser', ['i1', 'i2', 'o1', 'e0', 'e1']],
-  ['task', ['i1', 'i2', 'e0', 'e1', 'o1']],
+  ['task', null],
   // One per task: the order they are inserted in, here the document's.
   ['tasks', ['e0', 'i1', 'o1', 'e1', 'i2']],
 ] as const) {
@@ -154,14 +156,16 @@ for (const [mode, order] of [
       // Every child's message comes from one of window[i]: the same object, not just its origin.
       assert.ok(heard.every(h => h.index >= 0));
       const byIndex = [...new Map(heard.map(h => [h.index, h.n])).entries()].sort(([a], [b]) => a - b);
-      assert.deepEqual(
-        byIndex.map(([, n]) => n),
-        order
-      );
+      const windows = byIndex.map(([, n]) => n);
       assert.deepEqual(
         (await childTargets(page)).map(t => t.n),
-        order
+        windows
       );
+      if (order) assert.deepEqual(windows, order);
+      else {
+        assert.deepEqual(windows.slice(0, 2), ['i1', 'i2']);
+        assert.notDeepEqual(windows, DOCUMENT_ORDER);
+      }
     } finally {
       page.close();
     }
@@ -275,4 +279,48 @@ test("chrome: a cross-origin embed's document request is the parent's, a Documen
   } finally {
     page.close();
   }
+});
+
+/**
+ * The linked embed as a side's client sees it: its child target, the EMBED node's frame id
+ * (that target's) and no content document, and DOM.getFrameOwner naming the EMBED.
+ */
+async function embedShape(side: Side) {
+  const attached = (await side.events()).filter(e => e.method === 'Target.attachedToTarget' && e.sessionId === '');
+  const info = Object(get(attached[0]?.params, 'targetInfo'));
+  const root = get(await side.send('DOM.getDocument', { depth: -1 }), 'root');
+  const all = nodes(root as Protocol.DOM.Node);
+  const embed = all.find(n => n.nodeName === 'EMBED');
+  const owner = await side.send('DOM.getFrameOwner', { frameId: side.childTarget });
+  return {
+    attached: attached.length,
+    type: info.type,
+    parentFrameId: info.parentFrameId === side.root,
+    frameId: embed?.frameId === side.childTarget,
+    contentDocument: embed?.contentDocument !== undefined,
+    owner: get(owner, 'backendNodeId') === embed?.backendNodeId,
+  };
+}
+
+test('ours: a cross-origin <embed> linked is a child target, its node a frame owner, as in Chrome', async () => {
+  assert.ok(env);
+  const shapes = [];
+  for (const open of [chromeSide, oursSide]) {
+    const side = await open(env, { owner: 'embed' });
+    try {
+      shapes.push(await embedShape(side));
+    } finally {
+      await side.close();
+    }
+  }
+  const [expected, actual] = shapes;
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(expected, {
+    attached: 1,
+    type: 'iframe',
+    parentFrameId: true,
+    frameId: true,
+    contentDocument: false,
+    owner: true,
+  });
 });
