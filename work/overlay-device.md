@@ -2,7 +2,7 @@
 
 - 目标：刘海叠加层（`setShowDisplayCutout`）与 Chrome 一致；铰链、刘海在要求 Trusted Types 的页面上画得出；窗口控件叠加层画出标题栏（overlay-errors 记为未画）
 - 验收：新建 `overlay-device.conformance.test.ts` 全绿
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：overlay-device（分支 claude/overlay-device-eb0e94）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
 - 开始：2026-11-30　最后更新：2026-11-30
@@ -51,18 +51,20 @@
 ### 窗口控件叠加层不画标题栏
 - Chrome：见实测结果
 - 我们：原先只校验、结束高亮；现由绘制层在 `windowControlsOverlay` 模式下画，生命周期照 Chrome 的 inspect tool
-- 处理：已做（df41cc8d）
+- 处理：已做（5bbaa88f、33419d08）
 - 决定：做
 
 ### 刘海参数的反序列化
 - Chrome：半径、cx、cy、radius 为 int32，小数报「Failed to deserialize … int32 value expected」；缺 rect、shape 类型不对等都按反序列化错误报
 - 我们：原先收小数、缺 rect 抛 TypeError；现按 Chrome 的规则（`params.ts`），铰链共用
-- 处理：已做（c884a3ff），`overlay-tools.conformance.test.ts` 的错误对照
+- 处理：已做（c884a3ff）：`overlay/params.ts` 的 `deserialize`，`tools.ts` 的 `checkHinge`、`checkCutout`；错误对照在 `overlay-tools.conformance.test.ts` 的「errors match Chrome」
 - 决定：做
 
 ## 进度
 
-- 下一步：多角度复审
+- 下一步：用户最终审查
+- 复审：正确性、生命周期、文档三个角度，问题已改（窗口控件在失败命令、暂停消息、会话重置、resize 时的行为），复审到无问题
 - 卡住：无
-- 范围外发现，已写进 overlay-others 卡：隔离模式与 Chrome 的像素差很大；`highlightNode` 空配置时我们画出东西而 Chrome 不画
-- 已完成：实测、对照测试、实现（c884a3ff、df41cc8d）、文档（5c7cff87）
+- 范围外发现，已写进 overlay-others 卡：隔离模式与 Chrome 的像素差很大；`highlightNode` 空配置时我们画出东西而 Chrome 不画；`setInspectMode` 不给 `highlightConfig` 时 Chrome 报「highlight configuration parameter is missing」，我们按空配置照做
+- 测试锁下跑过 `domains/overlay/` 全部对照测试（102 个）与 dispatch 测试，全绿
+- 已完成：实测、对照测试、实现（c884a3ff、5bbaa88f、33419d08）、文档（5c7cff87）

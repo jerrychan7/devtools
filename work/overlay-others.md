@@ -101,6 +101,26 @@
 - 处理：<待定>
 - 决定：
 
+### setInspectMode 缺 highlightConfig
+- Chrome：`setInspectMode` 不给 `highlightConfig`（含 `mode: 'none'`）时报「Internal error: highlight configuration parameter is missing」（overlay-device 会话实测，2026-11-30）
+- 我们：按空配置照做，返回成功（`overlay.ts` 的 `setInspectMode`）
+- 用户可感知：前端总给配置，看不到
+- 能否做、成本：能，小；错误码待实测
+- 做错的代价：低
+- 推荐：做
+- 处理：<待定>
+- 决定：
+
+### highlightQuad 缺 quad
+- Chrome：按反序列化错误报 -32602「mandatory field missing」（读源码，overlay-device 复审，2026-11-30）
+- 我们：`params.quad.length` 抛 TypeError（`overlay.ts` 的 `highlightQuad`），原来就在 `areaQuad` 里崩
+- 用户可感知：前端总给 quad，看不到
+- 能否做、成本：能，小（可用 `overlay/params.ts` 的 `deserialize`）
+- 做错的代价：低
+- 推荐：做
+- 处理：<待定>
+- 决定：
+
 ### 共用绘制：线宽、点线、变换、页面样式
 - Chrome：<待实测>。源码 `io/highlight_common.ts`：按线型描边默认线宽 1，容器框传 2，都平移 0.5px（36-52 行），dashed 为 [3,3]、dotted 为 [2,2]；`drawPath` 描边线宽 2（276-298 行）；路径由 C++ 给出，可以是任意多边形，坐标先取整（`buildPath`，71-122 行，取整在 78、82 行），变换后的元素画成什么形状待对照源码
 - 我们：
