@@ -23,6 +23,16 @@
 - 决定：
 
 
+### 铰链与刘海在 Trusted Types 页面上画不出
+- Chrome：铰链、刘海由 Blink 画在页面之外，不受页面 CSP 影响
+- 我们：铰链、刘海（以及仍走 SVG 的其他常驻图形）由 `tools.ts` 的 `draw()` 用 `svg.innerHTML = …` 建出；页面要求 Trusted Types（CSP `require-trusted-types-for 'script'`）时赋值被拦，报 require-trusted-types-for 违规，什么也画不出（overlay-drawing 会话实测，2026-11-30）
+- 用户可感知：要求 Trusted Types 的页面上，设备模式里折叠屏的折痕、刘海看不到，控制台多一条违规
+- 能否做、成本：能，小：改用 `createElementNS` 逐个建元素（不经 HTML 解析）；或交给绘制层（Chrome 的 inspector_overlay 包里没有铰链、刘海的画法，要自己加）。须在 overlay-drawing 合入后基于新的 `tools.ts` 改，免得和它冲突
+- 做错的代价：低，可改回
+- 推荐：做，createElementNS，理由：改动最小，不依赖绘制包
+- 处理：待定（overlay-errors 收到 overlay-drawing 的通报后记下，不在其范围内）
+- 决定：
+
 ## 进度
 
 - 下一步：等 overlay-drawing 接好绘制层；之后实测本卡各条，写成会失败的对照测试
