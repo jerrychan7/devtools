@@ -14,6 +14,9 @@
 - scroll-snap 叠加层（Elements 面板的 scroll-snap 徽章）改由 Chrome 的叠加层代码绘制，与 Chrome 159 一致：画 snapport 四周的 scroll-padding、各 snap area 在 border box 外的 scroll-margin，以及对齐点。百分比的 `scroll-padding` 按滚动视口算；snap area 与 Chrome 里吸附到该容器的元素一致（含其 shadow tree 里的，不含嵌套滚动容器里的、定位到容器外的），只画会吸附且有 snap area 的滚动容器，根元素代表视口。
 - 刘海和铰链由 Chrome 的叠加层代码绘制，与 Chrome 159 一致（notch 的角向内圆、circle 围绕圆心），要求 Trusted Types 的页面上原先画不出，现在也能画；参数按 Chrome 的方式校验（半径须为整数）。
 - 容器查询叠加层（Elements 面板的 container 徽章）改由 Chrome 的叠加层代码绘制，与 Chrome 159 一致：画元素的内容盒，以及查询它的各个后代的内容盒；`DOM.getQueryingDescendantsForContainer` 也会列出这些后代。在 Styles 里悬停容器链接时会描出容器框，与 Chrome 一致。
+- 隔离模式（`Overlay.setShowIsolatedElements`）改由 Chrome 的叠加层代码绘制，与 Chrome 159 一致：遮罩在 content box 左上角按计算尺寸挖空，20px 的手柄随元素旋转，盖在其他叠加层和高亮之上，挖空处的高亮被清掉。手柄像 Chrome 一样接管鼠标（浏览器自己的鼠标和 `Input.dispatchMouseEvent` 都能拖）：尺寸以计算尺寸为起点，取整后写成带 `!important` 的 px（content-box 元素不再一按下就多出 padding 和 border），宽手柄只改宽度，负值忽略，离开窗口或任意键松开即结束，按下到松开页面收不到事件。
+- `Overlay.highlightFrame` 改由 Chrome 的叠加层代码绘制，与 Chrome 159 一致：content box 边上 2px 的描边和元素信息标签（含无障碍名称、角色）；对顶层 frame 调用时清掉已显示的高亮。grid、flex、scroll-snap、容器查询、隔离的 set* 命令会结束高亮，与 Chrome 一致。
+- Overlay 命令的报错与 Chrome 159 一致：`highlightNode`、`highlightRect`、`highlightQuad`、`highlightFrame` 在 `Overlay.enable` 之前调用，`highlightNode`、`highlightQuad` 缺配置或 quad，`setInspectMode` 缺高亮配置。`highlightNode` 给空配置时什么也不画。
 - 并入页面的沙箱 iframe 里节点的常驻叠加层（grid、flex、容器查询、scroll-snap、隔离）和 Chrome 159 一样画在页面上，可越出 iframe 边界；悬停其中的 grid、flex 容器时也在高亮上画出网格、flex 部分。以前 Elements 里照常显示徽章，点了什么也不画。其中混有错误的节点 id 时命令失败且什么都不改，iframe 重载后叠加层消失，都与 Chrome 一致。
 - 叠加层（常驻的和悬停高亮）画在页面的模态对话框、popover 和全屏元素之上，与 Chrome 一致，并保持在嵌入的面板之下。模拟的视觉缺陷不再给它们滤色，根元素带 zoom 或 transform 时它们也不再错位或缩放。隔离模式的手柄也能调整模态对话框里元素的大小（在那里不显示调整大小的光标：见[限制](docs/limitations.zh-CN.md#layout-overlays)）。
 - 根元素、祖先或元素自身带 CSS `zoom` 时（含 transform、滚动容器、SVG 和带 zoom 的 iframe），`DOM.getBoxModel` 与 `DOM.getContentQuads` 与 Chrome 一致：padding、content、margin 盒按 zoom 缩放，width、height 是未缩放的像素，带 zoom 的 iframe（包括并入的沙箱 iframe）里的节点按 Chrome 的方式报告。悬停高亮随之一致。
