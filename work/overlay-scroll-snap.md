@@ -2,13 +2,44 @@
 
 - 目标：scroll-snap 常驻叠加层（`setShowScrollSnapOverlays`）与 Chrome 一致
 - 验收：新建 `overlay-scroll-snap.conformance.test.ts` 全绿
-- 负责会话：<未领取>
-- 基准版本：<开工时填>
-- 开始：<未开始>　最后更新：2026-11-30
+- 状态：进行中
+- 负责会话：overlay-scroll-snap（local 会话，worktree overlay-scroll-snap-97ca06）
+- 基准版本：159.0.8154.13（前端 REVISION 3d48567）
+- 开始：2026-11-30　最后更新：2026-11-30
 
-由 overlay-others 拆出（用户 2026-11-30）。测试页、截图办法与协议字段对照见 overlay-others 卡（拆分时共用，开工时把本卡相关的抄过来）。绘制采用路线 B（用户 2026-11-30）：由 overlay-drawing 卡把 Chrome 的 inspector_overlay 包接进页面，本卡只算几何数据交给它画；绘制类改动等 overlay-drawing 完成再做。
+由 overlay-others 拆出（用户 2026-11-30）。测试页、截图办法与协议字段对照由 overlay-others 卡抄来（见下）。绘制采用路线 B（用户 2026-11-30）：由 overlay-drawing 卡把 Chrome 的 inspector_overlay 包接进页面，本卡只算几何数据交给它画；绘制类改动等 overlay-drawing 完成再做。
 
 路径缩写：`agent/` = `packages/devtools-anywhere/src/cdp-agent/`，`overlay/` = `agent/domains/overlay/`，`support/` = `packages/devtools-anywhere/test-support/`；`fe/` = `devtools-frontend.ignore/devtools-frontend/front_end/`，`io/` = `devtools-frontend.ignore/devtools-frontend/inspector_overlay/`（Chrome 叠加层页面的绘制 JS，随 Chrome 发布；路径和盒子由 Blink 的 C++ 算好传给它），`pdl/` = `devtools-frontend.ignore/devtools-frontend/third_party/blink/public/devtools_protocol/domains/`。后三者在本地前端 checkout 里，行号以 `REVISION` 3d48567555b6 为准。
+
+## 复现与截图
+
+截图不入库。测试页是对照测试 `overlay/overlay-scroll-snap.conformance.test.ts` 的 `PAGE`（由 overlay-others 的设计扩充）：`scroll-snap-type: both mandatory` 的容器，`scroll-padding` 用 px 和 %；子项带 `scroll-margin`，`scroll-snap-align` 取 start、center、end 和两值写法；另有 `display: none` 的子项、嵌套滚动容器（不吸附的、吸附的）的子项、shadow root 里的子项、滚出可视区的子项、包含块在容器外的 absolute 与 fixed 子项；RTL、旋转、竖排的容器；没有 snap area 的、不滚动的、不吸附的容器；根元素另测。
+
+- Chrome 一侧：对照框架（`support/conformance.ts` 的 `launch`、`openPage`）发前端实际会发的配置（`fe/core/sdk/OverlayPersistentHighlighter.ts:125-136`），颜色换成不透明的；像素用全页截图（裁剪截图不含 Chrome 的叠加层）。Chrome 没有给出本叠加层数据的测试方法。
+- 我们一侧：同一页面发同样命令，截图；两侧轮流开关；像素比较用 `support/png-pixels.ts`。
+- 测试用的无头 Chrome 隐藏滚动条（两侧都是），滚动条只能对照源码。
+
+## 协议字段对照
+
+| 命令 | 字段 | 我们（开工时） | 依据 |
+|---|---|---|---|
+| `setShowScrollSnapOverlays` | `scrollSnapHighlightConfigs[].nodeId` | 支持：未知 id 报错；先解析全部 id，一个错就不改；非元素跳过；并入沙箱 iframe 的 id 跳过 | `overlay/tools.ts` |
+| | `scrollSnapContainerHighlightConfig.snapportBorder` | 支持，且照 `pattern` 画虚线（Chrome 的 JS 固定实线） | `overlay/tools.ts` |
+| | `….snapAreaBorder` | 支持，描在 border box 上 | `overlay/tools.ts` |
+| | `….scrollMarginColor` | 支持，铺满 border box 加 scroll-margin | `overlay/tools.ts` |
+| | `….scrollPaddingColor` | 支持 | `overlay/tools.ts` |
+
+## 实测结果（无头 Chrome for Testing 159.0.8154.13，对照 Chromium `refs/tags/159.0.8154.13`）
+
+- 源码：`third_party/blink/renderer/core/inspector/inspector_highlight.cc` 的 `BuildSnapContainerInfo`（2699 行起）：容器是根元素时取 LayoutView，否则取元素的 LayoutBox；没有 ScrollableArea（不是滚动容器）或没有 SnapContainerData 就不画。`snapport` 是 SnapContainerData 的 rect 经 `LocalToAbsoluteQuad`；`paddingBox` 是 `PhysicalPaddingBoxRect`；每个 snap area 的 `path` 是 area 的 rect 减去滚动位置再映射，`borderBox` 是 area 自己的 border box quad；areas 按 rect 原点排序（先 y 后 x）；`alignBlock` 在吸附轴为 y、both 时给，`alignInline` 在 x、both 时给（`BuildSnapAlignment`，728 行）。`snapportBorder`、`snapAreaBorder` 缺省时不写（`AppendLineStyleConfig`，448 行），`scrollMarginColor`、`scrollPaddingColor` 总写（缺省透明）。
+- `third_party/blink/renderer/core/page/scrolling/snap_coordinator.cc`：`scroll-snap-type: none` 不建数据；snapport = `OverflowClipRect`（padding box 扣滚动条，border box 坐标）减 scroll-padding，百分比按 snapport 的对应边长（宽对左右、高对上下）；area 的 rect = 所有 fragment 在容器坐标里（不计滚动）的外接矩形取整（`EnclosingRect`）再加 scroll-margin；对齐值换成物理方向：横排时 inline→x、block→y，竖排对调，容器 RTL（竖排时 vertical-rl）翻转 start/end，area 比容器 border box 大时按 area 自己的书写模式翻转（`GetPhysicalAlignment`）；吸附轴是逻辑值（block、inline）时按容器书写模式换成 x、y。
+- 实测（逐项，见对照测试）：
+  - 没有 snap area 的容器什么都不画（连 scroll-padding 也不画）；`overflow: visible`、`clip` 不画；`scroll-snap-type: none` 不画；body 不画。
+  - snap area 是包含块链上最近的滚动容器为本容器的元素：不吸附的内层滚动容器里的子项不归外层（外层因此可能不画）；吸附轴不同的内层也不把剩下的轴交给外层；absolute 子项的包含块在容器外时不归本容器，fixed 子项归根；shadow tree 里的算；`display: none` 的不算；`scroll-snap-align: none` 的不算。
+  - 根元素：snapport 是视口减根的 scroll-padding（不管 html 的边框、内边距），padding 区是整个视口；fixed 子项算根的 area。
+  - 旋转的 area：`path` 是旋转后外接矩形加 margin，`borderBox` 是旋转的四边形。旋转的容器：整体随容器旋转。
+  - 配置：缺 `snapAreaBorder` 时只画出 scroll-padding（Chrome 的 JS 读 `snapAreaBorder.color` 抛错）；缺 `snapportBorder` 时画到 snap area 为止，没有 snapport 线与对齐点；`snapportBorder` 的 `pattern` 不起作用（实线）；全透明的 `snapAreaBorder` 照常画（没有被省掉）；缺两种颜色时不填。
+  - 绘制顺序（`inspect_tools.cc` 的 `PersistentTool::Draw`，492 行）：grid、flex、scroll snap、容器查询、隔离；scroll snap 的 destination-out 会擦掉先画的 grid、flex。
 
 ## 差异
 
@@ -49,7 +80,7 @@
 
 ## 进度
 
-- 下一步：实测本卡各条，写成会失败的对照测试
+- 下一步：实现（`highlights/scroll-snap.ts`，交给 Chrome 的 `drawScrollSnapHighlight`）
 - 卡住：无
 - 绘制层已就绪（overlay-drawing 完成，2026-11-30）：在 `domains/overlay/highlights/` 下加本工具的数据文件，产出 Blink 格式的数据（实测 Chrome 的 `Overlay.getHighlightObjectForTest` 等取样），在 `tools.ts` 的 `draw()` 里作为 `DrawCall`（`['drawXxxHighlight', data]`，方法名见 `inspector_overlay/tool_persistent.ts`）交给 `OverlayDrawing`；grid、flex 是样例。迁过去后本工具就不再走 SVG 层；SVG 层的 `svg.innerHTML` 在要求 Trusted Types 的页面上被拦（实测），迁移顺带解决。
 - 已完成：无
