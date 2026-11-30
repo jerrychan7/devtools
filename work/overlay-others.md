@@ -157,8 +157,8 @@
 - 能否做、成本：能，小到中（高亮层按挖空矩形裁掉，或把高亮也交给同一画布）
 - 做错的代价：低
 - 推荐：做
-- 处理：<待做>
-- 决定：
+- 处理：已做（764b519c 的测试、a946ac66）：常驻层把挖空做成 evenodd clip-path 裁剪高亮层；多个洞重叠时不处理（Chrome 按哈希顺序，不可预测）
+- 决定：按推荐做
 
 ### 常驻 set* 命令清掉 highlightNode 高亮
 - Chrome：highlightNode 之后再收到常驻的 set* 命令（实测 setShowFlexOverlays），高亮被清掉（`PickTheRightTool`）
@@ -167,12 +167,13 @@
 - 能否做、成本：能，小；各 set* 命令是否都如此先实测
 - 做错的代价：低
 - 推荐：做
-- 处理：<待做>
-- 决定：
+- 处理：已做（7e0fb77b 的测试、d3cd3e8c）：实测 grid、flex、scroll-snap、容器查询、隔离五个 set* 成功时（空列表也）清掉高亮，参数错不清；Hinge、DisplayCutout、ViewportSizeOnResize 不清（`PickTheRightTool`）
+- 决定：按推荐做
 
 ## 进度
 
-- 下一步：
+- 下一步：补 CHANGELOG；多角度复审；标「待最终审查」
+- 原下一步：
   1. 确认 Chrome 的 `Page.captureScreenshot` 带不带叠加层，定截图办法，建测试页
   2. 逐条实测，填「Chrome」栏，写成会失败的对照测试
   3. 找基准版本标签（如 `refs/tags/159.0.8154.13`）的 Chromium C++ 源码（如 `third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc`、`inspector_highlight.cc`），补齐「待对照源码」
