@@ -3,11 +3,11 @@
 - 目标：flex 常驻叠加层（`Overlay.setShowFlexOverlays`）与悬停高亮（`highlightNode` / `setInspectMode` 里的 flex 容器与 flex 项）的绘制与 Chrome 一致
 - 验收：
   - 新增 `packages/devtools-anywhere/src/cdp-agent/domains/overlay/overlay-flex.conformance.test.ts`（建议名，flex 专用）全绿：几何对照 Chrome 的高亮数据，线型与斜线对照截图像素（取法见「复现与截图」）
-  - 现有 `packages/devtools-anywhere/src/cdp-agent/domains/overlay/overlay-tools.conformance.test.ts` 仍全绿。其中 flex 的断言（`:193-197, 213-217`）只和我们自己的 `DOM.getBoxModel` 比，没有对照 Chrome，项分隔线改画法后会失效：迁进新文件并改成对照 Chrome；「未知节点报错」（`:79-84`）留在原处
-  - 新文件补 flex 版的「非 flex 元素、非元素节点跳过」（现在只有 grid 版，`overlay-tools.conformance.test.ts:138-153`）；新形状照现有约定带 `data-kind`（`tools.ts:38-41`），按几何断言
+  - 常驻层的几何、像素对照与「非 flex 元素、非元素节点跳过」已在 `overlay-drawing.conformance.test.ts`（overlay-drawing 卡建立），本卡在那里或新文件里补用例；`overlay-tools.conformance.test.ts` 已不含 flex
+  - 悬停高亮（`overlay.ts` 的 Highlighter，仍是 div/SVG）的 flex 部分另建对照；是否也改由包画（`setOverlay('highlight')` + `drawHighlight`），开工时定
 - 负责会话：<未领取>
 - 基准版本：159.0.8154.13（本次读码所据，devtools-frontend REVISION `3d485675`；实测开工时若前端已升级，按 README 改）
-- 开始：<未开始>　最后更新：2026-11-30
+- 开始：<未开始>　最后更新：2026-11-30（overlay-drawing 收尾时按实现现状更新了各条「我们」）
 
 ## 复现与截图
 
@@ -32,20 +32,20 @@
 | 字段 | 前端常驻 | 前端悬停（模式） | 我们 |
 |---|---|---|---|
 | `FlexNodeHighlightConfig.nodeId` | 是 | — | 支持：未知 id 报错同 Chrome（`overlay-tools.conformance.test.ts:79-84`）；任一 id 失败整条不生效（`tools.ts:362-373`）；非元素跳过（`:369-370`）；非 flex 元素不画（`:129`）；合并沙箱 iframe 的节点跳过（`:366-367`，归 overlay-others 卡） |
-| `containerBorder`（LineStyle） | dashed | all、gap 系、justify-content、align-content、align-items | 常驻：画容器内容盒的外接矩形（`tools.ts:130`）；悬停：忽略 |
-| `lineSeparator`（LineStyle） | dashed | all、align-items | 忽略 |
-| `itemSeparator`（LineStyle） | dotted | all | 常驻：画成每项 margin 盒外接矩形的整框（`tools.ts:134`），画法与 Chrome 不同；悬停：忽略 |
-| `mainDistributedSpace`（BoxStyle） | 只给 hatchColor | all、justify-content | 忽略 |
-| `crossDistributedSpace`（BoxStyle） | 只给 hatchColor | all、align-content | 忽略 |
-| `rowGapSpace`（BoxStyle） | 不发 | all、gap、row-gap | 忽略 |
-| `columnGapSpace`（BoxStyle） | 不发 | all、gap、column-gap | 忽略 |
-| `crossAlignment`（LineStyle） | 不发 | align-items | 忽略 |
+| `containerBorder`（LineStyle） | dashed | all、gap 系、justify-content、align-content、align-items | 常驻：包画（数据 `highlights/flex.ts`）；悬停：忽略 |
+| `lineSeparator`（LineStyle） | dashed | all、align-items | 常驻：原样转给包画；悬停：忽略 |
+| `itemSeparator`（LineStyle） | dotted | all | 常驻：包画，画法同 Chrome；悬停：忽略 |
+| `mainDistributedSpace`（BoxStyle） | 只给 hatchColor | all、justify-content | 常驻：原样转给包画；悬停：忽略 |
+| `crossDistributedSpace`（BoxStyle） | 只给 hatchColor | all、align-content | 常驻：原样转给包画；悬停：忽略 |
+| `rowGapSpace`（BoxStyle） | 不发 | all、gap、row-gap | 常驻：原样转给包画；悬停：忽略 |
+| `columnGapSpace`（BoxStyle） | 不发 | all、gap、column-gap | 常驻：原样转给包画；悬停：忽略 |
+| `crossAlignment`（LineStyle） | 不发 | align-items | 常驻：原样转给包画；悬停：忽略 |
 | `FlexItemHighlightConfig.baseSizeBox`（BoxStyle） | 无此配置 | all、flexibility（都只给 hatchColor） | 忽略 |
 | `FlexItemHighlightConfig.baseSizeBorder`（LineStyle） | 无此配置 | all、flexibility（dotted） | 忽略 |
 | `FlexItemHighlightConfig.flexibilityArrow`（LineStyle） | 无此配置 | all、flexibility | 忽略 |
 | `LineStyle.color` | | | 支持（`tools.ts:14`，`a` 缺省为 1）；不给颜色就不画，同 Chrome（`inspector_overlay/highlight_common.ts:38`） |
-| `LineStyle.pattern` | | | dashed 画成 `3 3`，同 Chrome；dotted 也画成 `3 3`，Chrome 是 `2 2`（`tools.ts:48, 63-66`） |
-| `BoxStyle.fillColor` / `hatchColor` | | | flex 里都没有实现 |
+| `LineStyle.pattern` | | | 常驻：包画，dashed `3 3`、dotted `2 2` 同 Chrome |
+| `BoxStyle.fillColor` / `hatchColor` | | | 常驻：包画；悬停：没有实现 |
 
 `FlexItemHighlightConfig` 只在 `HighlightConfig` 里有，`setShowFlexOverlays` 的配置只含 `flexContainerHighlightConfig`（`Overlay.pdl:200`）。`HighlightConfig.flexContainerHighlightConfig` 与 `flexItemHighlightConfig` 我们整个忽略：悬停只画四个盒子和尺寸标签（`overlay.ts:150-174`）。
 
@@ -57,7 +57,7 @@
 
 ### 剩余空间分布（justify/align 的空白区：mainDistributedSpace / crossDistributedSpace）
 - Chrome：<待实测>。源码：`drawFlexSpace`（`inspector_overlay/highlight_flex_common.ts:245-323`）。主轴空白按行画：行框（只有一行时就是容器框，`:590-591`）挖掉各项，项先在交叉轴撑满所在行（`:592`）再挖，所以项在交叉轴方向上的空当不算（`:296-308`）；交叉轴空白只在多于一行时画：容器框挖掉各行（`:256, 285-294`）。`fillColor` 是实色填充，`hatchColor` 是斜线（`:539-559`）：1px 宽、实 5 空 3 的短划，线距 10px，转 -45° 再加行或容器自身的旋转角，图案锚在画布（视口）原点（`inspector_overlay/highlight_common.ts:145-200`）。前端常驻配置两项都只给 `hatchColor`，用容器的颜色（`front_end/core/sdk/OverlayPersistentHighlighter.ts:120-121`）。
-- 我们：不画。`drawFlex`（`tools.ts:128-136`）不读这两项，flex 里也没有 `BoxStyle` 的绘制；不分行，没有算空白区的依据。
+- 我们：常驻：包按我们给的 lines/itemBorder 画，主轴、交叉轴空白区与 Chrome 截图对上（像素对照）（2026-11-30 overlay-drawing 后：常驻层由 Chrome 的 inspector_overlay 包画，数据来自 `highlights/flex.ts`，对照测试在 `overlay-drawing.conformance.test.ts`）；悬停高亮仍不画。剩下的只有悬停一侧。
 - 用户可感知：<待实测>。触发：Layout 窗格的 Flexbox 列表勾选、Elements 树点 flex 徽章（`front_end/panels/elements/LayoutPane.ts:166`、`DOMTreeElementWidget.ts:2985`）；Styles 窗格悬停 `justify-content` / `align-content` 走悬停高亮（见「悬停高亮里的 flex 容器」）。
 - 能否做、成本：能（估计）。依赖「行分隔线与分行」；按 Chrome 的挖洞方式出空白区，斜线用 SVG `<pattern>`（`patternUnits="userSpaceOnUse"`，锚在视口原点，与 Chrome 一致），pattern 的 id 落在页面文档里，要取不会和页面撞车的名字。约 60–100 行；不进探针。
 - 做错的代价：低，只影响叠加层的画面，可改回。
@@ -67,7 +67,7 @@
 
 ### gap（rowGapSpace / columnGapSpace）
 - Chrome：<待实测>。源码：前端常驻配置不发这两项（`front_end/core/sdk/OverlayPersistentHighlighter.ts:116-122`），这时 gap 既不单独画，也不从空白区挖掉，跟着上一条一起画斜线（`inspector_overlay/highlight_flex_common.ts:258-260, 287-292, 300-305`）。给了才单独画：横向流时主轴 gap 用 `columnGapSpace`、交叉轴用 `rowGapSpace`（`:251-252`）；gap 块以 C++ 端给的 `mainGap` / `crossGap` 为宽，居中放在相邻两项（两行）之间，坐标取整（`:604-698`）；交叉轴 gap 只在多于一行时画（`:259-260`）；四种 BoxStyle 颜色都相同时整块一次画（`:262-284`）。前端只在悬停时发：Elements 悬停与 inspect 模式（`front_end/core/sdk/OverlayModel.ts:643-650`），Styles 窗格悬停 `gap` / `row-gap` / `column-gap`（`:695-715`）。`mainGap` / `crossGap` 取计算值还是实际间距，待对照源码。
-- 我们：不画：常驻层忽略这两项（`tools.ts:128-136`），悬停高亮也不画（`overlay.ts:150-174`）。
+- 我们：常驻：包按 `mainGap`、`crossGap` 和分行画，与 Chrome 数据一致（2026-11-30 overlay-drawing 后：常驻层由 Chrome 的 inspector_overlay 包画，数据来自 `highlights/flex.ts`，对照测试在 `overlay-drawing.conformance.test.ts`）；悬停高亮仍不画（`overlay.ts` 的 Highlighter）。
 - 用户可感知：<待实测>。常驻层上的 gap 取决于上一条；单独的 gap 画法只在悬停时出现。
 - 能否做、成本：能（估计）。`column-gap` / `row-gap` 的计算值可读；有了分行和项框后约 30 行；不进探针。
 - 做错的代价：低。
@@ -77,7 +77,7 @@
 
 ### 项分隔线（itemSeparator）的画法
 - Chrome：<待实测>。源码：每个项先在交叉轴撑满所在行（只有一行时撑满容器框）（`inspector_overlay/highlight_flex_common.ts:590-592`），再只画它在主轴上的起、止两条边：横向流时是左右两条竖线，长度等于行高；与下一项正好相接时终边不重复画（`:211-230, 706-710`）。项在交叉轴上的两条边不画。前端常驻配置给 dotted（`front_end/core/sdk/OverlayPersistentHighlighter.ts:118`）。项框（数据里叫 `itemBorder`，`:19-22`）是 margin 盒还是 border 盒，待对照源码。
-- 我们：每个项画一个整框，即它 margin 盒的外接矩形（`tools.ts:131-135`）：多画了交叉轴上的两条边，竖边只有项自身那么高，不撑满行。
+- 我们：常驻：已由包画，画法同 Chrome（2026-11-30 overlay-drawing 后：常驻层由 Chrome 的 inspector_overlay 包画，数据来自 `highlights/flex.ts`，对照测试在 `overlay-drawing.conformance.test.ts`）；悬停仍不画。
 - 用户可感知：<待实测>。项高矮不一、`align-items` 不是 `stretch`、项有交叉轴 margin 时最明显。
 - 能否做、成本：能（估计），依赖分行；改画法约 30 行，`overlay-tools.conformance.test.ts:214-217` 的断言要跟着改；不进探针。
 - 做错的代价：低。
@@ -87,7 +87,7 @@
 
 ### 行分隔线（lineSeparator）与分行
 - Chrome：<待实测>。源码：只在多于一行时画（`inspector_overlay/highlight_flex_common.ts:224-225, 231-233`）；每行在主轴撑满容器框（`:591`），画这一行交叉轴的起、止两条边（横向流时是上下两条横线），与下一行正好相接时不重复画（`:700-704`）。前端常驻配置给 dashed（`front_end/core/sdk/OverlayPersistentHighlighter.ts:119`）。怎么分行，`isHorizontalFlow` / `isReverse` 怎么定（`flex-direction`、`wrap-reverse`、`direction`、`writing-mode` 各算什么），都在 C++ 端，待对照源码。
-- 我们：不画，`lineSeparator` 被忽略；也没有「行」，只逐个画项（`tools.ts:131-135`）。
+- 我们：常驻：已分行（主轴回退且交叉轴越过当前行即换行，方向按 flex-direction、direction、writing-mode 定号），包画行分隔线；换行、column、rtl、竖排、负 margin、对齐错开、交叉轴负 margin 均与 Chrome 的 lines 一致（2026-11-30 overlay-drawing 后：常驻层由 Chrome 的 inspector_overlay 包画，数据来自 `highlights/flex.ts`，对照测试在 `overlay-drawing.conformance.test.ts`）。
 - 用户可感知：<待实测>；`flex-wrap` 换了行的容器。
 - 能否做、成本：能（估计）：按 `order` 排好的项沿主轴前进，位置回退就是换行（与 Chrome 的规则是否一致，待对照源码）；要处理反向、`wrap-reverse`、RTL、竖排。分行约 40–60 行，是前三条和「交叉轴对齐线」的共同前提；不进探针。
 - 做错的代价：低。
@@ -97,7 +97,7 @@
 
 ### 交叉轴对齐线（crossAlignment）
 - Chrome：<待实测>。源码：每行按 C++ 端给的 `alignItemsStyle` 画 2px 的对齐线（`inspector_overlay/highlight_flex_common.ts:61, 461-466`），线的中点旁画一个填该色、描 1px 白边的箭头（`:480-537`）：`flex-start`、`flex-end` 各一条，`center` 在行中线上画方向相反的两条，`stretch` / `normal` 在行的两边各一条，`baseline` 用这一行第一项的基线、只在横向流画；其余取值不画（`:358-459`）。前端只在 Styles 窗格悬停 `align-items` 时发（`front_end/core/sdk/OverlayModel.ts:770-782`，走 `highlightNode`），常驻配置不发。`alignItemsStyle` 的取值（`start`、`self-start`、`safe center` 等会不会归一）和基线怎么算，待对照源码。
-- 我们：忽略，常驻、悬停都不画。
+- 我们：常驻：包按 `alignItemsStyle` 画；但每项 `baseline` 我们给 0，`align-items: baseline` 时对齐线画在子项顶端（Chrome 画在第一项文字基线，实测 Chrome 给 17、20 这类值）。页面 JS 没有读基线的 API，只能近似（零尺寸 inline-block 探针、Range 首行盒加 `measureText` 的 ascent、无文字时按规范由盒边合成），要实测误差再定，做不准就记 limitations。悬停仍不画。
 - 用户可感知：<待实测>；只在 Styles 窗格悬停 `align-items` 时（不做悬停的话这条随之推迟）。
 - 能否做、成本：除 `baseline` 外能（估计），含箭头约 60–80 行，依赖分行；`baseline` 在页面 JS 里没有取元素基线的接口，只能近似（如第一行文字的 Range 矩形加字体度量）；不进探针。
 - 做错的代价：低。
@@ -107,7 +107,7 @@
 
 ### 线型与线条位置（dotted、半像素）
 - Chrome：<待实测>。源码：`drawPathWithLineStyle`（`inspector_overlay/highlight_common.ts:36-52`）线宽 1，dashed 为 `[3, 3]`，dotted 为 `[2, 2]`，整体平移 (0.5, 0.5)；坐标先取整（`buildPath`，`:78, 82`）。
-- 我们：dashed、dotted 都画成 `stroke-dasharray="3 3"`（`tools.ts:48, 63-66`），坐标不取整、不平移半像素：dotted 的项分隔线成了虚线；落在整数坐标上的 1px 线跨两个像素，发虚发淡。
+- 我们：常驻：包画，dotted 为 `2 2`、半像素平移同 Chrome（2026-11-30 overlay-drawing 后：常驻层由 Chrome 的 inspector_overlay 包画，数据来自 `highlights/flex.ts`，对照测试在 `overlay-drawing.conformance.test.ts`）；悬停层没有 flex 线，不涉及。
 - 用户可感知：<待实测>；近看可见，dotted 的项分隔线最明显。
 - 能否做、成本：能，十来行（估计）；但 `Shapes`（`tools.ts:42-67`）是 grid、容器查询、scroll-snap 共用的，改它要和 overlay-grid、overlay-others 卡协调；不进探针。
 - 做错的代价：低。
@@ -117,7 +117,7 @@
 
 ### 变换后的容器与项（rotate、skew 等）
 - Chrome：<待实测>。源码：按任意四边形画，行与项的合并、撑满和 gap 都按四边形算（`inspector_overlay/highlight_flex_common.ts:651-698, 758-855`；前端单测 `highlight_flex_common.test.ts:160`「creates correct quads with transformed layout」）；斜线角度跟着行或容器转（`:554`）。
-- 我们：`boxModel` 给的是变换后的四边形（`dom.ts:131-148`），但 `drawFlex` 用 `bounds()` 取外接矩形再画（`tools.ts:17-21, 130, 134`）：旋转的容器和项画成放大的正矩形。
+- 我们：常驻：按变换后的坐标（`borderBoxToTop`）给包，旋转容器与 Chrome 一致（2026-11-30 overlay-drawing 后：常驻层由 Chrome 的 inspector_overlay 包画，数据来自 `highlights/flex.ts`，对照测试在 `overlay-drawing.conformance.test.ts`）。
 - 用户可感知：<待实测>；容器或它的祖先有 transform 时。
 - 能否做、成本：能（估计）：在容器的局部坐标里算行、项、空白，再用 `localToViewport` / `mapPoints`（`core/frames/geometry.ts:155, 260`）映射成四边形；或移植前端的四边形函数（移植要按 DEV.md 跑 `pnpm licenses:update`，devtools-frontend 是 BSD-3-Clause）。约 50–80 行；不进探针。
 - 做错的代价：低。
@@ -127,7 +127,7 @@
 
 ### flex 项的认定（伪元素、匿名文本、display: contents、order）
 - Chrome：<待实测>。项来自 C++ 端的布局结果，待对照源码。要测：`::before` / `::after` 项，容器里直接的文本（匿名项），`display: contents` 子元素的子元素，调过 `order` 的顺序。
-- 我们：只看 `el.children`，跳过 `position: absolute / fixed` 和没有 client rect 的（`tools.ts:131-133`）：伪元素项、匿名文本项不画；`display: contents` 的子元素没有 rect 被跳过，它的子元素（真正的 flex 项）也就没画；按 DOM 顺序而不是 `order`（现在只画框不受影响，分行后受影响）。
+- 我们：`highlights/flex.ts` 仍只看 `el.children`，跳过 absolute/fixed 和没有 client rect 的；已按 `order` 再按文档顺序排。`display: contents` 的子元素（其子元素才是 flex 项）、`::before`/`::after` 项、匿名文本项都还没有，这三类没画。
 - 用户可感知：<待实测>。
 - 能否做、成本：部分能（估计）。`display: contents` 往下找、按 `order` 排序、匿名文本项（用 Range 取文本矩形，主轴范围近似匿名块）约 30–50 行；伪元素项在页面 JS 里没有直接取其位置的接口（我们的 DOM 域对伪元素也直接报不支持，`dom.ts:73`），只能近似或放弃；不进探针。
 - 做错的代价：低；Range 只读，不改页面。
@@ -137,7 +137,7 @@
 
 ### flex 容器的认定与取的盒子
 - Chrome：<待实测>。哪些算 flex 容器、`containerBorder` 和项框取哪个盒子，都由 C++ 端定，待对照源码。要测：`display: -webkit-box` / `-webkit-inline-box`；`display: flex` 却不生成 flex 容器的元素（如 `<img>`、`<input>`）；设了 `display: flex` 的 `<button>`、`<fieldset>`；容器有滚动条时容器框扣不扣滚动条；项有 `margin: auto` 时项框多大。
-- 我们：计算样式的 `display` 含 `flex` 就算（`tools.ts:129`），只认得 `flex`、`inline-flex`；容器画内容盒（`:130`），项画 margin 盒（`:134`）；内容盒由 `getBoundingClientRect` 减边框、内边距得出（`dom.ts:157-184`），不扣滚动条。现有测试只拿这些框和我们自己的 `DOM.getBoxModel` 比（`overlay-tools.conformance.test.ts:213-217`），没有对照 Chrome。
+- 我们：`display` 含 `flex` 就算（`highlights/flex.ts`）；容器给内容盒，项给 margin 盒，与 Chrome 数据一致；`-webkit-box`、`<button>` 等未实测。
 - 用户可感知：<待实测>。前端只给 `display` 为 `flex` / `inline-flex` 的元素显示徽章和 Layout 窗格条目（`front_end/core/sdk/CSSModel.ts:454`、`front_end/panels/elements/LayoutPane.ts:450`），容器认定的差别只有别的 CDP 客户端会碰到；滚动条和盒子的差别在前端里也看得到。
 - 能否做、成本：能，各几行（估计）；扣滚动条可用 `clientWidth` / `clientHeight`（`DOM.getBoxModel` 是否也该扣另议）；不进探针。
 - 做错的代价：低。

@@ -32,6 +32,7 @@
 
 ## 进度
 
-- 下一步：等 overlay-drawing 接好绘制层；之后实测本卡各条，写成会失败的对照测试
-- 卡住：等 overlay-drawing
+- 下一步：实测本卡各条，写成会失败的对照测试
+- 卡住：无
+- 绘制层已就绪（overlay-drawing 完成，2026-11-30）：并入 iframe 里的节点由其代理算出 Blink 格式的数据（`domains/overlay/highlights/` 的函数），坐标经 `ownerContentToTop` 换到顶层后交给顶层这个绘制层（实测 Chrome 的 `Overlay.getHighlightObjectForTest` 等取样），在 `tools.ts` 的 `draw()` 里作为 `DrawCall`（`['drawXxxHighlight', data]`，方法名见 `inspector_overlay/tool_persistent.ts`）交给 `OverlayDrawing`；grid、flex 是样例。迁过去后本工具就不再走 SVG 层；SVG 层的 `svg.innerHTML` 在要求 Trusted Types 的页面上被拦（实测），迁移顺带解决。
 - 已完成：无

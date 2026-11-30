@@ -90,6 +90,7 @@
 - 能否做、成本：能，小到中（估计 40–80 行）：尺寸口径照 Chrome 并取整，松开、离开窗口、取消都结束；几何照实测
 - 做错的代价：低
 - 推荐：修尺寸跳变和结束条件，几何细节推迟到 roadmap，理由：前端无入口
+- 补充（overlay-drawing 后，2026-11-30）：若改由 inspector_overlay 包画（`drawIsolatedElementHighlight`），拖拽结果经 `window.InspectorOverlayHost.send` 回传；`drawing.ts` 现在只挂了空的 `send`，要接成真实的回调（改内联 width/height），且叠加层 iframe 是 `pointer-events: none`，手柄要单独开放点击。
 - 处理：<待定>
 - 决定：
 
