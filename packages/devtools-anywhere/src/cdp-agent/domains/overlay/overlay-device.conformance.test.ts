@@ -286,6 +286,13 @@ test('the window controls overlay goes as Chrome takes it away', async () => {
       })
     );
     await after(() => wco(config)(side));
+    // Failing commands leave it.
+    await after(() => side.send('Overlay.highlightQuad', { quad: [0, 0, 1, 0, 1, 1] }).catch(() => {}));
+    await after(() =>
+      side.send('Overlay.setInspectMode', JSON.parse('{"mode":"foo","highlightConfig":{}}')).catch(() => {})
+    );
+    await after(() => side.send('Overlay.setPausedInDebuggerMessage', {}));
+    await after(() => wco(config)(side));
     await after(() => wco()(side));
     return seen;
   };

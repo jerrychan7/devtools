@@ -17,10 +17,6 @@ type CommandsByDomain = { [D in DomainOf<Command>]?: MethodOf<Command, D>[] };
  */
 const NOOPS = {
   Inspector: ['enable'],
-  Overlay: [
-    // The page never pauses in a debugger, so there is no message to show.
-    'setPausedInDebuggerMessage',
-  ],
 } satisfies CommandsByDomain;
 
 /** No-ops the frontend sends that this devtools-protocol version does not declare. */

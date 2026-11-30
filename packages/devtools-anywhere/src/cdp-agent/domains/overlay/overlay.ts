@@ -354,7 +354,17 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     RANK.highlightDrawing,
     'windowControlsOverlay'
   );
-  const endWindowControls = () => windowControls.draw([]);
+  // Drawn again on resizes, as Chrome's overlay is, for the package's canvas to take the new size.
+  let windowControlsCalls: DrawCall[] = [];
+  const redrawWindowControls = () => windowControls.draw(windowControlsCalls);
+  const showWindowControls = (calls: DrawCall[]) => {
+    windowControlsCalls = calls;
+    if (calls.length) addEventListener('resize', redrawWindowControls);
+    else removeEventListener('resize', redrawWindowControls);
+    windowControls.draw(calls);
+  };
+  const endWindowControls = () => showWindowControls([]);
+  session.onReset(endWindowControls);
   const highlighter = new Highlighter((el, config) => {
     const legacy = config.cssGridColor;
     const grid =
@@ -612,11 +622,16 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     },
 
     highlightQuad(params: Protocol.Overlay.HighlightQuadRequest) {
+      if (params.quad.length !== 8) throw new CdpError('Invalid Quad format');
       endWindowControls();
       highlighter.areaQuad(params.quad, color(params.color, 'transparent'), color(params.outlineColor, ''));
     },
 
     hideHighlight: () => highlighter.hide(),
+
+    // The page never pauses in a debugger, so there is no message to show; as in Chrome, it picks
+    // the inspect tool anew, which ends the window controls overlay.
+    setPausedInDebuggerMessage: () => endWindowControls(),
 
     /**
      * A fake title bar with the platform's window buttons, drawn by Chrome's overlay code; the
@@ -628,10 +643,12 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
       if (config) checkWindowControls(config);
       stopInspect?.();
       highlighter.hide();
-      windowControls.draw(config ? [['drawWindowControlsOverlay', config]] : []);
+      showWindowControls(config ? [['drawWindowControlsOverlay', config]] : []);
     },
 
     setInspectMode(params: Protocol.Overlay.SetInspectModeRequest) {
+      const modes: string[] = ['none', 'searchForNode', 'searchForUAShadowDOM', 'captureAreaScreenshot'];
+      if (!modes.includes(params.mode)) throw new CdpError(`Unknown mode "${params.mode}" was provided.`);
       endWindowControls();
       if (params.mode === 'none') stopInspect?.();
       else startInspect(params.highlightConfig ?? {});
