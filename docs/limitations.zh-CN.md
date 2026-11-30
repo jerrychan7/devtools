@@ -236,6 +236,8 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - 从 Console 在沙箱里执行的代码，之后抛出的未捕获异常（比如在定时器里）不带异常对象（`exception` 为 null），也没有位置和堆栈。原因：沙箱文档把探针脚本当作跨源脚本，屏蔽了它的错误详情。沙箱页自己脚本的异常不受影响。
 - 沙箱脚本的源码由父页面按 URL 重新获取，只能拿到父页面能取到的。
 - 检查模式下悬停高亮被 iframe 边界裁剪，`highlightNode` 画的沙箱节点高亮不随滚动更新。
+- 其中节点的常驻叠加层（grid、flex、容器查询、scroll-snap、隔离）和 Chrome 一样画在页面上，数据由 iframe 的代理每帧算好传来，所以跟随它的布局和滚动会晚一帧左右。原因：只有 iframe 的代理够得着它的节点，经消息作答。
+- iframe 的代理给自己的客户端（它自己的面板）画叠加层时，`inspector-overlay.js` 要带 CORS 响应头：不透明源只能这样加载别的源的模块。没有的话 grid、flex、scroll-snap、容器查询叠加层画不出来。
 - 沙箱文档导航后 `frameNavigated` 的 `loaderId` 不变。
 - 沙箱 frame 导航到没有探针的页面后，父页面仍留着旧文档。
 - 在它里面建隔离世界会被拒绝：见 [CSP 和 frame](#isolated-worlds-csp-and-frames)。

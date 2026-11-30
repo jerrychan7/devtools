@@ -236,6 +236,8 @@ When [merged](usage.md#sandboxed-iframes) into the page's target, as in Chrome, 
 - An uncaught error thrown later by code run from the Console in the iframe (in a timer, say) has no exception object (`exception` is null), no position and no stack. Why: the iframe's document sees the probe's script as cross-origin and mutes its errors. Its own scripts' errors are not affected.
 - Its scripts' sources are fetched again by the page from their URLs, so only those the page can fetch.
 - In inspect mode the hover highlight is clipped by the iframe, and a `highlightNode` highlight of its node does not follow scrolling.
+- Its nodes' persistent overlays (grid, flex, container query, scroll snap, isolation) are drawn on the page as in Chrome, from what the iframe's agent computes of them each frame, so they follow its layout and scrolling a frame or so late. Why: the iframe's agent alone reaches its nodes, and answers through messages.
+- The overlays the iframe's agent draws for its own clients (a panel of its own) need `inspector-overlay.js` served with CORS: the iframe's opaque origin loads a module of another origin only so. Grid, flex, scroll snap and container query overlays are not drawn without it.
 - `frameNavigated` keeps the same `loaderId` after the iframe's document navigates.
 - After the frame navigates to a page without the probe, the page still shows the old document.
 - Isolated worlds are refused in it: see [CSP and frames](#isolated-worlds-csp-and-frames).
