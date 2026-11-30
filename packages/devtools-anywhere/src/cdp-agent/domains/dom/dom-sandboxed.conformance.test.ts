@@ -228,7 +228,7 @@ test("getBoxModel and getContentQuads of a zoomed sandboxed frame's node are Chr
       return {
         boxes: ['content', 'padding', 'border', 'margin'].map(k => round(get(model, k))),
         size: [get(model, 'width'), get(model, 'height')],
-        quads: round(get(get(await side.send('DOM.getContentQuads', { nodeId }), 'quads'), 0)),
+        quads: round(get(get(await side.send('DOM.getContentQuads', { nodeId }), 'quads'), '0')),
       };
     } finally {
       await side.close();

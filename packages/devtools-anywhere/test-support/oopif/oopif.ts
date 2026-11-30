@@ -144,7 +144,10 @@ export class OopifPage {
   static async open(
     env: Env,
     url: string,
-    { autoAttach = true, viewport }: { autoAttach?: boolean; viewport?: { width: number; height: number } } = {}
+    {
+      autoAttach = true,
+      viewport,
+    }: { autoAttach?: boolean; viewport?: { width: number; height: number } | undefined } = {}
   ): Promise<OopifPage> {
     const cdp = await RawCdp.connect(env);
     const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });

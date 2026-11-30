@@ -377,7 +377,7 @@ test("a sandboxed iframe's grid overlay is Blink's, in the page's viewport", asy
   const expected = await run(chromeOverlays, async side => {
     const wide = await show(side);
     const reply = await side.send('Overlay.getGridHighlightObjectsForTest', { nodeIds: [wide] });
-    return geometry(get(get(get(reply, 'highlights'), 'gridHighlights'), 0));
+    return geometry(get(get(get(reply, 'highlights'), 'gridHighlights'), '0'));
   });
   const actual = await run(oursOverlays, async side => {
     await show(side);
@@ -441,8 +441,8 @@ test("the grid and flex parts of a sandboxed iframe's node's highlight are Blink
     const g = get(await side.send('Overlay.getHighlightObjectForTest', { nodeId: grid }), 'highlight');
     const f = get(await side.send('Overlay.getHighlightObjectForTest', { nodeId: flex }), 'highlight');
     return {
-      grid: geometry(get(get(g, 'gridInfo'), 0)),
-      flex: rounded(get(get(get(f, 'flexInfo'), 0), 'containerBorder')),
+      grid: geometry(get(get(g, 'gridInfo'), '0')),
+      flex: rounded(get(get(get(f, 'flexInfo'), '0'), 'containerBorder')),
     };
   });
   const actual = await run(oursOverlays, async side => {
@@ -455,7 +455,7 @@ test("the grid and flex parts of a sandboxed iframe's node's highlight are Blink
     let f;
     for (let i = 0; i < 100 && f?.[0] !== 'drawHighlight'; i++) [f] = await oursDrawnAtLeast(side, 1);
     assert.equal(f?.[0], 'drawHighlight');
-    return { grid: geometry(g?.[1]), flex: rounded(get(get(get(f?.[1], 'flexInfo'), 0), 'containerBorder')) };
+    return { grid: geometry(g?.[1]), flex: rounded(get(get(get(f?.[1], 'flexInfo'), '0'), 'containerBorder')) };
   });
   assert.deepEqual(actual, expected);
 });
