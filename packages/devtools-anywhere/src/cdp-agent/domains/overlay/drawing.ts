@@ -20,10 +20,14 @@ type Dispatch = (message: unknown[]) => void;
 /** How long after a failed load to try again, in ms. */
 const RETRY_AFTER = 3000;
 
-let lastDrawn: DrawCall[] = [];
+/** What each session's layer drew last, by layer, in the order they last drew. */
+const drawnBy = new Map<object, DrawCall[]>();
 
-/** The calls drawn last (none once the iframe is gone), for the tests' bundle to expose. @internal */
-export const drawnCalls = (): DrawCall[] => lastDrawn;
+/**
+ * The calls the layer that drew last still shows (none once every iframe is gone), for the tests'
+ * bundle to expose: each session has a layer of its own. @internal
+ */
+export const drawnCalls = (): DrawCall[] => [...drawnBy.values()].pop() ?? [];
 
 /** Chrome's platform names, which the package styles its labels by. */
 function platform(): string {
@@ -102,7 +106,7 @@ export class OverlayDrawing {
       this.frame?.remove();
       this.frame = null;
       this.drawn = '';
-      lastDrawn = [];
+      drawnBy.delete(this);
       return;
     }
     if (this.module) this.render(this.module);
@@ -166,6 +170,7 @@ export class OverlayDrawing {
       // The iframe goes too: half installed, it would not be installed again.
       this.frame?.remove();
       this.frame = null;
+      drawnBy.delete(this);
       this.module = null;
       this.failed = performance.now();
       return;
@@ -176,7 +181,8 @@ export class OverlayDrawing {
     const key = JSON.stringify([viewport, devicePixelRatio, this.pending]);
     if (key === this.drawn) return;
     this.drawn = key;
-    lastDrawn = this.pending;
+    drawnBy.delete(this);
+    drawnBy.set(this, this.pending);
     const reset = {
       viewportSize: viewport,
       viewportSizeForMediaQueries: viewport,

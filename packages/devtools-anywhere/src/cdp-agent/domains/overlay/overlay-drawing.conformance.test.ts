@@ -36,6 +36,9 @@ const PAGE = `<style>
 <div id=v style="position:absolute;left:780px;top:250px;display:flex;flex-direction:column;flex-wrap:wrap;
   writing-mode:vertical-rl;width:100px;height:60px"><b style="width:40px">1</b><b style="width:40px">2</b><b
   style="width:40px">3</b></div>
+<div id=m style="position:absolute;left:600px;top:400px;display:flex;flex-wrap:wrap;width:100px;row-gap:0"><b
+  style="width:60px;height:20px;margin-bottom:-15px">1</b><b style="width:60px;height:20px;margin-top:-15px">2</b><b
+  style="width:60px;height:20px;margin:-8px 0">3</b></div>
 <iframe id=fr style="position:absolute;left:420px;top:320px;width:300px;height:200px;border:4px solid;padding:6px"
   srcdoc="<body style=margin:0><div id=ig style='display:grid;grid-template-columns:50px 70px;grid-template-rows:30px 30px;gap:5px;margin:7px'><i>a</i></div>"></iframe>`;
 
@@ -188,8 +191,9 @@ test('the grid data is what Blink gives Chrome: in the page, rotated, zoomed, in
 });
 
 test('the flex data is what Blink gives Chrome: lines, items, axes, gaps', async () => {
-  // Wrapping; a column; items aligned apart, one empty; right to left; a negative margin; vertical.
-  for (const id of ['f', 'c', 'a', 'rtl', 'n', 'v']) {
+  // Wrapping; a column; items aligned apart, one empty; right to left; a negative margin; vertical;
+  // lines whose items' negative cross margins pull them into each other.
+  for (const id of ['f', 'c', 'a', 'rtl', 'n', 'v', 'm']) {
     const [node = 0] = await nodeIds(t.chrome, [id]);
     const { highlight } = await t.chrome.send('Overlay.getHighlightObjectForTest', { nodeId: node });
     const chrome: unknown = Reflect.get(highlight, 'flexInfo')?.[0];
