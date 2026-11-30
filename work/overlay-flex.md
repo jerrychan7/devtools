@@ -4,10 +4,11 @@
 - 验收：
   - 新增 `packages/devtools-anywhere/src/cdp-agent/domains/overlay/overlay-flex.conformance.test.ts`（建议名，flex 专用）全绿：几何对照 Chrome 的高亮数据，线型与斜线对照截图像素（取法见「复现与截图」）
   - 常驻层的几何、像素对照与「非 flex 元素、非元素节点跳过」已在 `overlay-drawing.conformance.test.ts`（overlay-drawing 卡建立），本卡在那里或新文件里补用例；`overlay-tools.conformance.test.ts` 已不含 flex
-  - 悬停高亮（`overlay.ts` 的 Highlighter，盒子仍是 div/SVG）的 flex 部分另建对照。overlay-grid 卡（2026-11-30）已让悬停的 grid 由包画：Highlighter 把元素和配置交给第二个绘制层（`registerOverlay` 里的 `gridDrawing`，`OverlayDrawing(…, 'overlay-highlight-drawing', above=true)`，插在高亮层之后，用常驻模式的 `drawGridHighlight`）；flex 可在同一回调里按 `flexContainerHighlightConfig` 再推一条 `drawFlexContainerHighlight`，对照做法见 `overlay-grid.conformance.test.ts` 的 highlightNode 用例
-- 负责会话：<未领取>
+  - 悬停高亮（`overlay.ts` 的 Highlighter，仍是 div/SVG）的 flex 部分另建对照；是否也改由包画（`setOverlay('highlight')` + `drawHighlight`），开工时定
+- 状态：进行中
+- 负责会话：overlay-flex（bold-roentgen-a4ff8d）
 - 基准版本：159.0.8154.13（本次读码所据，devtools-frontend REVISION `3d485675`；实测开工时若前端已升级，按 README 改）
-- 开始：<未开始>　最后更新：2026-11-30（overlay-drawing 收尾时按实现现状更新了各条「我们」）
+- 开始：2026-11-30　最后更新：2026-11-30
 
 ## 复现与截图
 
