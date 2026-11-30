@@ -97,6 +97,7 @@ const waitFrames = () => page.evaluate(() => new Promise(r => requestAnimationFr
 test('a highlight over the whole page stays under the panel, also over a popover the page opens later', async () => {
   const plain = await colors();
   assert.deepEqual(plain.page, plain.panel);
+  await send('Overlay.enable', {});
   await send('Overlay.highlightRect', { x: 0, y: 0, width: 800, height: 600, color: { r: 0, g: 160, b: 0, a: 1 } });
   try {
     await waitFrames();
@@ -119,6 +120,7 @@ test('a highlight over the whole page stays under the panel, also over a popover
 test('a highlight goes over the vision deficiency mask, and the panel over both', async () => {
   const plain = await colors();
   await send('Emulation.setEmulatedVisionDeficiency', { type: 'achromatopsia' });
+  await send('Overlay.enable', {});
   await send('Overlay.highlightRect', { x: 0, y: 0, width: 800, height: 600, color: { r: 0, g: 160, b: 0, a: 1 } });
   try {
     await page.evaluate(() => document.getElementById('pop')?.showPopover());

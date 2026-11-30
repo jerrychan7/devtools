@@ -291,7 +291,8 @@ async function overlay(side: Side) {
     const session = e.sessionId === '' ? 'root' : e.sessionId === side.child ? 'child' : e.sessionId;
     inspected.push([session, e.method, await nameOf(e.params, e.sessionId)]);
   }
-  for (const sessionId of ['', side.child]) await side.send('Overlay.setInspectMode', { mode: 'none' }, sessionId);
+  for (const sessionId of ['', side.child])
+    await side.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} }, sessionId);
   return { found, box, highlight, inspected, page: await take(side), drawnAt };
 }
 

@@ -18,6 +18,7 @@ import {
   registerMergedHighlights,
 } from './merged';
 import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
+import { mandatory } from './params';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
 import { containerQueryHighlight } from './highlights/container-query';
 import { gridHighlight } from './highlights/grid';
@@ -586,9 +587,21 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     setShowIsolatedElements: thenEnd(tool.setShowIsolatedElements),
   };
 
+  /**
+   * Like Chrome's InspectorOverlayAgent::SetInspectTool, which the highlight commands go through:
+   * an invalid request until Overlay.enable.
+   */
+  let enabled = false;
+  const showTool = () => {
+    if (!enabled) throw new CdpError('Overlay must be enabled before a tool can be shown', -32600);
+  };
+
   session.register('Overlay', {
-    enable: () => {},
+    enable() {
+      enabled = true;
+    },
     disable() {
+      enabled = false;
       stopInspect?.();
       highlighter.hide();
       showViewportSize(false);
@@ -602,6 +615,7 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     /** Highlights the frame's owner element, its content box only, in the colors given. */
     highlightFrame(params: Protocol.Overlay.HighlightFrameRequest) {
       const owner = frameOwner(params.frameId);
+      showTool();
       endWindowControls();
       const none = { r: 0, g: 0, b: 0, a: 0 };
       if (owner)
@@ -618,12 +632,15 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
       showViewportSize(params.show),
 
     highlightNode(params: Protocol.Overlay.HighlightNodeRequest) {
+      mandatory(params, 'highlightConfig');
       const ns = ownerOfId(params.nodeId) ?? ownerOfId(params.backendNodeId) ?? ownerOfId(params.objectId);
       if (ns !== undefined) {
+        showTool();
         endWindowControls();
         return highlightMerged(ns, params);
       }
       const node = resolveNode(ctx, params);
+      showTool();
       endWindowControls();
       const el = isElement(node) ? node : node.parentElement;
       if (el) highlighter.element(el, params.highlightConfig);
@@ -631,6 +648,7 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     },
 
     highlightRect(params: Protocol.Overlay.HighlightRectRequest) {
+      showTool();
       endWindowControls();
       highlighter.area(
         params.x,
@@ -643,7 +661,9 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     },
 
     highlightQuad(params: Protocol.Overlay.HighlightQuadRequest) {
+      mandatory(params, 'quad');
       if (params.quad.length !== 8) throw new CdpError('Invalid Quad format');
+      showTool();
       endWindowControls();
       highlighter.areaQuad(params.quad, color(params.color, 'transparent'), color(params.outlineColor, ''));
     },
@@ -670,9 +690,12 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     setInspectMode(params: Protocol.Overlay.SetInspectModeRequest) {
       const modes: string[] = ['none', 'searchForNode', 'searchForUAShadowDOM', 'captureAreaScreenshot'];
       if (!modes.includes(params.mode)) throw new CdpError(`Unknown mode "${params.mode}" was provided.`);
+      // Chrome asks for the config in every mode, none too (InspectorOverlayAgent::setInspectMode).
+      const config = params.highlightConfig;
+      if (!config) throw new CdpError('Internal error: highlight configuration parameter is missing');
       endWindowControls();
       if (params.mode === 'none') stopInspect?.();
-      else startInspect(params.highlightConfig ?? {});
+      else startInspect(config);
     },
   });
 }

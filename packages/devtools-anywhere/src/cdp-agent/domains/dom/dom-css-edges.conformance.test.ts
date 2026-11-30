@@ -338,6 +338,7 @@ test('Overlay.highlightNode follows its element when the page scrolls', async ()
   });
   const { root } = await t.ours.send('DOM.getDocument', { depth: 0 });
   const { nodeId } = await t.ours.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.box' });
+  await t.ours.send('Overlay.enable');
   await t.ours.send('Overlay.highlightNode', { nodeId, highlightConfig: {} });
   const before = await boxes();
   // Scroll, then wait for the frame that redraws.

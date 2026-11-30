@@ -10,6 +10,7 @@ setUpAndTearDown(
   async () => {
     env = await launch();
     t = await openPage(env, []);
+    await t.ours.send('Overlay.enable');
   },
   () => env?.close()
 );
@@ -104,7 +105,7 @@ test('inspect mode swallows the click and requests the clicked node', async () =
   assert.deepEqual(await t.ours.events('Overlay.inspectNodeRequested'), [{ backendNodeId: node.backendNodeId }]);
   const clicks = () => t.page.evaluate(() => document.body.dataset['clicks'] ?? '0');
   assert.equal(await clicks(), '0');
-  await t.ours.send('Overlay.setInspectMode', { mode: 'none' });
+  await t.ours.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} });
   await t.page.click('#app');
   assert.equal(await clicks(), '1');
   assert.equal((await t.ours.events('Overlay.inspectNodeRequested')).length, 1);
@@ -164,7 +165,7 @@ test('inspect mode requests the hovered node and swallows touches', async () => 
       })
     );
   assert.deepEqual(await derived(), Array(9).fill(false));
-  await t.ours.send('Overlay.setInspectMode', { mode: 'none' });
+  await t.ours.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} });
   assert.deepEqual(await touch(), [false, false, false]);
   assert.deepEqual(await derived(), Array(9).fill(true));
 });

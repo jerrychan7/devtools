@@ -159,7 +159,7 @@ test('inspect mode picks the node clicked in a sandboxed iframe, as in Chrome', 
     for (let i = 0; i < 40 && !requested; i++, await new Promise(r => setTimeout(r, 50)))
       requested = (await side.events()).find(e => e.method === 'Overlay.inspectNodeRequested');
     assert.ok(requested, 'Overlay.inspectNodeRequested');
-    await side.send('Overlay.setInspectMode', { mode: 'none' });
+    await side.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} });
     const described = await side.send('DOM.describeNode', { backendNodeId: requested.params['backendNodeId'] });
     const n = get(described, 'node');
     // What the page's document got of the click: nothing, as inspect mode eats it.

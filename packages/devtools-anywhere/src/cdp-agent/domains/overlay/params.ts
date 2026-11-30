@@ -47,3 +47,13 @@ export const RGBA: Shape = {
   b: ['int32'],
   a: ['double', 'optional'],
 };
+
+/** Throws Chrome's -32602 for a command's mandatory parameter left out. */
+export function mandatory(params: object, name: string): void {
+  if (Reflect.get(params, name) === undefined)
+    throw new CdpError(
+      'Invalid parameters',
+      -32602,
+      `Failed to deserialize params.${name} - BINDINGS: mandatory field missing`
+    );
+}
