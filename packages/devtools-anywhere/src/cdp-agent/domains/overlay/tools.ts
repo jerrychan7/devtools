@@ -202,16 +202,25 @@ function checkCutout(config: Protocol.Overlay.DisplayCutoutConfig) {
 
 const HANDLE = 16;
 
+/** An isolation handle: where it is, which element it resizes, along which axes. */
+interface Handle {
+  box: Box;
+  el: Element;
+  dx: boolean;
+  dy: boolean;
+}
+
 /**
  * Isolation mode: the page masked around the element, with handles on its right, bottom and
- * corner that resize it by its inline `width` and `height`, as Chrome's do.
+ * corner that resize it by its inline `width` and `height`, as Chrome's do. The handles' elements
+ * give the cursor; `handles` gets where they are, for {@link dragHandle}.
  */
 function isolate(
   layer: HTMLElement,
   s: Shapes,
   el: Element,
   config: Protocol.Overlay.IsolationModeHighlightConfig,
-  onDrag: () => void
+  handles: Handle[]
 ) {
   const b = bounds(boxModel(el).border);
   const mask = css(config.maskColor);
@@ -219,37 +228,48 @@ function isolate(
   s.rect('mask', { left: 0, top: b.bottom, right: innerWidth, bottom: innerHeight }, mask);
   s.rect('mask', { left: 0, top: b.top, right: b.left, bottom: b.bottom }, mask);
   s.rect('mask', { left: b.right, top: b.top, right: innerWidth, bottom: b.bottom }, mask);
-  const handles: [string, Box, boolean, boolean][] = [
+  const sides: [string, Box, boolean, boolean][] = [
     ['ew-resize', { left: b.right, top: b.top, right: b.right + HANDLE, bottom: b.bottom }, true, false],
     ['ns-resize', { left: b.left, top: b.bottom, right: b.right, bottom: b.bottom + HANDLE }, false, true],
     ['nwse-resize', { left: b.right, top: b.bottom, right: b.right + HANDLE, bottom: b.bottom + HANDLE }, true, true],
   ];
-  for (const [cursor, box, dx, dy] of handles) {
+  for (const [cursor, box, dx, dy] of sides) {
     s.rect('resizer', box, css(config.resizerColor));
     const handle = document.createElement('div');
     handle.style.cssText = `position:absolute;left:${box.left}px;top:${box.top}px;width:${box.right - box.left}px;
       height:${box.bottom - box.top}px;pointer-events:auto;cursor:${cursor};touch-action:none`;
-    handle.addEventListener('pointerdown', event => {
-      event.preventDefault();
-      event.stopPropagation();
-      const target = isHtmlElement(el) || isSvgElement(el) ? el : null;
-      if (!target) return;
-      const { width, height } = target.getBoundingClientRect();
-      const start = { x: event.clientX, y: event.clientY, width, height };
-      const stop = new AbortController();
-      addEventListener(
-        'pointermove',
-        move => {
-          if (dx) target.style.width = `${Math.max(start.width + move.clientX - start.x, 0)}px`;
-          if (dy) target.style.height = `${Math.max(start.height + move.clientY - start.y, 0)}px`;
-          onDrag();
-        },
-        { capture: true, signal: stop.signal }
-      );
-      addEventListener('pointerup', () => stop.abort(), { capture: true, signal: stop.signal });
-    });
     layer.appendChild(handle);
+    handles.push({ box, el, dx, dy });
   }
+}
+
+/**
+ * Starts resizing by the handle under a pointerdown, if any (the last drawn, the corner, first).
+ * Found by where it is rather than by the event's target: the handles do not get the page's
+ * events while a modal dialog is open (everything but the dialog is inert then), and Chrome's
+ * still resize.
+ */
+function dragHandle(event: PointerEvent, handles: Handle[], onDrag: () => void) {
+  const { clientX: x, clientY: y } = event;
+  let handle: Handle | undefined;
+  for (const h of handles) if (x >= h.box.left && x < h.box.right && y >= h.box.top && y < h.box.bottom) handle = h;
+  const target = handle && (isHtmlElement(handle.el) || isSvgElement(handle.el)) ? handle.el : null;
+  if (!handle || !target) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const { width, height } = target.getBoundingClientRect();
+  const start = { x, y, width, height };
+  const stop = new AbortController();
+  addEventListener(
+    'pointermove',
+    move => {
+      if (handle.dx) target.style.width = `${Math.max(start.width + move.clientX - start.x, 0)}px`;
+      if (handle.dy) target.style.height = `${Math.max(start.height + move.clientY - start.y, 0)}px`;
+      onDrag();
+    },
+    { capture: true, signal: stop.signal }
+  );
+  addEventListener('pointerup', () => stop.abort(), { capture: true, signal: stop.signal });
 }
 
 interface Tools {
@@ -272,6 +292,22 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
   const tools: Tools = { grid: new Map(), flex: new Map(), container: new Map(), snap: new Map(), isolated: new Map() };
   const own = new OwnLayer('overlay-tools', RANK.tools, LAYER_STYLE(zIndex));
   let layer: HTMLDivElement | null = null;
+  /** The isolation handles drawn, and the listener starting a drag on them while there are any. */
+  let handles: Handle[] = [];
+  let onPointerDown: AbortController | null = null;
+  const listenToHandles = (on: boolean) => {
+    if (on && !onPointerDown) {
+      onPointerDown = new AbortController();
+      addEventListener('pointerdown', e => dragHandle(e, handles, schedule), {
+        capture: true,
+        signal: onPointerDown.signal,
+      });
+    } else if (!on) {
+      onPointerDown?.abort();
+      onPointerDown = null;
+      handles = [];
+    }
+  };
   const drawing = new OverlayDrawing(load, zIndex, 'overlay-drawing', RANK.drawing);
   let frame = 0;
   let drawn = '';
@@ -285,6 +321,7 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
     frame = 0;
     if (!active()) {
       own.remove();
+      listenToHandles(false);
       layer = null;
       drawn = '';
       drawing.draw([]);
@@ -305,6 +342,7 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
     for (const [el, config] of live(tools.container)) drawContainer(s, el, config);
     for (const [el, config] of live(tools.snap)) drawScrollSnap(s, el, config);
     const isolated = live(tools.isolated);
+    listenToHandles(isolated.length > 0);
     const { hinge, cutout } = tools;
     if (hinge) drawHinge(s, hinge);
     if (cutout) drawCutout(s, cutout);
@@ -326,7 +364,8 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
       layer.replaceChildren();
       const shapes = new Shapes();
       shapes.parts.push(...s.parts);
-      for (const [el, config] of isolated) isolate(layer, shapes, el, config, schedule);
+      handles = [];
+      for (const [el, config] of isolated) isolate(layer, shapes, el, config, handles);
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       // Inline, so that the page's own rules for svg do not apply.
       svg.style.cssText = `position:absolute;left:0;top:0;width:100%;height:100%;display:block;overflow:visible;

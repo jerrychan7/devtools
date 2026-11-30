@@ -27,7 +27,7 @@ const PAGE = `<style>
 </style>
 <div id=g class=g><i>a</i><i>b</i><i>c</i><i>d</i></div>
 <div id=pop class=top popover=manual></div>
-<dialog id=dlg class=top><div id=dg class=g><i>a</i><i>b</i></div></dialog>
+<dialog id=dlg class=top><div id=dg class=g><i>a</i><i>b</i></div><div id=iso style="width:40px;height:40px"></div></dialog>
 <div id=fs class="g top"><i>a</i><i>b</i></div>`;
 
 setUpAndTearDown(
@@ -223,4 +223,44 @@ for (const [kind, how] of [
     const { covered, missed } = await compare(how, 'g', vision);
     assert.ok(covered > 3000, `Chrome's overlay covers ${covered} pixels`);
     assert.ok(missed < covered / 100, `${missed} of the ${covered} pixels differ`);
+  });
+
+for (const [name, side] of [
+  ['Chrome', () => t.chrome],
+  ['ours', () => t.ours],
+] as const)
+  test(`${name}: an isolated element in a modal dialog is resized by its handles`, async () => {
+    await t.page.evaluate(() => (document.getElementById('dlg') as HTMLDialogElement).showModal());
+    try {
+      await side().send('Overlay.setShowIsolatedElements', {
+        isolatedElementHighlightConfigs: [
+          {
+            nodeId: await nodeId(side(), 'iso'),
+            isolationModeHighlightConfig: {
+              maskColor: { r: 0, g: 0, b: 0, a: 0.3 },
+              resizerColor: { r: 9, g: 9, b: 9 },
+            },
+          },
+        ],
+      });
+      await frames();
+      const box = await t.page.evaluate(() => document.querySelector('#iso')?.getBoundingClientRect().toJSON());
+      const right = (box?.right ?? 0) + 8;
+      const middle = (box?.top ?? 0) + 20;
+      await t.page.mouse.move(right, middle);
+      await t.page.mouse.down();
+      await t.page.mouse.move(right + 30, middle, { steps: 3 });
+      await t.page.mouse.up();
+      // Chrome's is important (`70px !important`), ours not yet: card work/overlay-others.md.
+      assert.match(
+        (await t.page.evaluate(() => document.querySelector<HTMLElement>('#iso')?.style.width)) ?? '',
+        /^70px/
+      );
+    } finally {
+      await side().send('Overlay.setShowIsolatedElements', { isolatedElementHighlightConfigs: [] });
+      await t.page.evaluate(() => {
+        document.querySelector('#iso')?.setAttribute('style', 'width:40px;height:40px');
+        (document.getElementById('dlg') as HTMLDialogElement).close();
+      });
+    }
   });
