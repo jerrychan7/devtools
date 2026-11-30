@@ -2,7 +2,7 @@
 
 - 目标：并入的沙箱 iframe 里也能显示常驻叠加层，连带 grid、flex 及其他常驻叠加层的转发
 - 验收：扩充 `overlay-sandboxed.conformance.test.ts` 全绿（11 例）；`dom-sandboxed.conformance.test.ts` 的 zoom 一例
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：overlay-merged-frames（local 会话，worktree overlay-merged-frames-e1ffff）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
 - 开始：2026-11-30　最后更新：2026-11-30
@@ -61,6 +61,7 @@
 
 ## 进度
 
-- 下一步：多角度复审
+- 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0
 - 卡住：无
-- 已完成：认领（2c6537d2）；实测；对照测试（78cc3a04，改前 8 例失败）；实现（bd2896b4）；limitations（c629fcb4）；CHANGELOG、roadmap（37ffdc66）；zoom 的 getBoxModel（a0cc0105）；overlay 对照测试 107 例、sandboxed 三个文件 21 例通过
+- 待通知：overlay-grid、overlay-flex、overlay-container-query、overlay-scroll-snap 卡（已被认领）的协议表里「并入沙箱 iframe 的 id 跳过」已过时，现为「交给其代理校验、在页面上画」（本卡），已在共享笔记里交给主会话转达
+- 已完成：认领（2c6537d2）；实测；对照测试（78cc3a04，改前 8 例失败）；实现（bd2896b4）；limitations（c629fcb4）；CHANGELOG、roadmap（37ffdc66）；zoom 的 getBoxModel（a0cc0105，改前失败）；卡片（d4339877）；多角度复审（正确性与生命周期、测试对照 Chrome、文档与提交）一轮，返工（d8edbb84、48295e24、eaadad4a、876575b5、4703b3bd）后复审无问题；叠加层全部对照测试、input/dom 的 sandboxed、merged-frames 单测共 133 例通过；lint、typecheck 通过；探针没改
