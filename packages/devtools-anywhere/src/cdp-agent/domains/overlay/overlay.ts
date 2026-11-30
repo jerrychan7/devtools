@@ -14,6 +14,7 @@ import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './dr
 import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
 import { containerQueryHighlight } from './highlights/container-query';
 import { gridHighlight } from './highlights/grid';
+import { flexHighlightCall } from './highlights/flex-highlight';
 
 /**
  * The overlay's z-index: the highest there is. Where popovers are missing, <devtools-anywhere>
@@ -326,7 +327,8 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     loadInspectorOverlay,
     Z_INDEX,
     'overlay-highlight-drawing',
-    RANK.highlightDrawing
+    RANK.highlightDrawing,
+    'highlight'
   );
   const highlighter = new Highlighter((el, config) => {
     const legacy = config.cssGridColor;
@@ -337,6 +339,9 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     const calls: DrawCall[] = [];
     const highlight = el && grid ? gridHighlight(el, grid, ctx.declaredValue) : null;
     if (highlight) calls.push(['drawGridHighlight', highlight]);
+    // A flex container's and a flex item's parts, as Chrome's drawHighlight draws them after the grid.
+    const flex = el ? flexHighlightCall(el, config) : null;
+    if (flex) calls.push(flex);
     // The container outline, which the Styles pane asks for on hovering a container link.
     const container = config.containerQueryContainerHighlightConfig;
     const outline = el && container ? containerQueryHighlight(el, container, ctx.containerQueries) : null;

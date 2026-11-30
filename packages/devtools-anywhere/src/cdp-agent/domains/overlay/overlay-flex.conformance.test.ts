@@ -1,12 +1,13 @@
 // The flex overlay's data against what Blink gives Chrome's overlay (Overlay.getHighlightObjectForTest):
 // the items Blink lays out (display: contents children's, anonymous text, ::before and ::after),
-// and their baselines. The lines, axes and gaps of the common cases, and
+// their baselines, and a flex item's base size. The lines, axes and gaps of the common cases, and
 // the pixels, are in overlay-drawing.conformance.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -101,7 +102,7 @@ async function drawn(name: string): Promise<Record<string, unknown>> {
   throw new Error(`the overlay did not call ${name}`);
 }
 
-/** Ours: what the persistent overlay draws for a flex container. */
+/** Ours: what the persistent overlay draws for a flex container, the highlight for a flex item. */
 async function ourData(id: string) {
   const node = await nodeId(t.ours, id);
   const { display } = await t.page.evaluate(
@@ -116,7 +117,20 @@ async function ourData(id: string) {
     flex = await drawn('drawFlexContainerHighlight');
     await t.ours.send('Overlay.setShowFlexOverlays', { flexNodeHighlightConfigs: [] });
   }
-  return { flex };
+  await t.ours.send('Overlay.highlightNode', {
+    nodeId: node,
+    highlightConfig: { flexItemHighlightConfig: { baseSizeBorder: { color: red } } },
+  });
+  let item: Record<string, unknown> | undefined;
+  for (let i = 0; i < 5 && !item; i++) {
+    await frames();
+    const [call] = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
+    if (call?.[0] === 'drawHighlight')
+      item = (Reflect.get(Object(call[1]), 'flexItemInfo') as Record<string, unknown>[])[0];
+  }
+  await t.ours.send('Overlay.hideHighlight');
+  await frames();
+  return { flex, item };
 }
 
 /** A path's numbers rounded to `step`, so that a measured box may be off by less. */
@@ -164,4 +178,73 @@ for (const [id, what, step] of [
 test('-webkit-box is no flex container, as in Chrome', async () => {
   assert.equal((await chromeData('webkit')).flex, undefined);
   assert.equal((await ourData('webkit')).flex, undefined);
+});
+
+test("a flex item's base size is Blink's: given by the styles, or {} when its content gives it", async () => {
+  for (const id of ['basis', 'width', 'border', 'content', 'percent', 'em', 'both']) {
+    const chrome = await chromeData(id);
+    const ours = await ourData(id);
+    const pick = (item: Record<string, unknown> | undefined) => {
+      const { flexItemHighlightConfig, ...rest } = item ?? {};
+      void flexItemHighlightConfig;
+      return rest;
+    };
+    assert.deepEqual(pick(ours.item), pick(chrome.item), id);
+  }
+  assert.equal((await ourData('items')).item, undefined);
+});
+
+const purple = (a: number) => ({ r: 127, g: 32, b: 210, a });
+const none = { r: 0, g: 0, b: 0, a: 0 };
+/** What DevTools sends for a hovered node (OverlayModel's `all` mode), less the boxes' colors. */
+const HOVER: Protocol.Overlay.HighlightConfig = {
+  contentColor: none,
+  paddingColor: none,
+  borderColor: none,
+  marginColor: none,
+  flexContainerHighlightConfig: {
+    containerBorder: { color: purple(1), pattern: 'dashed' },
+    itemSeparator: { color: purple(1), pattern: 'dotted' },
+    lineSeparator: { color: purple(1), pattern: 'dashed' },
+    mainDistributedSpace: { hatchColor: purple(0.8), fillColor: purple(0.3) },
+    crossDistributedSpace: { hatchColor: purple(0.8), fillColor: purple(0.3) },
+    rowGapSpace: { hatchColor: purple(0.8), fillColor: purple(0.3) },
+    columnGapSpace: { hatchColor: purple(0.8), fillColor: purple(0.3) },
+    crossAlignment: { color: purple(1) },
+  },
+  flexItemHighlightConfig: {
+    baseSizeBox: { hatchColor: purple(0.8) },
+    baseSizeBorder: { color: purple(1), pattern: 'dotted' },
+    flexibilityArrow: { color: purple(1) },
+  },
+};
+
+const shot = async (): Promise<Pixels> => decodePng(new Uint8Array(await t.page.screenshot({ type: 'png' })));
+
+test("highlightNode draws a flex container's and a flex item's parts as Chrome does", async () => {
+  for (const id of ['pseudo', 'reverse', 'base', 'text2', 'basis', 'width', 'both']) {
+    await t.chrome.send('Overlay.highlightNode', { nodeId: await nodeId(t.chrome, id), highlightConfig: HOVER });
+    await frames();
+    const chrome = await shot();
+    await t.chrome.send('Overlay.hideHighlight');
+    await t.ours.send('Overlay.highlightNode', { nodeId: await nodeId(t.ours, id), highlightConfig: HOVER });
+    await drawn('drawHighlight');
+    const ours = await shot();
+    await t.ours.send('Overlay.hideHighlight');
+    await frames();
+    const blank = await shot();
+    const all = { x: 0, y: 0, width: chrome.width, height: chrome.height };
+    const covered = mismatches(chrome, blank, all);
+    const missed = mismatches(chrome, ours, all, 48);
+    assert.ok(covered > 100, `${id}: Chrome's highlight covers ${covered} pixels`);
+    assert.ok(missed < covered / 20, `${id}: ${missed} of the ${covered} pixels differ`);
+  }
+  // Gone with the highlight; none for an element that is neither.
+  const layers = () =>
+    t.page.evaluate(() => document.querySelectorAll('[data-devtools-anywhere="overlay-highlight-drawing"]').length);
+  assert.equal(await layers(), 0);
+  await t.ours.send('Overlay.highlightNode', { nodeId: await nodeId(t.ours, 'webkit'), highlightConfig: HOVER });
+  await frames();
+  assert.equal(await layers(), 0);
+  await t.ours.send('Overlay.hideHighlight');
 });

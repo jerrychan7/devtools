@@ -1,5 +1,6 @@
 // The flex overlay's data, as Blink gives it to Chrome's overlay (`flexInfo`, drawn by
-// inspector_overlay's drawLayoutFlexContainerHighlight).
+// inspector_overlay's drawLayoutFlexContainerHighlight; `flexItemInfo`, by its
+// drawLayoutFlexItemHighlight in a highlight).
 import type { Protocol } from 'devtools-protocol';
 import type { Box } from '../../../core/frames/geometry';
 import { styleOf } from '../../../core/realm';
@@ -223,5 +224,40 @@ export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContaine
     mainGap,
     crossGap: px(horizontal ? style.rowGap : style.columnGap),
     flexContainerHighlightConfig: convert(config),
+  };
+}
+
+/** The parent an element is laid out in: past `display: contents` ancestors. */
+function layoutParent(el: Element): Element | null {
+  let parent = el.parentElement;
+  while (parent && styleOf(parent).display === 'contents') parent = parent.parentElement;
+  return parent;
+}
+
+/**
+ * A flex item's data, as Blink gives it to a highlight, or null for an element that is none: its
+ * flex base size when the styles determine it (a length for `flex-basis`, or for the main size
+ * when that is `auto`); `{}`, as Blink gives, when its content does.
+ */
+export function flexItemHighlight(el: Element, config: Protocol.Overlay.FlexItemHighlightConfig) {
+  const parent = layoutParent(el);
+  const style = styleOf(el);
+  if (!parent || !isFlex(styleOf(parent)) || /^(contents|none)$/.test(style.display)) return null;
+  if (style.position === 'absolute' || style.position === 'fixed' || !el.getClientRects().length) return null;
+  const horizontal = horizontalFlow(styleOf(parent));
+  const map = 'computedStyleMap' in el ? el.computedStyleMap() : null;
+  const length = (property: string) => {
+    const value = map?.get(property);
+    return value && 'unit' in value && value.unit === 'px' && 'value' in value ? Number(value.value) : null;
+  };
+  const basis = map?.get('flex-basis');
+  const auto = basis && !('unit' in basis) && String(basis) === 'auto';
+  const baseSize = auto ? length(horizontal ? 'width' : 'height') : length('flex-basis');
+  if (baseSize === null) return {};
+  return {
+    baseSize,
+    isHorizontalFlow: horizontal,
+    flexItemHighlightConfig: convert(config),
+    boxSizing: style.boxSizing === 'border-box' ? 'border' : 'content',
   };
 }

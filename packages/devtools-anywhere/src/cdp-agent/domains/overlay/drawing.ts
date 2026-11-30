@@ -98,12 +98,24 @@ export class OverlayDrawing {
   private readonly name: string;
   /** Its rank in the top layer (top-layer.ts's RANK). */
   private readonly rank: number;
+  /**
+   * Which of the package's overlays draws: the persistent one, or the highlight's, which also
+   * draws a highlight's flex parts (drawHighlight) and passes the persistent calls on.
+   */
+  private readonly overlay: 'persistent' | 'highlight';
 
-  constructor(load: InspectorOverlayLoader | undefined, zIndex: number, name: string, rank: number) {
+  constructor(
+    load: InspectorOverlayLoader | undefined,
+    zIndex: number,
+    name: string,
+    rank: number,
+    overlay: 'persistent' | 'highlight' = 'persistent'
+  ) {
     this.load = load;
     this.zIndex = zIndex;
     this.name = name;
     this.rank = rank;
+    this.overlay = overlay;
   }
 
   /** Takes the iframe out. */
@@ -168,7 +180,7 @@ export class OverlayDrawing {
       Object.assign(win, { InspectorOverlayHost: { send() {} } });
       const dispatch = Reflect.get(win, 'dispatch') as Dispatch;
       dispatch(['setPlatform', platform()]);
-      dispatch(['setOverlay', 'persistent']);
+      dispatch(['setOverlay', this.overlay]);
       this.drawn = '';
     }
     return Reflect.get(win, 'dispatch') as Dispatch;
