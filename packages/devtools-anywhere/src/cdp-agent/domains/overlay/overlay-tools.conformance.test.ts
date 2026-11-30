@@ -571,6 +571,17 @@ test('highlightFrame and highlightNode draw as Chrome draws them', async () => {
       side.send('Overlay.highlightFrame', { frameId: await child(side), ...colors })
     );
     assert.equal(named.missed, 0, `the named frame: ${named.missed} of the ${named.covered} pixels differ`);
+    // The label's size is the bounding client rect's, fractions and transforms included.
+    for (const style of ['width:200.37px', 'transform:scale(1.25);transform-origin:0 0']) {
+      await p.page.evaluate(style => {
+        const f = document.querySelector<HTMLElement>('#f');
+        if (f) f.style.cssText += `;${style}`;
+      }, style);
+      const sized = await compare(async side =>
+        side.send('Overlay.highlightFrame', { frameId: await child(side), ...colors })
+      );
+      assert.equal(sized.missed, 0, `${style}: ${sized.missed} of the ${sized.covered} pixels differ`);
+    }
     // The top frame's takes the highlight away.
     const top = await compare(async side => {
       await side.send('Overlay.highlightNode', {
