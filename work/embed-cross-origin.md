@@ -6,7 +6,7 @@
   - 做：下列全绿即达成：`embed-oopif.conformance.test.ts` 的 `ours:` 端到端（子目标、DOM `frameId`、`DOM.getFrameOwner`）；`packages/devtools-anywhere/src/frame-links/frame-links.test.ts` 新增 embed 用例（单个跨域 embed 链接、被 ping 后重链、移动后换 frame id、同一文档两个跨域 embed 时都不链接）；`packages/devtools-anywhere/src/cdp-agent/domains/dom/dom-oopif-scroll.conformance.test.ts` 的 embed 版；`packages/devtools-anywhere/src/cdp-agent/domains/input/input-oopif.conformance.test.ts` 的 embed 与 `<object>` 按下聚焦（差异 4）
   - 写进 limitations：上面的 `chrome:` 测试全绿，limitations 与 roadmap 中英文已同步
   - 差异 3：`packages/devtools-anywhere/src/cdp-agent/core/frames/frames-shadow.conformance.test.ts` 加 shadow 树里的同域 `<embed>`
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：embed-cross-origin（worktree `embed-cross-origin-5523a5`）
 - 基准版本：159.0.8154.13（本轮读代码时 `chrome` 为 159.0.8154.13，前端 REVISION 3d485675；Q1–Q8 在 159.0.8154.13 实测）
 - 开始：2026-11-30　最后更新：2026-11-30
@@ -78,13 +78,13 @@
 - 做错的代价：低
 - 推荐：随差异 1
 - 处理：随差异 1
-- 决定：
+- 决定：随差异 1（已做，embed 版对照测试全绿）
 
 ### 3. shadow 树里的同域 `<embed>` 不算 frame（新发现）
 - Chrome（实测 Q5）：给 shadow 树里的同域 `<embed>` 建 frame（在 `Page.getFrameTree` 里，DOM 带 `contentDocument`）；`window[i]` 不含 shadow 树里的任何 frame（iframe、embed 都不含）
 - 我们：`walkFrameOwners` 进 shadow 树访问得到它（`cdp-agent/core/frames/frames.ts:106-127`），但 `contentWindowOf` 只在 `ownerDocument.defaultView[i]` 里找（`cdp-agent/core/realm.ts:90-101`）。若 `window[i]` 不含 shadow 树里的 frame（HTML 规范如此，凭记忆，待对照原文），就找不到窗口，`#syncChildren` 跳过它（`frames.ts:500`）：没有 Page 树项、`contentDocument`、执行上下文。iframe 有 `contentWindow`，不受影响（`cdp-agent/core/frames/frames-shadow.conformance.test.ts` 已对照）
 - 用户可感知：<待实测>
-- 能否做、成本：若 Chrome 给它建 frame，页面拿不到它的窗口：embed 没有 `contentWindow`，它不在 `window[i]` 里，`getSVGDocument()` 只给 SVG 文档。实测已确认（Q5）：做不到，待写进 limitations（本轮只改卡片，未写）
+- 能否做、成本：若 Chrome 给它建 frame，页面拿不到它的窗口：embed 没有 `contentWindow`，它不在 `window[i]` 里，`getSVGDocument()` 只给 SVG 文档。实测已确认（Q5）：做不到，已写进 limitations
 - 做错的代价：低（文档）
 - 推荐：写进 limitations
 - 处理：已按推荐写进 limitations（同源 iframe 一节）
@@ -97,8 +97,8 @@
 - 能否做、成本：能：object、frame 用 `contentWindowOf(target)?.focus()`，embed 用认出的窗口；改一处加对照测试，成本低，不涉及探针
 - 做错的代价：低，可改回
 - 推荐：实测确认后做；与 embed 无关的 object、frame 部分可单独提交（或拆卡）
-- 处理：实测确认后按推荐（可逆、低成本）
-- 决定：
+- 处理：按推荐
+- 决定：做：按下对所有 frame owner 先聚焦其窗口（已做）
 
 ## 方案评估（读代码与平台规则，未实测）
 
@@ -129,17 +129,14 @@
 
 ## 进度
 
-- 下一步：
-  1. 把 Q1–Q8 的实测（见「实测结果」，已完成）写成 `chrome:` 对照测试；补测 `<frame>` 的按下聚焦（Q3 未覆盖）。原计划：实测（基准版本的无头 Chrome for Testing，`launchOopif()`），每题写成 `chrome:` 对照测试（「验收」所列文件）：
-     - Q1 跨站 `<embed src=…html>` 是否为子目标：父会话 `Target.attachedToTarget` 的 `type`、`parentFrameId`；DOM 里 EMBED 是否带 `frameId`、无 `contentDocument`；`DOM.getFrameOwner` 是否返回 EMBED；父会话的 `Page.frameAttached`、`frameDetached`（`swap`）是否同 iframe
-     - Q2 embed 里的 `DOM.scrollIntoViewIfNeeded` 是否继续滚动父页（同 `dom-oopif-scroll.conformance.test.ts` 的做法）
-     - Q3 父会话的鼠标事件落在跨域 embed、跨域 `<object>` 上，是否送进其文档；按下后里面的 `<input>` 是否获焦，随后的键入是否进得去
-     - Q4 父页 `window.length`、`window[i]`：是否含跨域 embed 的窗口；与 iframe、object 混排时（解析器插入、同一任务插入、分任务插入、embed 在 iframe 前）下标顺序是否等于 `Page.getFrameTree` 的顺序；`window[i] === event.source` 是否成立
-     - Q5 shadow 树：`window[i]` 是否不含 shadow 树里的 frame；Chrome 是否给 shadow 树里的同域 `<embed>` 建 frame（差异 3）
-     - Q6 没有窗口的 embed：显示图片、跨域 PDF、`display:none`、无 `src`/`type`、在未显示回退内容的 `<object>` 里，各占不占 `window[i]`
-     - Q7 embed 的 frame 名（子页 `window.name`）是否取元素的 `name` 或 id；父页 `window[名字]` 对跨域子 frame 是否返回它的窗口
-     - Q8 跨域 embed 的文档请求在父会话 Network 里的归属与类型（我们的 `resourceType` 对 initiatorType `embed` 没有分支，`cdp-agent/probe/network.ts:106-135`）
-  2. 对照源码：本机没有 Chromium 检出（未联网下载），以下待对照基准版本标签的源码（路径凭记忆，待核对）：`third_party/blink/renderer/core/page/frame_tree.cc`（子 frame 顺序，`window[i]` 是否跳过 shadow 树）、`core/html/html_plugin_element.cc` 与 `html_embed_element.cc`（何时建 frame、frame 名、图片与插件的判定）、`core/frame/local_frame_view.cc`（插件更新的先后）、Window 命名访问的绑定代码（跨域子 frame）、`content/browser/devtools/render_frame_devtools_agent_host.cc`（子 frame 目标的类型）
-  3. 按结果补全各差异的 Chrome 与用户可感知，差异 1 交拍板；确定 JS 做不到的（差异 3，或差异 1 的多候选部分）当场写进 limitations 中英文
+- 下一步：无（待最终审查）
 - 卡住：无
-- 已完成：2026-11-30 读代码：现状、方案评估、待实测清单写入本卡（未提交）；2026-11-30 实测 Q1–Q8，结果写入「实测结果」与各差异的 Chrome 栏（未写对照测试，未提交）
+- 遗留（范围内未能实测）：`<frame>` 的按下聚焦未在 Chrome 实测（需 frameset 页，现有链接测试页做不成）；代码已对所有 frame owner 先聚焦其窗口，changelog 不声称与 Chrome 一致
+- 偶发：`embed-oopif.conformance.test.ts` 曾一次未捕获的失败，之后连续 10 次全绿；Q4 同一任务插入时 object 与 embed 之间的顺序每次运行不同，测试只钉「iframe 在前、与子目标顺序一致」
+- 已完成（2026-11-30）：
+  - 差异 1、2：做 B（`realm.ts` 的 `recognizeEmbed`/`embedsOf`/`embedHoldsFrame`，`frame-owners.ts` 的 `ownerOfWindow` 认出，`parent.ts` ping 未认领的子窗口）；隐藏且带 `src`/`type` 的 embed 阻止认定（复审发现：先建 frame 后隐藏可能保留 frame）；多候选、shadow 树写进 limitations 跨域 iframe 一节；roadmap 删行；CHANGELOG
+  - 差异 3：已在 limitations；`frames-shadow.conformance.test.ts` 加 Chrome 对照
+  - 差异 4：按下对所有 frame owner 先聚焦窗口；实测 object 原本就与 Chrome 一致（测试改前即通过）
+  - 对照测试：`embed-oopif.conformance.test.ts`（Q1、Q4–Q8 的 `chrome:` 与 ours 端到端）、`frame-links.test.ts` embed 用例、`dom-oopif-scroll`、`input-oopif` 的 embed/object 版，相关测试 71 项全绿
+  - 范围外顺带：`playground/server.ts` 加 `.pdf` 的 MIME（Q6 需要）；`test-support/assets/` 已 21 个文件过提醒线，未拆
+  - 内容去处：决定与原因在各提交正文；limitations、roadmap、CHANGELOG 中英文已同步
