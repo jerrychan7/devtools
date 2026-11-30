@@ -1,7 +1,7 @@
 # dom-box-model-zoom
 
 - 目标：祖先（含根元素）带 CSS `zoom` 时，`DOM.getBoxModel` 的 padding、content 四边形与 Chrome 一致，悬停高亮的盒子随之一致
-- 验收：`domains/overlay/overlay-top-layer.conformance.test.ts` 里「the highlight is where Chrome draws it when the root is zoomed」去掉 todo 后通过；另在 DOM 的对照测试里加根元素与中间祖先 zoom 下 `DOM.getBoxModel` 的对照
+- 验收：`domains/overlay/overlay-top-layer.conformance.test.ts` 里「the highlight is where Chrome draws it when the root is zoomed and the page scrolled」去掉 todo 后通过；另在 DOM 的对照测试里加根元素与中间祖先 zoom 下 `DOM.getBoxModel` 的对照
 - 状态：未开始
 - 负责会话：<未领取>
 - 基准版本：<开工时填>
