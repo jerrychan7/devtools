@@ -1,6 +1,6 @@
 // The grid overlay against Chrome's: the data Blink gives Chrome's overlay
 // (Overlay.getGridHighlightObjectsForTest), labels and areas included, for grids of every kind;
-// and the labels' pixels. Its drawing, shared with flex, is
+// the labels' pixels; and the grid in highlightNode's highlight. Its drawing, shared with flex, is
 // tested in overlay-drawing.conformance.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -241,4 +241,55 @@ test("the labels and areas look like Chrome's", async () => {
   const missed = mismatches(chrome, ours, all, 48);
   assert.ok(covered > 20000, `Chrome's overlay covers ${covered} pixels`);
   assert.ok(missed < covered / 50, `${missed} of the ${covered} pixels differ`);
+});
+
+test("highlightNode draws a grid container's grid as Chrome does, over the boxes, and only for a grid", async () => {
+  const none = { r: 0, g: 0, b: 0, a: 0 };
+  const config = (side: Side, id: string, legacy = false) =>
+    nodeId(side, id).then(nodeId => ({
+      nodeId,
+      highlightConfig: {
+        contentColor: { r: 0, g: 0, b: 255, a: 0.3 },
+        paddingColor: none,
+        borderColor: none,
+        marginColor: none,
+        ...(legacy ? { cssGridColor: red() } : { gridHighlightConfig: GRID }),
+      },
+    }));
+  for (const [id, legacy] of [
+    ['basic', false],
+    ['areas', true],
+  ] as const) {
+    await t.chrome.send('Overlay.highlightNode', await config(t.chrome, id, legacy));
+    await frames();
+    const chrome = await shot();
+    await t.chrome.send('Overlay.hideHighlight');
+    await t.ours.send('Overlay.highlightNode', await config(t.ours, id, legacy));
+    await drawn(1);
+    const ours = await shot();
+    await t.ours.send('Overlay.hideHighlight');
+    await frames();
+    const blank = await shot();
+    const all = { x: 0, y: 0, width: chrome.width, height: chrome.height };
+    const covered = mismatches(chrome, blank, all);
+    const missed = mismatches(chrome, ours, all, 48);
+    assert.ok(covered > 5000, `${id}: Chrome's highlight covers ${covered} pixels`);
+    assert.ok(missed < covered / 50, `${id}: ${missed} of the ${covered} pixels differ`);
+  }
+  // Hidden with the highlight; none for an element that is no grid.
+  assert.equal(
+    await t.page.evaluate(
+      () => document.querySelectorAll('[data-devtools-anywhere="overlay-highlight-drawing"]').length
+    ),
+    0
+  );
+  await t.ours.send('Overlay.highlightNode', await config(t.ours, 'empty-parent'));
+  await frames();
+  assert.equal(
+    await t.page.evaluate(
+      () => document.querySelectorAll('[data-devtools-anywhere="overlay-highlight-drawing"]').length
+    ),
+    0
+  );
+  await t.ours.send('Overlay.hideHighlight');
 });

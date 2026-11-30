@@ -10,7 +10,8 @@ import { boxModel, resolveNode } from '../dom/dom';
 import { CdpError } from '../../core/session';
 import { walkFrameOwners } from '../../core/frames/frames';
 import { registerOverlayTools } from './tools';
-import type { InspectorOverlayLoader } from './drawing';
+import { OverlayDrawing, type InspectorOverlayLoader } from './drawing';
+import { gridHighlight } from './highlights/grid';
 
 /**
  * The overlay's z-index: the highest there is. Where popovers are missing, <devtools-anywhere>
@@ -42,6 +43,12 @@ const color = (c: RGBA | undefined, fallback: string) => (c ? `rgba(${c.r},${c.g
 /** Draws highlights in a fixed, click-through layer that the DOM domain hides from the page tree. */
 class Highlighter {
   private layer: HTMLDivElement | null = null;
+  /** Draws the highlighted element's grid, if its config asks for one (none for null). */
+  private readonly grid: (el: Element | null, config: Config) => void;
+
+  constructor(grid: (el: Element | null, config: Config) => void) {
+    this.grid = grid;
+  }
   /** The highlighted element, redrawn when the page scrolls or the viewport changes, like Chrome. */
   private current: { el: Element; config: Config } | null = null;
   private tracking: AbortController | null = null;
@@ -71,6 +78,7 @@ class Highlighter {
     this.untrack();
     this.layer?.remove();
     this.layer = null;
+    this.grid(null, {});
   }
 
   /** Whether `el` is highlighted right now. */
@@ -125,6 +133,7 @@ class Highlighter {
     const id = el.id ? `#${el.id}` : '';
     const cls = el.classList.length ? '.' + Array.from(el.classList).join('.') : '';
     this.paint(boxModel(el), config, `${el.localName}${id}${cls}`);
+    this.grid(el, config);
   }
 
   /**
@@ -134,6 +143,7 @@ class Highlighter {
   remote(model: Protocol.DOM.BoxModel, m: DOMMatrixReadOnly, config: Config, name: string) {
     this.drawn++;
     this.untrack();
+    this.grid(null, {});
     const map = (q: number[]) => mapPoints(m, q);
     this.paint(
       {
@@ -207,6 +217,7 @@ class Highlighter {
   area(x: number, y: number, width: number, height: number, fill: string, outline?: string) {
     this.drawn++;
     this.untrack();
+    this.grid(null, {});
     const layer = this.ensureLayer();
     layer.replaceChildren(this.rect(x, y, width, height, fill, outline));
   }
@@ -214,6 +225,7 @@ class Highlighter {
   areaQuad(q: number[], fill: string, outline?: string) {
     this.drawn++;
     this.untrack();
+    this.grid(null, {});
     const layer = this.ensureLayer();
     layer.replaceChildren(this.quad(q, fill, outline));
   }
@@ -314,7 +326,18 @@ function checkWindowControls(config: Protocol.Overlay.WindowControlsOverlayConfi
 
 export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOverlayLoader | undefined) {
   const { session, nodes } = ctx;
-  const highlighter = new Highlighter();
+  // Like Chrome's highlight, a grid container's grid when the config asks for it: the deprecated
+  // cssGridColor first, as dashed lines of that color, else gridHighlightConfig.
+  const gridDrawing = new OverlayDrawing(loadInspectorOverlay, Z_INDEX, 'overlay-highlight-drawing', true);
+  const highlighter = new Highlighter((el, config) => {
+    const legacy = config.cssGridColor;
+    const grid =
+      legacy && (legacy.r || legacy.g || legacy.b || legacy.a)
+        ? { rowLineColor: legacy, columnLineColor: legacy, rowLineDash: true, columnLineDash: true }
+        : config.gridHighlightConfig;
+    const highlight = el && grid ? gridHighlight(el, grid, ctx.declaredValue) : null;
+    gridDrawing.draw(highlight ? [['drawGridHighlight', highlight]] : []);
+  });
   let stopInspect: (() => void) | null = null;
   const showViewportSize = viewportSizeOnResize();
   const overlayTools = registerOverlayTools(ctx, Z_INDEX, loadInspectorOverlay);

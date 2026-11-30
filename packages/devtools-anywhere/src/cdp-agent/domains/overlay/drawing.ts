@@ -92,11 +92,14 @@ export class OverlayDrawing {
   private readonly zIndex: number;
   /** The iframe's OWN_ATTRIBUTE. */
   private readonly name: string;
+  /** Whether the iframe goes over the highlight's layer (the highlight's own grid), not under. */
+  private readonly above: boolean;
 
-  constructor(load: InspectorOverlayLoader | undefined, zIndex: number, name: string) {
+  constructor(load: InspectorOverlayLoader | undefined, zIndex: number, name: string, above = false) {
     this.load = load;
     this.zIndex = zIndex;
     this.name = name;
+    this.above = above;
   }
 
   /** Draws `calls` in place of what was drawn; none removes the iframe. */
@@ -141,8 +144,9 @@ export class OverlayDrawing {
       frame.style.cssText = FRAME_STYLE(this.zIndex);
       // After the page's own iframes, which keep their indexes in `frames`, and before the
       // highlight's layer, which goes above it at the same z-index.
+      // The highlight's grid goes last, over the highlight's layer, as Chrome draws it after the boxes.
       const root = document.documentElement;
-      root.insertBefore(frame, root.querySelector(`:scope > [${OWN_ATTRIBUTE}="overlay"]`));
+      root.insertBefore(frame, this.above ? null : root.querySelector(`:scope > [${OWN_ATTRIBUTE}="overlay"]`));
       this.frame = frame;
       this.drawn = '';
     }
