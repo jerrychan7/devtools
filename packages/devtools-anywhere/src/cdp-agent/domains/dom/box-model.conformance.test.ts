@@ -33,10 +33,23 @@ setUpAndTearDown(
       <div style="perspective:200px;width:150px;height:80px;margin:20px"><div style="width:60px;height:40px;margin:10px;transform:rotate(20deg)"><span id="bm-text-2d">text</span></div></div>
       <div style="perspective:200px;width:150px;height:80px;margin:20px"><div style="width:60px;height:40px;margin:10px;transform:rotateY(35deg)"><span id="bm-text-3d">text</span></div></div>
       <div style="width:90px;margin:10px;transform:rotate(-15deg) scale(1.3)"><p id="bm-text-wrap" style="margin:0">a few words that wrap over lines</p></div>
+      <div style="perspective:250px;width:150px;margin:20px"><p id="bm-text-wrap-3d" style="margin:0;width:90px;transform:rotateX(30deg) rotateY(-25deg)">a few words that wrap over lines</p></div>
+      <div id="bm-text-slot-in" style="margin:30px;width:200px">slotted in a rotated shadow tree</div>
+      <div style="margin:30px;transform:rotate(20deg);width:200px"><div id="bm-text-slot-out" style="width:150px">slotted under a rotated host's ancestor</div></div>
+      <div style="margin:30px;transform:rotate(20deg);width:200px"><div id="bm-shadow-host" style="width:150px"></div></div>
+      <div style="margin:30px;transform:rotate(20deg);width:200px"><div style="display:contents"><span id="bm-text-contents">under display contents</span></div></div>
       <div style="width:120px;transform:rotate(10deg)"><span id="bm-inline" style="padding:2px;border:1px solid">some words that wrap over lines here</span></div>`
       )
     );
     await t.page.evaluate(() => {
+      for (const [id, wrapper] of [
+        ['bm-text-slot-in', 'transform:rotate(25deg);width:150px'],
+        ['bm-text-slot-out', 'transform:rotate(-10deg) scale(1.2);width:150px'],
+        ['bm-shadow-host', 'margin:5px;width:100px;height:30px;border:2px solid'],
+      ]) {
+        const shadow = document.getElementById(id ?? '')?.attachShadow({ mode: 'open' });
+        if (shadow) shadow.innerHTML = `<div style="${wrapper}"><slot></slot></div>`;
+      }
       scrollTo(0, 25);
       const scroller = document.getElementById('bm-scroller');
       if (scroller) scroller.scrollTop = 60;
@@ -85,8 +98,17 @@ for (const id of [
 }
 
 // A text node's quads are its line boxes, transformed with its ancestors: rotated in 2D, with
-// sides of different heights in 3D, one per line when it wraps.
-for (const id of ['bm-text-2d', 'bm-text-3d', 'bm-text-wrap'])
+// sides of different heights in 3D, one per line when it wraps; up the flat tree, through slots,
+// shadow trees and display: contents.
+for (const id of [
+  'bm-text-2d',
+  'bm-text-3d',
+  'bm-text-wrap',
+  'bm-text-wrap-3d',
+  'bm-text-slot-in',
+  'bm-text-slot-out',
+  'bm-text-contents',
+])
   test(`getContentQuads of a text node matches Chrome under a transformed ancestor: ${id}`, async () => {
     const text = async (side: TestPage['chrome']) => {
       const { node } = await side.send('DOM.describeNode', { nodeId: await nodeId(side, `#${id}`), depth: 1 });
@@ -100,6 +122,27 @@ for (const id of ['bm-text-2d', 'bm-text-3d', 'bm-text-wrap'])
     assert.equal(oq.quads.length, cq.quads.length, 'quads');
     oq.quads.forEach((q, i) => close(q, cq.quads[i] ?? [], 'quad'));
   });
+
+// An element in a shadow tree is transformed with the ancestors of its host.
+test('getBoxModel and getContentQuads match Chrome in a shadow tree under a rotated ancestor', async () => {
+  const id = async (side: TestPage['chrome']) => {
+    const { node } = await side.send('DOM.describeNode', {
+      nodeId: await nodeId(side, '#bm-shadow-host'),
+      depth: 2,
+      pierce: true,
+    });
+    const el = node.shadowRoots?.[0]?.children?.[0];
+    assert.equal(el?.nodeName, 'DIV');
+    return el.backendNodeId;
+  };
+  const chrome = await t.chrome.send('DOM.getBoxModel', { backendNodeId: await id(t.chrome) });
+  const ours = await t.ours.send('DOM.getBoxModel', { backendNodeId: await id(t.ours) });
+  for (const box of ['content', 'padding', 'border', 'margin'] as const) close(ours.model[box], chrome.model[box], box);
+  const cq = await t.chrome.send('DOM.getContentQuads', { backendNodeId: await id(t.chrome) });
+  const oq = await t.ours.send('DOM.getContentQuads', { backendNodeId: await id(t.ours) });
+  assert.equal(oq.quads.length, cq.quads.length);
+  oq.quads.forEach((q, i) => close(q, cq.quads[i] ?? [], 'quad'));
+});
 
 test('getBoxModel matches Chrome under a positioned, transformed body', async () => {
   await t.page.evaluate(() => {

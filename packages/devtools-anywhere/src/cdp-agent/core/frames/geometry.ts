@@ -70,9 +70,12 @@ const containsFixed = (style: CSSStyleDeclaration) =>
   /\b(transform|perspective|filter|translate|rotate|scale|contain)\b/.test(style.willChange) ||
   style.getPropertyValue('content-visibility') === 'auto';
 
-/** Whether the element or an ancestor is transformed: a cheap check before following the layout. */
+/**
+ * Whether the element or an ancestor (up the flat tree, out of shadow trees) is transformed: a
+ * cheap check before following the layout.
+ */
 export function hasTransformedAncestor(el: Element): boolean {
-  for (let a: Element | null = el; a; a = a.parentElement) if (isTransformed(styleOf(a))) return true;
+  for (let a: Element | null = el; a; a = flatParent(a)) if (isTransformed(styleOf(a))) return true;
   return false;
 }
 
@@ -419,8 +422,8 @@ function expose(scroller: Element | Window, rect: Box, visible: Box): Box {
   };
 }
 
-/** The parent of an element in the flat tree: a slotted element's slot, a shadow root's host. */
-function flatParent(el: Element): Element | null {
+/** The parent of a node in the flat tree: a slotted node's slot, a shadow root's host. */
+export function flatParent(el: Element | Text): Element | null {
   const root = el.getRootNode();
   return el.assignedSlot ?? el.parentElement ?? (isShadowRoot(root) ? root.host : null);
 }
@@ -644,9 +647,9 @@ export function svgRootLayout(el: Element): { m: DOMMatrix; width: number; heigh
 }
 
 /**
- * An inline element's line boxes relative to its border box (the union of them), measured with
- * the transforms of it and its ancestors switched off for the moment (or other boxes laid out in it,
- * such as a text node's: `rects`, relative to the same border box) (2D transforms that do not
+ * An inline element's line boxes (or other boxes laid out in it, such as a text node's: `rects`)
+ * relative to its border box (the union of them), measured with
+ * the transforms of it and its ancestors switched off for the moment (2D transforms that do not
  * move anything, so that containing blocks stay), by animations that are gone before anything is
  * drawn and change no attribute. Null when the page's own !important transform wins over the
  * animation, and when a scrolled ancestor (or the document) may owe its scroll position to the
@@ -658,7 +661,7 @@ export function untransformedBoxes(
 ): Box[] | null {
   const off = { transform: 'translate(0px)', translate: 'none', rotate: 'none', scale: 'none' };
   const animated: Element[] = [];
-  for (let a: Element | null = el; a; a = a.parentElement) {
+  for (let a: Element | null = el; a; a = flatParent(a)) {
     // Switching the transforms off can shrink a scroller's scrollable overflow and clamp its
     // position, which queues a scroll event the page would see even if the position is put back.
     if ((a.scrollLeft || a.scrollTop) && !fillsScrollEnd(a, [el, ...animated])) return null;
