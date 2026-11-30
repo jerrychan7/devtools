@@ -27,7 +27,12 @@ const Z_INDEX = typeof HTMLElement.prototype.showPopover === 'function' ? 214748
 function bounds(quad: number[]) {
   const xs = quad.filter((_, i) => i % 2 === 0);
   const ys = quad.filter((_, i) => i % 2 === 1);
-  return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) };
+  return {
+    left: Math.min(...xs),
+    top: Math.min(...ys),
+    right: Math.max(...xs),
+    bottom: Math.max(...ys),
+  };
 }
 
 /** Whether a quad is an axis-aligned rectangle. */
@@ -39,7 +44,9 @@ function isRect(quad: number[]) {
 type RGBA = Protocol.DOM.RGBA;
 
 /** A highlight's config, with highlightFrame's outline of the content box. */
-type Config = Protocol.Overlay.HighlightConfig & { contentOutlineColor?: RGBA | undefined };
+type Config = Protocol.Overlay.HighlightConfig & {
+  contentOutlineColor?: RGBA | undefined;
+};
 
 const color = (c: RGBA | undefined, fallback: string) => (c ? `rgba(${c.r},${c.g},${c.b},${c.a ?? 1})` : fallback);
 
@@ -102,7 +109,11 @@ class Highlighter {
   private track(el: Element) {
     if (this.tracking) this.tracking.abort();
     this.tracking = new AbortController();
-    const options = { capture: true, passive: true, signal: this.tracking.signal };
+    const options = {
+      capture: true,
+      passive: true,
+      signal: this.tracking.signal,
+    };
     // Scrolling in the iframes holding the element moves it too, and does not reach the top window.
     for (
       let doc = documentOf(el), parent = parentFrameDocument(doc);
@@ -256,8 +267,11 @@ function labelOf(described: unknown): string {
   return `${typeof name === 'string' ? name : ''}${id}${cls}`;
 }
 
-/** Shows the viewport size in the top right corner for a moment after each resize, like Chrome. */
-function viewportSizeOnResize() {
+/**
+ * Shows the viewport size in the top right corner for a moment after each resize, like Chrome,
+ * whose size label takes the place of the inspect tool (`onShow`).
+ */
+function viewportSizeOnResize(onShow: () => void) {
   const label = new OwnLayer(
     'viewport-size',
     RANK.viewportSize,
@@ -268,6 +282,7 @@ function viewportSizeOnResize() {
   );
   let timer: ReturnType<typeof setTimeout> | undefined;
   const onResize = () => {
+    onShow();
     label.show().textContent = `${innerWidth}px × ${innerHeight}px`;
     clearTimeout(timer);
     timer = setTimeout(() => label.remove(), 1000);
@@ -330,11 +345,26 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     RANK.highlightDrawing,
     'highlight'
   );
+  // The window controls overlay's title bar: like Chrome's, an inspect tool, which the others and
+  // the persistent overlays' commands take the place of (InspectorOverlayAgent::PickTheRightTool).
+  const windowControls = new OverlayDrawing(
+    loadInspectorOverlay,
+    Z_INDEX,
+    'overlay-window-controls',
+    RANK.highlightDrawing,
+    'windowControlsOverlay'
+  );
+  const endWindowControls = () => windowControls.draw([]);
   const highlighter = new Highlighter((el, config) => {
     const legacy = config.cssGridColor;
     const grid =
       legacy && (legacy.r || legacy.g || legacy.b || legacy.a)
-        ? { rowLineColor: legacy, columnLineColor: legacy, rowLineDash: true, columnLineDash: true }
+        ? {
+            rowLineColor: legacy,
+            columnLineColor: legacy,
+            rowLineDash: true,
+            columnLineDash: true,
+          }
         : config.gridHighlightConfig;
     const calls: DrawCall[] = [];
     const highlight = el && grid ? gridHighlight(el, grid, ctx.declaredValue) : null;
@@ -352,7 +382,7 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     gridDrawing.draw(calls);
   });
   let stopInspect: (() => void) | null = null;
-  const showViewportSize = viewportSizeOnResize();
+  const showViewportSize = viewportSizeOnResize(() => endWindowControls());
   const overlayTools = registerOverlayTools(ctx, Z_INDEX, loadInspectorOverlay);
 
   /**
@@ -424,7 +454,9 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
       cancelAnimationFrame(frame);
       frame = 0;
       highlighter.hide();
-      session.emit('Overlay.inspectNodeRequested', { backendNodeId: nodes.backendIdOf(el) });
+      session.emit('Overlay.inspectNodeRequested', {
+        backendNodeId: nodes.backendIdOf(el),
+      });
     };
     const listening = new AbortController();
     const options = { capture: true, signal: listening.signal };
@@ -480,7 +512,11 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     const link = [...mergedFrames.frames()].find(([n]) => n === ns)?.[1];
     // Gone: the page's own handler answers as for any unknown id.
     if (!link) throw new CdpError('No node with given id found');
-    const ids = { nodeId: params.nodeId, backendNodeId: params.backendNodeId, objectId: params.objectId };
+    const ids = {
+      nodeId: params.nodeId,
+      backendNodeId: params.backendNodeId,
+      objectId: params.objectId,
+    };
     const client = mergedFrames.forSession(session);
     const generation = highlighter.generation;
     const [box, described] = await Promise.all([
@@ -494,6 +530,31 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     highlighter.remote(model, ownerContentToTop(link.owner), params.highlightConfig, labelOf(described));
   }
 
+  // The persistent overlays' commands, which in Chrome pick the inspect tool anew once done.
+  const thenEnd =
+    <P>(run: (params: P) => void) =>
+    (params: P) => {
+      run(params);
+      endWindowControls();
+    };
+  const tool = overlayTools.commands;
+  const persistentCommands = {
+    // Showing either, Chrome's overlay switches to the highlight's, the title bar gone.
+    setShowHinge(params: Protocol.Overlay.SetShowHingeRequest) {
+      tool.setShowHinge(params);
+      if (params.hingeConfig) endWindowControls();
+    },
+    setShowDisplayCutout(params: Protocol.Overlay.SetShowDisplayCutoutRequest) {
+      tool.setShowDisplayCutout(params);
+      if (params.displayCutoutConfig) endWindowControls();
+    },
+    setShowGridOverlays: thenEnd(tool.setShowGridOverlays),
+    setShowFlexOverlays: thenEnd(tool.setShowFlexOverlays),
+    setShowContainerQueryOverlays: thenEnd(tool.setShowContainerQueryOverlays),
+    setShowScrollSnapOverlays: thenEnd(tool.setShowScrollSnapOverlays),
+    setShowIsolatedElements: thenEnd(tool.setShowIsolatedElements),
+  };
+
   session.register('Overlay', {
     enable: () => {},
     disable() {
@@ -501,13 +562,16 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
       highlighter.hide();
       showViewportSize(false);
       overlayTools.clear();
+      endWindowControls();
     },
 
     ...overlayTools.commands,
+    ...persistentCommands,
 
     /** Highlights the frame's owner element, its content box only, in the colors given. */
     highlightFrame(params: Protocol.Overlay.HighlightFrameRequest) {
       const owner = frameOwner(params.frameId);
+      endWindowControls();
       const none = { r: 0, g: 0, b: 0, a: 0 };
       if (owner)
         highlighter.element(owner, {
@@ -524,14 +588,19 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
 
     highlightNode(params: Protocol.Overlay.HighlightNodeRequest) {
       const ns = ownerOfId(params.nodeId) ?? ownerOfId(params.backendNodeId) ?? ownerOfId(params.objectId);
-      if (ns !== undefined) return highlightMerged(ns, params);
+      if (ns !== undefined) {
+        endWindowControls();
+        return highlightMerged(ns, params);
+      }
       const node = resolveNode(ctx, params);
+      endWindowControls();
       const el = isElement(node) ? node : node.parentElement;
       if (el) highlighter.element(el, params.highlightConfig);
       return undefined;
     },
 
     highlightRect(params: Protocol.Overlay.HighlightRectRequest) {
+      endWindowControls();
       highlighter.area(
         params.x,
         params.y,
@@ -543,23 +612,27 @@ export function registerOverlay(ctx: Context, loadInspectorOverlay: InspectorOve
     },
 
     highlightQuad(params: Protocol.Overlay.HighlightQuadRequest) {
+      endWindowControls();
       highlighter.areaQuad(params.quad, color(params.color, 'transparent'), color(params.outlineColor, ''));
     },
 
     hideHighlight: () => highlighter.hide(),
 
     /**
-     * Chrome draws a fake title bar with the platform's window buttons (not yet here: roadmap);
-     * the frontend itself rewrites the page's env(titlebar-area-*) fallbacks. Like any of
-     * Chrome's inspect tools, showing or hiding it ends the highlight and inspect mode.
+     * A fake title bar with the platform's window buttons, drawn by Chrome's overlay code; the
+     * frontend itself rewrites the page's env(titlebar-area-*) fallbacks. Like any of Chrome's
+     * inspect tools, showing or hiding it ends the highlight and inspect mode.
      */
     setShowWindowControlsOverlay(params: Protocol.Overlay.SetShowWindowControlsOverlayRequest) {
-      if (params.windowControlsOverlayConfig) checkWindowControls(params.windowControlsOverlayConfig);
+      const config = params.windowControlsOverlayConfig;
+      if (config) checkWindowControls(config);
       stopInspect?.();
       highlighter.hide();
+      windowControls.draw(config ? [['drawWindowControlsOverlay', config]] : []);
     },
 
     setInspectMode(params: Protocol.Overlay.SetInspectModeRequest) {
+      endWindowControls();
       if (params.mode === 'none') stopInspect?.();
       else startInspect(params.highlightConfig ?? {});
     },

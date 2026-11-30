@@ -1,7 +1,8 @@
 // The device overlays: the display cutout and the hinge (Overlay.setShowDisplayCutout,
 // setShowHinge), which Blink hands Chrome's overlay as drawHighlight paths
-// (inspector_overlay_agent.cc, DisplayCutout::Draw, Hinge::Draw), against Chrome's own overlay,
-// pixel for pixel. The page loads the tests' bundle by its URL, so that the
+// (inspector_overlay_agent.cc, DisplayCutout::Draw, Hinge::Draw), and the window controls overlay
+// (setShowWindowControlsOverlay, drawn by the overlay's tool_window_controls), each against
+// Chrome's own overlay, pixel for pixel. The page loads the tests' bundle by its URL, so that the
 // overlay loads inspector-overlay.js from next to it, as on a real page.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -214,6 +215,87 @@ test('a page requiring Trusted Types still gets the hinge, the cutout and isolat
     await t.page.close();
     t = main;
   }
+});
+
+const wco = (windowControlsOverlayConfig?: Protocol.Overlay.WindowControlsOverlayConfig) => (side: Side) =>
+  side.send('Overlay.setShowWindowControlsOverlay', windowControlsOverlayConfig ? { windowControlsOverlayConfig } : {});
+
+test('the window controls overlay is painted as Chrome paints it, on each platform', async () => {
+  for (const selectedPlatform of ['Windows', 'Mac', 'Linux']) {
+    for (const themeColor of ['#ffffff', '#1a73e8']) {
+      const config = { showCSS: false, selectedPlatform, themeColor };
+      const { covered, missed } = await compare(wco(config), wco());
+      assert.ok(covered > 100, `${selectedPlatform} ${themeColor}: Chrome's covers ${covered} pixels`);
+      assert.equal(missed, 0, `${selectedPlatform} ${themeColor}: ${missed} of the ${covered} pixels differ`);
+    }
+  }
+});
+
+test('the window controls overlay goes as Chrome takes it away', async () => {
+  const config = {
+    showCSS: true,
+    selectedPlatform: 'Windows',
+    themeColor: '#1a73e8',
+  };
+  // What each side shows after each step, as screenshots, compared where the title bar is (the
+  // highlights in between are not what this is about).
+  const steps = async (side: Side) => {
+    const seen: Pixels[] = [];
+    const after = async (run: () => Promise<unknown>) => {
+      await run();
+      for (let i = 0; i < 20; i++) await frames();
+      seen.push(await shot());
+    };
+    const box = await nodeId(side, '#box');
+    await after(() => wco(config)(side));
+    await after(() => side.send('Overlay.hideHighlight'));
+    await after(() => side.send('Overlay.highlightNode', { nodeId: box, highlightConfig: {} }));
+    await after(() => side.send('Overlay.hideHighlight'));
+    await after(() => wco(config)(side));
+    await after(() =>
+      side.send('Overlay.setInspectMode', {
+        mode: 'searchForNode',
+        highlightConfig: {},
+      })
+    );
+    await after(() =>
+      side.send('Overlay.setInspectMode', {
+        mode: 'none',
+        highlightConfig: {},
+      })
+    );
+    await after(() => wco(config)(side));
+    // Hiding the hinge or the cutout leaves it; showing either takes it away (Chrome's overlay
+    // switches to the highlight's to draw them), and so do the persistent overlays' commands.
+    await after(() => hinge()(side));
+    await after(() => cutout()(side));
+    await after(() => hinge({ rect: { x: 10, y: 100, width: 5, height: 5 } })(side));
+    await after(() => hinge()(side));
+    await after(() => wco(config)(side));
+    await after(() =>
+      cutout({
+        rect: { x: 10, y: 100, width: 5, height: 5 },
+        shape: 'rectangle',
+      })(side)
+    );
+    await after(() => cutout()(side));
+    await after(() => wco(config)(side));
+    await after(() =>
+      side.send('Overlay.setShowGridOverlays', {
+        gridNodeHighlightConfigs: [],
+      })
+    );
+    await after(() => wco(config)(side));
+    await after(() => wco()(side));
+    return seen;
+  };
+  const chrome = await steps(t.chrome);
+  const ours = await steps(t.ours);
+  chrome.forEach((c, i) => {
+    const o = ours[i];
+    assert.ok(o);
+    assert.equal(mismatches(c, o, { x: 0, y: 0, width: c.width, height: 40 }), 0, `step ${i + 1}`);
+  });
 });
 
 test('the hinge is painted as Chrome paints it', async () => {

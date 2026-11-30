@@ -16,6 +16,9 @@ export type InspectorOverlayLoader = () => Promise<InspectorOverlayModule>;
 /** A call to the package's dispatch: the name of a method of its overlay, and its argument. */
 export type DrawCall = [name: string, argument: unknown];
 
+/** The package's overlays we draw with (main.ts's names). */
+type OverlayName = 'persistent' | 'highlight' | 'windowControlsOverlay';
+
 type Dispatch = (message: unknown[]) => void;
 
 /** How long after a failed load to try again, in ms. */
@@ -99,17 +102,18 @@ export class OverlayDrawing {
   /** Its rank in the top layer (top-layer.ts's RANK). */
   private readonly rank: number;
   /**
-   * Which of the package's overlays draws: the persistent one, or the highlight's, which also
-   * draws a highlight's flex parts (drawHighlight) and passes the persistent calls on.
+   * Which of the package's overlays draws: the persistent one, the highlight's, which also
+   * draws a highlight's flex parts (drawHighlight) and passes the persistent calls on, or the
+   * window controls overlay's title bar.
    */
-  private readonly overlay: 'persistent' | 'highlight';
+  private readonly overlay: OverlayName;
 
   constructor(
     load: InspectorOverlayLoader | undefined,
     zIndex: number,
     name: string,
     rank: number,
-    overlay: 'persistent' | 'highlight' = 'persistent'
+    overlay: OverlayName = 'persistent'
   ) {
     this.load = load;
     this.zIndex = zIndex;
