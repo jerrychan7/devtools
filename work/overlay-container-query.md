@@ -2,7 +2,7 @@
 
 - 目标：容器查询常驻叠加层（`setShowContainerQueryOverlays`，含标出被查询的后代、`DOM.getQueryingDescendantsForContainer`）以及悬停高亮（`highlightNode`）里的容器框与 Chrome 一致；绘制走路线 B，层级按 `core/top-layer.ts` 的 RANK
 - 验收：新建 `overlay/overlay-container-query.conformance.test.ts` 全绿
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：overlay-container-query（local 会话，worktree overlay-container-query-3d4a7f）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
 - 开始：2026-11-30　最后更新：2026-11-30
@@ -46,7 +46,7 @@
 - 做错的代价：低，只影响绘制，可改回。
 - 推荐：做，绘制走路线 B。
 - 处理：已按推荐
-- 决定：做了（336c820a 对照测试，50b23ca3 实现）。读不到的跨源样式表里的 `@container` 规则查不到后代，写进 limitations（见提交）。
+- 决定：做了（336c820a 对照测试，50b23ca3 实现）。读不到的跨源样式表里的 `@container` 规则查不到后代，写进 limitations（539dcf02）。
 
 ### 悬停高亮里的容器框
 - Chrome：Styles 面板悬停容器链接时（`fe/core/sdk/OverlayModel.ts:799-806`，mode `container-outline`）按 `containerQueryContainerHighlightConfig` 画容器内容盒的虚线框。
@@ -64,6 +64,7 @@
 
 ## 进度
 
-- 下一步：多角度复审
+- 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0
 - 卡住：无
-- 已完成：Chrome 实测与源码对照；对照测试（改前全失败）；实现；性能；limitations、roadmap、CHANGELOG；overlay-others 卡的协议对照已改为现状
+- 已完成：Chrome 实测与源码对照；对照测试（336c820a，改前全失败，改后 7 例全过）；实现（50b23ca3）；limitations（539dcf02）；性能（8e7e91ac）；CHANGELOG、roadmap、overlay-others 协议对照（dfcc5a7a）；两路复审（Chrome 正确性、测试/文档/提交）后返工（45cc60e9），复审无问题。相关测试（overlay 各对照测试、container-for-node、css-conditions）、lint、typecheck 通过。overlay-flex 卡「线型与线条位置」里「Shapes 由容器查询共用」已过时：该卡在别的会话，已写进共享笔记，未直接改。
+- 范围外：`domains/css/css.ts` 原已超 1100 行（lint 警告），本卡加了几行，未拆分。
