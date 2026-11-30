@@ -64,7 +64,9 @@ setUpAndTearDown(
                 const el = document.getElementById(frame);
                 return el instanceof HTMLIFrameElement && el.contentDocument?.getElementById(inner);
               });
-            const wait = () => (loaded() ? done() : setTimeout(wait, 20));
+            // A document that never comes in place fails the cases in it, not the setup.
+            const until = Date.now() + 5000;
+            const wait = () => (loaded() || Date.now() > until ? done() : setTimeout(wait, 20));
             wait();
           }),
         BODY,
@@ -139,8 +141,8 @@ for (const which of ['root', 'inner'] as const)
     const t = pages[which];
     assert.ok(t);
     // Where the node's center is on screen: the iframe's content box, then the node's place in its
-    // document scaled by the iframe's zoom. The iframe sits below the viewport: brought into it
-    // (after the box model tests, which run first).
+    // document scaled by the iframe's zoom. The iframe sits below the viewport: brought into it,
+    // and the page scrolled back afterwards for the other cases.
     const point = await t.page.evaluate(() => {
       const frame = document.getElementById('z-frame');
       if (!(frame instanceof HTMLIFrameElement)) return null;
@@ -169,6 +171,33 @@ for (const which of ['root', 'inner'] as const)
     };
     const chrome = await t.chrome.send('DOM.getNodeForLocation', point);
     const ours = await t.ours.send('DOM.getNodeForLocation', point);
-    assert.equal(await name(t.chrome, chrome.backendNodeId), 'z-deep');
-    assert.equal(await name(t.ours, ours.backendNodeId), 'z-deep');
+    try {
+      assert.equal(await name(t.chrome, chrome.backendNodeId), 'z-deep');
+      assert.equal(await name(t.ours, ours.backendNodeId), 'z-deep');
+    } finally {
+      await t.page.evaluate(() => scrollTo(0, 25));
+    }
   });
+
+// A text node's quads (its line boxes) under a zoomed perspective and a 3D rotation.
+for (const which of ['root', 'inner'] as const)
+  test(
+    `getContentQuads of a text node matches Chrome under zoom (${which})`,
+    // Text under a transformed ancestor gets its bounding boxes, zoomed or not: card
+    // work/dom-text-quads-transformed.md.
+    { todo: 'text node quads under transforms' },
+    async () => {
+      const t = pages[which];
+      assert.ok(t);
+      const text = async (side: Side) => {
+        const { root } = await side.send('DOM.getDocument', { depth: -1, pierce: true });
+        const node = find(root, 'z-text-host')?.children?.[0];
+        assert.equal(node?.nodeType, 3);
+        return node.backendNodeId;
+      };
+      const ours = await t.ours.send('DOM.getContentQuads', { backendNodeId: await text(t.ours) });
+      const chrome = await t.chrome.send('DOM.getContentQuads', { backendNodeId: await text(t.chrome) });
+      assert.equal(ours.quads.length, chrome.quads.length, 'quads');
+      ours.quads.forEach((q, i) => close(q, chrome.quads[i] ?? [], 'quad'));
+    }
+  );
