@@ -257,6 +257,7 @@ Not merged (off, or no probe in it):
 - **Why**: a page cannot reach a cross-origin iframe's document.
 - **Same as Chrome**: `DOM.scrollIntoViewIfNeeded` in a cross-origin iframe scrolls the parent pages on too.
 - **`DOM.scrollIntoViewIfNeeded`**: the parent pages are scrolled asynchronously, after the answer.
+- **Cross-origin `<embed>`**: Chrome gives its document a child target, as an iframe's (measured in Chrome 159). Here it is linked only when its window can be told to be that embed's: the embed is the only one of its document whose window is not known and that may hold a frame, and the window the only child window no element of the document holds. With two or more such embeds whose documents have not linked yet, none of them is linked, nor shown as a cross-origin frame, till only one is left (its document links then, once the parent pings it or it loads again); an embed showing an image or a plugin counts among them unless its `type` names an image. An embed in a shadow tree is never linked. Why: an `<embed>` has no `contentWindow` and its window's `frameElement` cannot be read across origins; the page's child windows (`window[i]`) leave out shadow trees' frames and come in the order Chrome made the frames, not in document order (measured), so matching more than one by order or layout could pick the wrong element without a sign.
 
 <a id="dedicated-workers"></a>
 
