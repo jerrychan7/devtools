@@ -42,7 +42,7 @@ import { type Frame, type FrameChange, touchesFrames, walkFrameOwners } from '..
 import { childTargets, SCROLL_PARENT } from '../../core/frames/child-targets';
 import { attachShadowHook } from './attach-shadow';
 import { mergedDom, type SearchPart } from './merged';
-import { boxModel, contentQuads } from './box-model';
+import { contentQuads, reportedBoxModel } from './box-model';
 import { hitTest, scrollIntoViewIfNeeded } from '../../core/frames/geometry';
 
 export { boxModel, borderBoxToTop } from './box-model';
@@ -761,7 +761,7 @@ export function registerDom(ctx: Context) {
     getBoxModel(params: Protocol.DOM.GetBoxModelRequest): Protocol.DOM.GetBoxModelResponse | Promise<unknown> {
       const ns = merged.nsOf(params);
       if (ns !== undefined) return merged.quadsIn(ns, 'DOM.getBoxModel', params);
-      return { model: boxModel(element(params)) };
+      return { model: reportedBoxModel(element(params)) };
     },
 
     getContentQuads(

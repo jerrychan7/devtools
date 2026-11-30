@@ -57,6 +57,15 @@ const isTransformed = (style: CSSStyleDeclaration) =>
     return v !== '' && v !== 'none';
   });
 
+/** Whether an element with this style is the containing block of its fixed descendants. */
+const containsFixed = (style: CSSStyleDeclaration) =>
+  isTransformed(style) ||
+  style.perspective !== 'none' ||
+  style.filter !== 'none' ||
+  style.backdropFilter !== 'none' ||
+  /\b(paint|layout|strict|content)\b/.test(style.contain) ||
+  /\b(transform|perspective|filter|translate|rotate|scale)\b/.test(style.willChange);
+
 /** Whether the element or an ancestor is transformed: a cheap check before following the layout. */
 export function hasTransformedAncestor(el: Element): boolean {
   for (let a: Element | null = el; a; a = a.parentElement) if (isTransformed(styleOf(a))) return true;
@@ -201,7 +210,9 @@ export function localToViewport(el: Element): DOMMatrix | null {
           x -= a.scrollLeft * k;
           y -= a.scrollTop * k;
         }
-    if (!isHtmlElement(container)) {
+    // A zoomed fixed element's offsetParent is its positioned ancestor even when that does not
+    // contain it, while its offsets stay from the viewport (Chrome 159).
+    if (!isHtmlElement(container) || (position === 'fixed' && !containsFixed(styleOf(container)))) {
       // The viewport, or the document for the root elements.
       if (position === 'fixed') return flatten(new DOMMatrix().translate(x, y).multiply(m));
       if (node === doc.body || node === doc.documentElement) {
@@ -256,14 +267,14 @@ function frameElementOf(doc: Document): Element | null {
 function frameContentToViewport(owner: Element): DOMMatrix {
   const style = styleOf(owner);
   const z = zoomOf(owner);
-  // Computed border widths, unlike clientLeft, are not rounded to unzoomed pixels.
   const px = (name: string) => (parseFloat(style.getPropertyValue(name)) || 0) * z;
+  // Under zoom, computed border widths, unlike clientLeft, are not rounded to unzoomed pixels.
+  const left = z === 1 ? owner.clientLeft : px('border-left-width');
+  const top = z === 1 ? owner.clientTop : px('border-top-width');
   const rect = owner.getBoundingClientRect();
   const placed =
     (hasTransformedAncestor(owner) && localToViewport(owner)) || new DOMMatrix().translate(rect.left, rect.top);
-  return placed
-    .translate(px('border-left-width') + px('padding-left'), px('border-top-width') + px('padding-top'))
-    .scale(z, z);
+  return placed.translate(left + px('padding-left'), top + px('padding-top')).scale(z, z);
 }
 
 /**
@@ -601,7 +612,10 @@ function viewBoxTransform(svg: SVGSVGElement, width: number, height: number): DO
   return new DOMMatrix().translate(tx, ty).scale(sx, sy).translate(-vb.x, -vb.y);
 }
 
-/** The border box mapping and size of an outermost <svg>, from its user space mapping. */
+/**
+ * The border box mapping and size of an outermost <svg>, from its user space mapping; in the
+ * viewport's pixels its layout uses (its CSSOM lengths times {@link zoomOf}).
+ */
 export function svgRootLayout(el: Element): { m: DOMMatrix; width: number; height: number } | null {
   if (!isSvg(el, 'svg') || el.ownerSVGElement) return null;
   const mapping = svgToViewport(el);

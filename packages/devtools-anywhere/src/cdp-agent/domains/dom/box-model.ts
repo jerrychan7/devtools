@@ -54,11 +54,29 @@ function transformedLayout(el: Element, rect: DOMRect): { m: DOMMatrix; width: n
   // The line boxes of an inline element can fall short of its bounds, when transformed.
   const inline = style.display === 'inline';
   // Offsets are whole unzoomed pixels: under zoom, a 2D mapping is put back where the bounds say,
-  // which are those of the transformed border box.
-  const slack = 1 + zoomOf(el);
-  if (!inline && m.is2D && Math.abs(rect.left - b.left) <= slack && Math.abs(rect.top - b.top) <= slack) {
-    m = new DOMMatrix().translate(rect.left - b.left, rect.top - b.top).multiply(m);
-    b = bounds(m);
+  // which are those of the transformed border box (unzoomed, the mapping is left as it was).
+  const z = zoomOf(el);
+  const slack = 1 + z;
+  if (z !== 1 && !inline && Math.abs(rect.left - b.left) <= slack && Math.abs(rect.top - b.top) <= slack) {
+    if (m.is2D) {
+      m = new DOMMatrix().translate(rect.left - b.left, rect.top - b.top).multiply(m);
+      b = bounds(m);
+    } else {
+      // In 3D the bounds do not move with a shift on screen: the box is moved in its own plane,
+      // by Newton steps on how a local pixel moves them.
+      for (let i = 0; i < 3; i++) {
+        const dx = rect.left - b.left;
+        const dy = rect.top - b.top;
+        if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) break;
+        const bx = bounds(m.translate(1, 0));
+        const by = bounds(m.translate(0, 1));
+        const [a, c, e, d] = [bx.left - b.left, by.left - b.left, bx.top - b.top, by.top - b.top];
+        const det = a * d - c * e;
+        if (Math.abs(det) < 1e-6) break;
+        m = m.translate((d * dx - c * dy) / det, (a * dy - e * dx) / det);
+        b = bounds(m);
+      }
+    }
   }
   const near = (a: number, c: number, inside: number) => (inline ? (c - a) * inside >= -1 : Math.abs(a - c) <= 1);
   const ok =
@@ -77,6 +95,8 @@ function layoutSize(el: HTMLElement, style: CSSStyleDeclaration): { width: numbe
   const z = zoomOf(el);
   const width = el.offsetWidth * z;
   const height = el.offsetHeight * z;
+  // Unzoomed, offsetWidth is what was always used.
+  if (z === 1) return { width, height };
   const px = (name: string) => parseFloat(style.getPropertyValue(name));
   const edges = (a: string, b: string) =>
     style.boxSizing === 'border-box'
@@ -94,12 +114,21 @@ function layoutSize(el: HTMLElement, style: CSSStyleDeclaration): { width: numbe
 /**
  * Content, padding, border and margin boxes of an element, in the top viewport: transformed quads
  * like Chrome's, with the untransformed layout size (in its unzoomed pixels) as width and height.
- * Like Chrome, those of a node in an iframe are placed where the iframe shows it, then divided by
- * the scale the zoom of the iframes holding it gives its document.
+ * Those of a node in an iframe are placed where the iframe shows it: what the overlay draws.
  */
 export function boxModel(el: Element): Protocol.DOM.BoxModel {
-  const model = boxModelInFrame(el);
-  const m = reportedFrameToTop(el.ownerDocument);
+  return mapModel(boxModelInFrame(el), frameToTop(el.ownerDocument));
+}
+
+/**
+ * {@link boxModel} as DOM.getBoxModel reports it: like Chrome, the quads of a node in an iframe
+ * are divided by the scale the zoom of the iframes holding it gives its document.
+ */
+export function reportedBoxModel(el: Element): Protocol.DOM.BoxModel {
+  return mapModel(boxModelInFrame(el), reportedFrameToTop(el.ownerDocument));
+}
+
+function mapModel(model: Protocol.DOM.BoxModel, m: DOMMatrix | null): Protocol.DOM.BoxModel {
   if (!m) return model;
   const { content, padding, border, margin } = model;
   return {
