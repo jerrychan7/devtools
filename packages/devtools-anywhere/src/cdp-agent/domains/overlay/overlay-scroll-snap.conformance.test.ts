@@ -20,14 +20,17 @@ let t: TestPage;
 const STYLE = `<style>body { margin: 0 }
   .c { position: absolute; overflow: scroll; scroll-snap-type: both mandatory; border: 5px solid #ccc; padding: 10px;
     width: 200px; height: 150px }
+  .hide { display: none !important }
   i { display: block; width: 40px; height: 30px; margin: 20px; scroll-margin: 6px 3px 9px 12px; background: #eee }</style>`;
 
 /**
  * Snap containers: one with scroll-padding in px and %, areas aligned every way (one not rendered,
  * one far below, a non-snapping scroller's and a snapping scroller's areas inside); one right to
- * left snapping along x; a rotated one with a rotated area; one whose areas are in its shadow
- * tree, with absolute and fixed areas that belong to other containers; a vertical one; one with no
- * areas; one that does not scroll; one that does not snap; a flex container also shown as flex.
+ * left snapping along x; a rotated one with a rotated area and a fixed one; one whose areas are in
+ * its shadow tree (one slotted), with absolute and fixed areas that belong to other containers; a
+ * vertical one snapping along its block axis, with calc() in scroll-padding, and one along x; one
+ * with no areas; one that does not scroll; one that does not snap; a flex container also shown as
+ * flex.
  */
 const PAGE = `<div id=s1 class=c style="left:20px;top:20px;scroll-padding:10px 20%">
   <i style="scroll-snap-align:start"></i><i style="scroll-snap-align:center;margin-left:80px"></i>
@@ -41,16 +44,20 @@ const PAGE = `<div id=s1 class=c style="left:20px;top:20px;scroll-padding:10px 2
 </div>
 <div id=s3 class=c style="left:620px;top:40px;transform:rotate(10deg);scroll-snap-type:y proximity;scroll-padding:5%">
   <i style="scroll-snap-align:start;transform:rotate(30deg)"></i><i style="scroll-snap-align:center"></i>
+  <i style="scroll-snap-align:end;position:fixed;left:120px;top:20px;margin:0"></i>
 </div>
 <div style="position:absolute;left:20px;top:320px;width:250px;height:200px">
-  <div id=s4 class=c style="position:static"><div id=host></div>
+  <div id=s4 class=c style="position:static"><div id=host><i style="scroll-snap-align:end;width:60px"></i></div>
     <i style="scroll-snap-align:start;position:absolute;left:150px;top:150px"></i>
     <i style="scroll-snap-align:start;position:fixed;left:860px;top:660px;margin:0"></i>
     <div style="position:relative"><i style="scroll-snap-align:end;position:absolute;left:100px;top:0"></i></div>
   </div>
 </div>
-<div id=s5 class=c style="left:320px;top:320px;writing-mode:vertical-rl;scroll-snap-type:block mandatory">
+<div id=s5 class=c style="left:320px;top:320px;writing-mode:vertical-rl;scroll-snap-type:block mandatory;scroll-padding:calc(5px + 10%)">
   <i style="scroll-snap-align:start end"></i><i style="scroll-snap-align:end center"></i>
+</div>
+<div id=s6 class=c style="left:20px;top:540px;height:100px;writing-mode:vertical-rl;scroll-snap-type:x mandatory">
+  <i style="scroll-snap-align:start end"></i><i style="scroll-snap-align:center"></i>
 </div>
 <div id=empty class=c style="left:620px;top:320px;width:100px;height:60px"><i style="scroll-snap-align:none"></i></div>
 <div id=visible class=c style="left:620px;top:420px;width:100px;height:60px;overflow:visible"><i style="scroll-snap-align:start"></i></div>
@@ -68,7 +75,7 @@ setUpAndTearDown(
         document.body.insertAdjacentHTML('beforeend', html);
         const root = document.getElementById('host')?.attachShadow({ mode: 'open' });
         if (root)
-          root.innerHTML = `<i style="display:block;width:40px;height:30px;scroll-snap-align:center;scroll-margin:4px"></i>`;
+          root.innerHTML = `<i style="display:block;width:40px;height:30px;scroll-snap-align:center;scroll-margin:4px"></i><slot></slot>`;
       },
       STYLE,
       PAGE
@@ -142,7 +149,7 @@ const persistent =
     await side.send('Overlay.setShowScrollSnapOverlays', { scrollSnapHighlightConfigs: configs });
   };
 
-const DRAWN = ['#s1', '#s1n', '#s2', '#s3', '#s4', '#s5', '#flex'];
+const DRAWN = ['#s1', '#s1n', '#s2', '#s3', '#s4', '#s5', '#s6', '#flex'];
 
 test("the scroll snap overlay looks like Chrome's: snapport, scroll-padding, snap areas, alignment points", async () => {
   const { covered, missed } = await compare(persistent(DRAWN), DRAWN.length);
@@ -160,11 +167,16 @@ test('the same containers are drawn as in Chrome: a scroll container that snaps 
     await frames();
     const blank = await shot();
     const covered = mismatches(chrome, blank, { x: 0, y: 0, width: blank.width, height: blank.height });
+    assert.equal((await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls())).length, 0);
     await persistent([selector])(t.ours, true);
-    await frames();
-    await frames();
-    await frames();
-    const shown = (await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls())).length;
+    // Drawn once inspector-overlay.js is loaded: waited for where Chrome draws, a few frames where it does not.
+    const shown = covered > 0 ? (await drawn(1)).length : (await frames(), await frames(), await frames(), 0);
+    if (!covered)
+      assert.equal(
+        (await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls())).length,
+        0,
+        selector
+      );
     await persistent([])(t.ours, false);
     if (covered > 0 !== DRAWN.includes(selector) || shown > 0 !== covered > 0)
       differ.push(`${selector}: Chrome ${covered > 0}, ours ${shown > 0}`);
@@ -244,7 +256,7 @@ test("the root's overlay: the viewport less scroll-padding, every area the viewp
       html.style.scrollSnapType = on ? 'y mandatory' : '';
       html.style.scrollPadding = on ? '30px 10%' : '';
       html.style.border = on ? '7px solid #ccc' : '';
-      for (const el of document.querySelectorAll('.c')) (el as HTMLElement).style.display = on ? 'none' : '';
+      for (const el of document.querySelectorAll('.c')) el.classList.toggle('hide', on);
       if (on)
         document.body.insertAdjacentHTML(
           'beforeend',
