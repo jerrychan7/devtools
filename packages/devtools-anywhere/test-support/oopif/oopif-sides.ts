@@ -32,8 +32,8 @@ export interface Side {
 export const get = (value: unknown, name: string): unknown =>
   typeof value === 'object' && value !== null ? Reflect.get(value, name) : undefined;
 
-/** The element holding the child page: `<iframe>` by default, or `<embed>` or `<object>`. */
-export type ChildOwner = 'iframe' | 'embed' | 'object';
+/** The element holding the child page: `<iframe>` by default, or `<embed>`, `<object>`, or a `<frame>` of a frameset. */
+export type ChildOwner = 'iframe' | 'embed' | 'object' | 'frame';
 
 export interface SideOptions {
   nested?: boolean;
@@ -57,10 +57,12 @@ export function linkedUrl(env: Env, { nested = false, owner = 'iframe' }: SideOp
     childUrl.searchParams.set('frameOrigins', thirdOrigin);
     childUrl.searchParams.set('grandchild', grandchildUrl.href);
   }
-  const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
+  const parentUrl = new URL(
+    fixtureUrl(env, owner === 'frame' ? 'frames/frame-link-frameset.html' : 'frames/frame-link-parent.html')
+  );
   parentUrl.searchParams.set('frameOrigins', nested ? `${childUrl.origin} ${thirdOrigin}` : childUrl.origin);
   parentUrl.searchParams.set('child', childUrl.href);
-  if (owner !== 'iframe') parentUrl.searchParams.set('owner', owner);
+  if (owner === 'embed' || owner === 'object') parentUrl.searchParams.set('owner', owner);
   return parentUrl.href;
 }
 

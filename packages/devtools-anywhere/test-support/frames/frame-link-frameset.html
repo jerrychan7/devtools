@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+  <head>
+    <title>frame link frameset</title>
+    <script>
+      // frame-link-parent.html as a frameset, for a cross-origin <frame> (id="child") linked to it:
+      // the probe with data-frame-origins from the query (`frameOrigins`), the child's URL in `child`.
+      const query = new URLSearchParams(location.search);
+      const origins = query.get('frameOrigins');
+      document.write(
+        '<script src="/packages/devtools-anywhere/dist-test/probe.iife.js" data-no-panel' +
+          (origins === null ? '' : ` data-frame-origins="${origins}"`) +
+          '></' +
+          'script>'
+      );
+      // A script after the frameset is not run: the child is pointed at once the frames are parsed.
+      addEventListener('DOMContentLoaded', () => (document.getElementById('child').src = query.get('child')));
+    </script>
+  </head>
+  <frameset rows="300,*" cols="400,*" border="0">
+    <frame id="child" />
+    <frame />
+    <frame />
+    <frame />
+  </frameset>
+</html>

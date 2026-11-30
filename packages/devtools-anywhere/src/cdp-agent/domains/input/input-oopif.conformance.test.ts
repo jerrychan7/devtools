@@ -364,3 +364,31 @@ for (const owner of ['object', 'embed'] as const) {
     assert.equal(expected['typed'], 'abc');
   });
 }
+
+/** Presses the field in the frame and types: where the focus is, and what the field got. */
+async function pressAndType(side: Side) {
+  await setUp(side);
+  const rect = async (expression: string, sessionId = '') =>
+    JSON.parse(String(await evaluate(side, `JSON.stringify(${expression}.getBoundingClientRect())`, sessionId)));
+  const frame = await rect("document.getElementById('child')");
+  const field = await rect("document.getElementById('field')", side.child);
+  const x = Math.round(frame.left + field.left + 5);
+  const y = Math.round(frame.top + field.top + 5);
+  const left = { button: 'left', clickCount: 1 };
+  await mouse(side, 'mousePressed', x, y, left);
+  await mouse(side, 'mouseReleased', x, y, left);
+  const focus = [
+    await evaluate(side, 'document.activeElement.id'),
+    await evaluate(side, 'document.activeElement.id', side.child),
+    await evaluate(side, 'document.hasFocus()', side.child),
+  ];
+  assert.equal(typeof (await side.send('Input.insertText', { text: 'abc' })), 'object');
+  return { focus, typed: await evaluate(side, "document.getElementById('field').value", side.child) };
+}
+
+test('ours: a press in a cross-origin <frame> of a frameset focuses its field, which takes the keys, as in Chrome', async () => {
+  const expected = await run(e => chromeSide(e, { owner: 'frame' }), pressAndType);
+  const actual = await run(e => oursSide(e, { owner: 'frame' }), pressAndType);
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(expected, { focus: ['child', 'field', true], typed: 'abc' });
+});

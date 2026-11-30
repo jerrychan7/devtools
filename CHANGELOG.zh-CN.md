@@ -6,7 +6,7 @@
 
 基于 Chrome 159（159.0.8154.13）。
 
-- 页面加载了探针的跨域 `<embed>`，在它是所在文档里唯一一个窗口未知的 embed 时，会像 iframe 一样链接成子 target：Elements 里它的文档显示在 embed 下，其中的 `DOM.scrollIntoViewIfNeeded` 会继续滚动父页面，输入也能送进去。这样的 embed 有多个时一个也不链接，直到只剩一个；shadow 树里的不链接（见[限制](docs/limitations.zh-CN.md#cross-origin-iframes)）。在链接的跨域 `<object>`、`<embed>` 上按下时，与 iframe 一样先给它的 frame 焦点，随后的键入能进到按下的输入框。
+- 页面加载了探针的跨域 `<embed>`，在它是所在文档里唯一一个窗口未知的 embed 时，会像 iframe 一样链接成子 target：Elements 里它的文档显示在 embed 下，其中的 `DOM.scrollIntoViewIfNeeded` 会继续滚动父页面，输入也能送进去。这样的 embed 有多个时一个也不链接，直到只剩一个；shadow 树里的不链接（见[限制](docs/limitations.zh-CN.md#cross-origin-iframes)）。在链接的跨域 `<object>`、`<frame>`、`<embed>` 上按下时，与 iframe 一样先给它的 frame 焦点，随后的键入能进到按下的输入框。
 - 叠加层里报错或停摆的命令现在与 Chrome 159 一致。`DOM.getContainerForNode` 有了应答，Styles 里每条 `@container` 规则都链到它的容器，不再报错。`Overlay.setShowWindowControlsOverlay`（Application > Manifest 的「Emulate Window Controls Overlay」）返回成功，暂不画标题栏（见[路线图](docs/roadmap.zh-CN.md)）。缺矩形的铰链按无效参数报错，不再让所有常驻叠加层停摆；铰链缺省填深灰、描 2px 边，宽为 0 时也画出来（折叠屏设备的折痕就是这样）；不合法的铰链和刘海按 Chrome 的错误码报错。
 - Grid 和 Flex 叠加层改由 Chrome 自己的叠加层绘制代码画（在页面上方的 iframe 里运行），外观与 Chrome 一致：虚线轨道线、斜线填充的间隙、按配置样式画的延长线，Flex 容器的行、子项分隔线、剩余空间和对齐标记。旋转的容器和同源 iframe 里的容器也画在 Chrome 画的位置。绘制代码第一次使用时从 bundle 旁边加载 `inspector-overlay.js`（自托管时与其他文件一起部署），在严格 CSP 或要求 Trusted Types 的页面上也能用。Grid 的线编号、轨道尺寸和区域名暂不绘制。
 - Application 面板的 IndexedDB 和 Cache Storage 视图现在也会随页面窗口之外的写入刷新：页面的 Service Worker（比如 Workbox 写入 Cache Storage）、其他 worker 和其他标签页。面板跟踪存储期间，代理比较每个存储桶的数据库（名称和版本）和缓存（名称和请求 URL）：页面可见时每三秒一次、窗口获得焦点或变为可见时，以及页面自己写入后 300 毫秒；比较时调用浏览器原生的方法，页面包装的同名方法既看不到也影响不了轮询；只在跟踪 Cache Storage 时才读取各缓存的条目。数据库里的内容不做比较，所以别处写入的 IndexedDB 内容要刷新才能看到。DevTools 断开后跟踪随之停止。
@@ -86,7 +86,7 @@
 
 基于 Chrome 156（156.0.8078.80）。
 
-- 支持同源 iframe，与 Chrome 一致：Elements 能展开；每个 iframe 在 Page 的 frame 树里有自己的 frame，在 Console 的上下文菜单里有自己的执行上下文，带着它的 console 消息和错误；Styles 显示它自己的样式表和媒体条件；Network 的请求标出所属 frame；高亮、检查模式和 Input 都能进入 iframe。shadow tree 里的 iframe 以及同源 `<object>`、`<embed>` 的文档同样是 frame；`Page.getResourceTree` 列出每个 frame 自己的资源。iframe 在 load 事件之前的日志和请求拿不到（srcdoc 和空 iframe 除外），导航要加载完成后才报出。
+- 支持同源 iframe，与 Chrome 一致：Elements 能展开；每个 iframe 在 Page 的 frame 树里有自己的 frame，在 Console 的上下文菜单里有自己的执行上下文，带着它的 console 消息和错误；Styles 显示它自己的样式表和媒体条件；Network 的请求标出所属 frame；高亮、检查模式和 Input 都能进入 iframe。shadow tree 里的 iframe 以及同源 `<object>`、`<frame>`、`<embed>` 的文档同样是 frame；`Page.getResourceTree` 列出每个 frame 自己的资源。iframe 在 load 事件之前的日志和请求拿不到（srcdoc 和空 iframe 除外），导航要加载完成后才报出。
 - 支持跨域 iframe：iframe 页面也加载探针，并且双方互相信任时（父页面配 `data-frame-origins`，iframe 页面配 `data-parent-origins`；Vite 选项为 `frameOrigins`、`parentOrigins`），它们作为子 target 接入，和 Chrome 的进程外 iframe 一样，通过 `Target.setAutoAttach` 和按 `sessionId` 转发的消息工作，直接嵌入、外壳模式、远程调试都支持。Elements 把它们的文档显示在 `<iframe>` 下（`DOM.getFrameOwner`），Console 里有它们的执行上下文；落在它们上面的输入会转进去，滚轮滚到底会传回父页面。每个接入它们的客户端各有自己的会话，与 Chrome 一致（比如页面上的 DevTools 和远程连入的 agent 同时调试）。导航后 target 保留，iframe 里再嵌的跨域 iframe 逐级接入。
 - 支持没有 `allow-same-origin` 的沙箱 iframe（`src` 与页面同源、`about:blank` 或 `srcdoc`）：沙箱文档加载探针，父页面的 `data-frame-origins` 写 `sandboxed`、沙箱文档的 `data-parent-origins` 写父页面的源时，它并入父页面的 target，和 Chrome 一样留在那里，不开子 target。Elements 把它的文档显示在 `<iframe>` 下，Console 里有它的执行上下文和消息，Network 有它的请求，Sources 有它的脚本，Styles 有它的样式表；高亮、检查模式和 Input 都能进入它。默认关闭；`src` 跨源的仍然拒绝，同站的也一样。其余差异见[能力边界](docs/limitations.zh-CN.md#sandboxed-iframes)。
 - `DOM.getNodeForLocation` 按文档坐标而不是视口坐标计算；`DOM.scrollIntoViewIfNeeded` 对不在视口内的元素滚到居中，与 Chrome 一致。`Input.dispatchMouseEvent` 悬停时按 Chrome 的顺序发出 `pointerout`、`pointerover`、`mouseout`、`mouseover`。
