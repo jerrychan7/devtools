@@ -152,6 +152,12 @@ export function authoredSizes(value: string, autoCount: number): string[] {
   return out;
 }
 
+/** A template as declared, if it can stand for the computed one (no var(), which is substituted later). */
+function declaredTemplate(el: Element, property: string, declared?: DeclaredValue): string | null {
+  const value = declared?.(el, property);
+  return value && !/var\(/i.test(value) ? value : null;
+}
+
 /** The last authored sizes read, by element and property, with what they were read for. */
 const authoredCache = new WeakMap<Element, Map<string, { key: string; sizes: string[] }>>();
 
@@ -165,7 +171,8 @@ function authoredOf(el: Element, property: string, autoCount: number, declared?:
   try {
     typed = String(el.computedStyleMap().get(property));
   } catch {}
-  const key = `${typed}\n${el.getAttribute('style') ?? ''}\n${autoCount}`;
+  const resolved = realmOf(el).getComputedStyle(el).getPropertyValue(property);
+  const key = `${typed}\n${resolved}\n${el.getAttribute('style') ?? ''}\n${autoCount}`;
   let byProperty = authoredCache.get(el);
   if (!byProperty) authoredCache.set(el, (byProperty = new Map()));
   const cached = byProperty.get(property);
@@ -193,17 +200,26 @@ function fixedSize(size: string, basis: number): number {
 }
 
 /**
- * How many times an auto repeat repeats: as many as fit the available space, at least one; one
- * when the space is indefinite (css-grid-2 §7.2.3.2).
+ * How many times an auto repeat repeats: as many as fit the available space, at least one; when
+ * the space is indefinite, the fewest that reach `minimum`, or one (css-grid-2 §7.2.3.2).
  */
-function autoRepeatCount(template: Template, available: number | null, gap: number, basis: number): number {
+function autoRepeatCount(
+  template: Template,
+  available: number | null,
+  gap: number,
+  basis: number,
+  minimum: number | null = null
+): number {
   const auto = template.auto;
   if (!auto) return 0;
-  if (available === null) return 1;
+  if (available === null && minimum === null) return 1;
   const others = template.sizes.filter((_, i) => i < auto.at || i >= auto.at + auto.sizes.length);
   const fixed = others.reduce((sum, size) => sum + fixedSize(size, basis), 0) + gap * others.length;
   const each = auto.sizes.reduce((sum, size) => sum + fixedSize(size, basis), 0) + gap * auto.sizes.length;
-  return each > 0 ? Math.max(1, Math.floor((available + gap - fixed) / each)) : 1;
+  if (each <= 0) return 1;
+  // Without a size, as many as it takes to reach the minimum one.
+  if (available === null) return Math.max(1, Math.ceil(((minimum ?? 0) + gap - fixed) / each));
+  return Math.max(1, Math.floor((available + gap - fixed) / each));
 }
 
 /** A numeric CSS value of the Typed OM in px, percentages of `basis`; NaN for what it cannot tell. */
@@ -261,9 +277,12 @@ function gapOf(el: Element, property: 'column-gap' | 'row-gap', basis: number): 
  * Where the tracks start and how much space goes between them, by `align-content` or
  * `justify-content` (css-align-3 §5.1), for `free` space left over by `count` tracks.
  */
-function distribute(value: string, free: number, count: number): { offset: number; extra: number } {
+function distribute(value: string, free: number, count: number, rtl: boolean): { offset: number; extra: number } {
   const safe = /\bsafe\b/.test(value) && !/\bunsafe\b/.test(value);
-  const position = value.replace(/\b(un)?safe\b/, '').trim();
+  let position = value.replace(/\b(un)?safe\b/, '').trim();
+  // Physical sides (justify-content only), left to right: right is the end. Right to left, Chrome
+  // keeps both at the start (measured).
+  if (position === 'right') position = rtl ? 'start' : 'end';
   if (!count) return { offset: 0, extra: 0 };
   switch (position) {
     case 'space-between':
@@ -285,6 +304,8 @@ interface LineSide {
   span: number | null;
   line: number | null;
   name: string | null;
+  /** A name without a number. */
+  bare: boolean;
 }
 
 /** A computed `grid-{column,row}-{start,end}` value. */
@@ -295,7 +316,7 @@ function lineSide(value: string): LineSide | null {
   const int = parts.find(p => /^-?\d+$/.test(p));
   const name = parts.find(p => p !== 'span' && !/^-?\d+$/.test(p)) ?? null;
   const n = int ? parseInt(int, 10) : null;
-  return span ? { span: n ?? 1, line: null, name } : { span: null, line: n ?? 1, name };
+  return span ? { span: n ?? 1, line: null, name, bare: false } : { span: null, line: n ?? 1, name, bare: !int };
 }
 
 /**
@@ -304,11 +325,14 @@ function lineSide(value: string): LineSide | null {
  * named lines, 1-based.
  */
 function leadingTracks(el: Element, axis: 'column' | 'row', explicit: number, lines: Map<string, number[]>): number {
-  const named = (name: string, side: 'start' | 'end') => lines.get(name) ?? lines.get(`${name}-${side}`) ?? [];
+  // A bare name means an area's side first (`a` as `a-start` or `a-end`), else lines named so; with
+  // a number, lines named so only (css-grid-2 §8.3.1).
+  const named = (name: string, side: 'start' | 'end', bare = false) =>
+    (bare ? lines.get(`${name}-${side}`) : undefined) ?? lines.get(name) ?? [];
   const definite = (side: LineSide, which: 'start' | 'end'): number | null => {
     if (side.line === null) return null;
     if (!side.name) return side.line > 0 ? side.line : explicit + 2 + side.line;
-    const list = named(side.name, which);
+    const list = named(side.name, which, side.bare);
     const k = side.line;
     if (k > 0) return k <= list.length ? (list[k - 1] ?? 1) : explicit + 1 + k - list.length;
     // All implicit lines count as named: those before the start are 0, -1, …
@@ -411,7 +435,13 @@ export function gridLayout(el: Element, declared?: DeclaredValue, width?: number
       return null;
     }
   })();
-  const computed = (property: string) => String(typed?.get(property) ?? style.getPropertyValue(property));
+  // Without the Typed OM (Firefox), the templates as declared, which keep repeat() and the explicit
+  // tracks apart as computed values do; resolved values list every track.
+  const computed = (property: string) =>
+    typed
+      ? String(typed.get(property))
+      : (/^grid-template-(columns|rows)$/.test(property) && declaredTemplate(el, property, declared)) ||
+        style.getPropertyValue(property);
   const definiteSize = (property: string) => {
     const value = computed(property);
     return value !== 'auto' && !/content|stretch/.test(value);
@@ -467,7 +497,14 @@ export function gridLayout(el: Element, declared?: DeclaredValue, width?: number
         : computed(`max-${physical}`).endsWith('px')
           ? px(computed(`max-${physical}`))
           : null;
-    const autoCount = autoRepeatCount(template, available, gap, contentSize);
+    const min = computed(`min-${physical}`);
+    const autoCount = autoRepeatCount(
+      template,
+      available,
+      gap,
+      contentSize,
+      min.endsWith('px') && px(min) > 0 ? px(min) : null
+    );
     const autoTracks = template.auto?.sizes.length ?? 0;
     const explicit = Math.max(
       template.sizes.length - autoTracks + autoCount * autoTracks,
@@ -487,7 +524,7 @@ export function gridLayout(el: Element, declared?: DeclaredValue, width?: number
     const kept = sizes.filter((_, i) => !collapsed(i));
     const used = kept.reduce((sum, size) => sum + size, 0) + gap * Math.max(kept.length - 1, 0);
     const alignment = style.getPropertyValue(inline ? 'justify-content' : 'align-content');
-    const { offset, extra } = distribute(alignment, contentSize - used, kept.length);
+    const { offset, extra } = distribute(alignment, contentSize - used, kept.length, rtl);
     const positions = [startInset + offset];
     sizes.forEach((size, i) =>
       positions.push((positions[i] ?? 0) + size + (i < sizes.length - 1 && !collapsed(i) ? gap + extra : 0))
@@ -516,6 +553,18 @@ export function gridLayout(el: Element, declared?: DeclaredValue, width?: number
   };
 }
 
+/** The parents' layouts worked out in this task: each subgrid axis asks for its parent's. */
+let parents: Map<Element, GridLayout | null> | null = null;
+
+function parentLayoutOf(parent: Element, declared?: DeclaredValue): GridLayout | null {
+  if (!parents) {
+    parents = new Map();
+    queueMicrotask(() => (parents = null));
+  }
+  if (!parents.has(parent)) parents.set(parent, gridLayout(parent, declared));
+  return parents.get(parent) ?? null;
+}
+
 /**
  * A subgrid's tracks along an axis: its parent grid's, those its `count` tracks span, in its own
  * coordinates (both in the same writing mode); its edge tracks lose its margin, border and padding
@@ -531,7 +580,7 @@ function subgridAxis(
   declared?: DeclaredValue
 ): Pick<GridAxis, 'positions' | 'gap'> | null {
   const parent = el.parentElement;
-  const parentLayout = parent && gridLayout(parent, declared);
+  const parentLayout = parent && parentLayoutOf(parent, declared);
   if (!parent || !parentLayout) return null;
   const axis = inline ? parentLayout.columns : parentLayout.rows;
   const style = realmOf(el).getComputedStyle(el);

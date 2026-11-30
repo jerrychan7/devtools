@@ -19,7 +19,8 @@ const STYLE = `<style>body { margin: 0 } .g { display: grid; position: absolute;
  * Explicit tracks with gaps (fr, minmax(), repeat(), auto, named lines), implicit ones before and
  * after, areas, alignment, right to left, the vertical writing modes, a scrolled container,
  * percentage and calc() gaps, subgrids, auto-fill and auto-fit, sizes in em or var(), rotated and
- * zoomed grids, uneven borders and padding, subgrids with their own margin, border and padding.
+ * zoomed grids, uneven borders and padding, subgrids with their own margin, border and padding,
+ * `justify-content: right`, auto-fill up to a min-width, an area's name as a line.
  */
 const PAGE = `<div id=basic class=g style="left:10px;top:10px;width:400px;grid-template-columns:100px 1fr 120px;grid-template-rows:60px 80px;gap:10px 20px"><i>a</i><i>b</i><i>c</i><i>d</i></div>
 <div id=fns class=g style="left:450px;top:10px;width:400px;grid-template-columns:repeat(2,50px) minmax(30px,1fr) auto;grid-template-rows:[top a] 20px [mid] repeat(2, [r] 30px) [end];gap:4px"><i>a</i></div>
@@ -50,6 +51,10 @@ const PAGE = `<div id=basic class=g style="left:10px;top:10px;width:400px;grid-t
 <div id=zm class=g style="left:10px;top:480px;width:200px;zoom:1.5;grid-template-columns:40px 60px;grid-template-rows:20px;gap:4px"></div>
 <div id=parent2 class=g style="left:350px;top:480px;width:400px;grid-template-columns:50px 60px 70px 80px;grid-template-rows:30px 30px;gap:5px 9px;justify-content:space-between"><div id=sub2 style="display:grid;grid-column:2/4;grid-row:1/3;grid-template-columns:subgrid [x] [] [y];grid-template-rows:subgrid;column-gap:2px"><i>x</i></div></div>
 <div id=scrollc class=g style="left:10px;top:620px;width:150px;height:60px;overflow:scroll;grid-template-columns:repeat(4,80px);grid-template-rows:30px;justify-content:end;align-content:center"></div><div id=p3 class=g style="left:10px;top:720px;width:400px;grid-template-columns:50px 60px 70px 80px;grid-template-rows:30px 30px 30px;gap:6px"><div id=s3 style="display:grid;grid-column:1/4;grid-row:1/4;grid-template-columns:subgrid;grid-template-rows:subgrid;padding:4px 7px;border:2px solid;margin:3px"><i>x</i><div id=s4 style="display:grid;grid-column:2/4;grid-row:2/3;grid-template-columns:subgrid;grid-template-rows:subgrid"></div></div></div>
+<div id=jr class=g style="left:800px;top:720px;width:150px;grid-template-columns:50px;justify-content:right"></div>
+<div id=jrr dir=rtl class=g style="left:800px;top:750px;width:150px;grid-template-columns:50px;justify-content:right"></div>
+<div id=mw class=g style="display:inline-grid;left:800px;top:780px;min-width:150px;grid-template-columns:repeat(auto-fill,50px)"></div>
+<div id=bare class=g style="left:450px;top:800px;width:300px;grid-template-columns:[a] 50px 50px;grid-template-areas:'. a'"><i style="grid-column:span 3 / a">x</i></div>
 <div id=lead2 class=g style="left:450px;top:720px;width:300px;grid-template-columns:40px 40px;gap:4px"><i style="grid-column:span 3 / 2">a</i><i style="grid-column:x -2">b</i></div>
 </div>`;
 
