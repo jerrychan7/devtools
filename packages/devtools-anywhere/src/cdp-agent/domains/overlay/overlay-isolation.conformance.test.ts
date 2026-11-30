@@ -145,6 +145,33 @@ test("the mask covers the other persistent overlays and highlightNode's, as Chro
   assert.ok(missed <= covered / 400, `${missed} of the ${covered} pixels differ`);
 });
 
+test("the hole clears highlightNode's highlight under it, as Chrome's", async () => {
+  // Chrome draws the highlight and the persistent overlays on one canvas, the highlight first: the
+  // hole's clearRect clears it. #cb's content in the hole, its padding and border under the mask;
+  // #bb's hole, its border-box size from its content's corner, part of its padding too; and a grid
+  // highlight's parts, which the highlight's drawing code draws.
+  for (const [id, highlighted] of [
+    ['cb', 'cb'],
+    ['bb', 'bb'],
+    ['bg', 'bg'],
+  ])
+    await (async () => {
+      const highlight = async (side: Side) =>
+        side.send('Overlay.highlightNode', {
+          nodeId: await nodeId(side, highlighted ?? ''),
+          highlightConfig: {
+            contentColor: { r: 250, g: 200, b: 0 },
+            paddingColor: { r: 0, g: 200, b: 200 },
+            borderColor: { r: 200, g: 0, b: 200 },
+            gridHighlightConfig: { columnGapColor: { r: 0, g: 200, b: 0 }, gridBorderColor: { r: 0, g: 100, b: 0 } },
+          },
+        });
+      const { covered, missed } = await compare([id ?? ''], highlight);
+      assert.ok(covered > 10000, `${id}, ${highlighted}: Chrome's covers ${covered} pixels`);
+      assert.ok(missed <= covered / 400, `${id}, ${highlighted}: ${missed} of the ${covered} pixels differ`);
+    })();
+});
+
 /** A point of `id`'s content box, at local coordinates from its top left (past its edges for a resizer). */
 async function contentPoint(id: string, at: (width: number, height: number) => [number, number]) {
   const { model } = await t.chrome.send('DOM.getBoxModel', { nodeId: await nodeId(t.chrome, id) });
