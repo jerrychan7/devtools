@@ -1,8 +1,8 @@
 # embed-cross-origin
 
-- 目标：决定跨域 `<embed>` 文档作为子目标这一项的去向：做（全部，或只做能确定认出的部分），或从 roadmap 移进 limitations
+- 目标：跨域 `<embed>` 文档作为子目标：按「唯一候选」做能确定认出的部分，其余写进 limitations（已定，按此完成）
 - 来由：0.4.0 清单组 8（跨域 iframe 里 `DOM.scrollIntoViewIfNeeded` 继续滚动父页）的遗留「跨域 `<embed>` 没做」；`docs/roadmap.md:31`、`docs/roadmap.zh-CN.md:31`
-- 验收：去向未定（差异 1 待拍板）。不论去向，先写 `packages/devtools-anywhere/src/cdp-agent/core/frames/embed-oopif.conformance.test.ts` 的 `chrome:` 测试，钉住进度里 Q1、Q4–Q8 的结果
+- 验收：去向已定为「做（唯一候选）＋其余写进 limitations」，按下面「做」一项验收。先写 `packages/devtools-anywhere/src/cdp-agent/core/frames/embed-oopif.conformance.test.ts` 的 `chrome:` 测试，钉住进度里 Q1、Q4–Q8 的结果
   - 做：下列全绿即达成：`embed-oopif.conformance.test.ts` 的 `ours:` 端到端（子目标、DOM `frameId`、`DOM.getFrameOwner`）；`packages/devtools-anywhere/src/frame-links/frame-links.test.ts` 新增 embed 用例（单个跨域 embed 链接、被 ping 后重链、移动后换 frame id、同一文档两个跨域 embed 时都不链接）；`packages/devtools-anywhere/src/cdp-agent/domains/dom/dom-oopif-scroll.conformance.test.ts` 的 embed 版；`packages/devtools-anywhere/src/cdp-agent/domains/input/input-oopif.conformance.test.ts` 的 embed 与 `<object>` 按下聚焦（差异 4）
   - 写进 limitations：上面的 `chrome:` 测试全绿，limitations 与 roadmap 中英文已同步
   - 差异 3：`packages/devtools-anywhere/src/cdp-agent/core/frames/frames-shadow.conformance.test.ts` 加 shadow 树里的同域 `<embed>`
