@@ -2,9 +2,10 @@
 
 - 目标：隔离模式、框架高亮（`highlightFrame`）与 Chrome 一致，并统一三张叠加层卡共用的绘制代码。已拆出：overlay-container-query、overlay-scroll-snap、overlay-device、overlay-merged-frames（用户 2026-11-30）；报错类在 overlay-errors；grid、flex 在各自卡片
 - 验收：`packages/devtools-anywhere/src/cdp-agent/domains/overlay/` 下的对照测试全绿（文件名为建议，实测时可调）：新建 `overlay-container-query.conformance.test.ts`、`overlay-scroll-snap.conformance.test.ts`、`overlay-isolation.conformance.test.ts`、`overlay-device.conformance.test.ts`（铰链、刘海、窗口控件）；扩充 `overlay-tools.conformance.test.ts`（框架、共用绘制）与 `overlay-sandboxed.conformance.test.ts`（并入沙箱 iframe 的常驻叠加层）
-- 负责会话：<未领取>
-- 基准版本：<开工时填>（本轮读代码时：`chrome` 159.0.8154.13，前端 `REVISION` 3d48567555b6）
-- 开始：<未开始>　最后更新：2026-11-30
+- 状态：进行中
+- 负责会话：overlay-others（worktree overlay-others-209dee，分支 claude/overlay-others-209dee）
+- 基准版本：159.0.8154.13（前端 REVISION 3d48567）
+- 开始：2026-11-30　最后更新：2026-11-30
 
 路径缩写：`agent/` = `packages/devtools-anywhere/src/cdp-agent/`，`overlay/` = `agent/domains/overlay/`，`support/` = `packages/devtools-anywhere/test-support/`；`fe/` = `devtools-frontend.ignore/devtools-frontend/front_end/`，`io/` = `devtools-frontend.ignore/devtools-frontend/inspector_overlay/`（Chrome 叠加层页面的绘制 JS，随 Chrome 发布；路径和盒子由 Blink 的 C++ 算好传给它），`pdl/` = `devtools-frontend.ignore/devtools-frontend/third_party/blink/public/devtools_protocol/domains/`。后三者在本地前端 checkout 里，行号以 `REVISION` 3d48567555b6 为准。
 
@@ -12,42 +13,25 @@
 
 截图不入库，只记生成步骤；随时可在无头 Chrome for Testing（基准版本）下重新生成。
 
-- 测试页：`support/overlay/others.html`（待建；overlay-grid、overlay-flex 卡的测试页可放同一目录），放：
-  - 容器查询：`container-type: inline-size` 的容器，里面有命中它的 @container 规则的后代、命中更内层具名容器的后代、不受查询的后代；再放一个旋转的容器
-  - scroll-snap：`scroll-snap-type: both mandatory` 的容器，带经典滚动条，`scroll-padding` 分别用 px 和 %；子项带 `scroll-margin`，`scroll-snap-align` 取 start、center、end 和两值写法；另有 `display: none` 的子项、嵌套滚动容器的子项、shadow root 里的子项、滚出可视区的子项
-  - 隔离：`box-sizing: content-box` 且带 padding、border 的元素，一个旋转的元素
-  - 框架：一个同源 iframe
-  - 窗口控件：`<link rel=manifest>` 指向 `display_override` 含 `window-controls-overlay` 的 manifest，加一个用 `env(titlebar-area-*)` 的同源样式表
-  - 并入的沙箱 iframe：复用 `support/frames/frame-link-parent.html` 与 `support/frames/sandboxed-child.html`（往 child 里加容器、snap 元素，或另建 child 页），两侧用 `support/oopif/merged-sides.ts` 的 `chromeSide`、`oursSide`
-- Chrome 截图：命令待定。做法：在对照框架（`support/conformance.ts` 的 `launch`、`openPage`）里给 Chrome 一侧发前端实际会发的配置（颜色取自 `fe/core/sdk/OverlayPersistentHighlighter.ts:125-136, 246-257, 277-283` 与 `fe/core/sdk/OverlayModel.ts:513-548, 1074-1080`），再 `Page.captureScreenshot`。第一步先确认 Chrome 的截图里有没有叠加层，没有就另找办法（几何可试 `Overlay.getHighlightObjectForTest`，它对容器带不带 `containerQueryInfo` 待实测）。铰链先 `Emulation.setDeviceMetricsOverride` 到 Pixel 9 Pro Fold 展开的 836×842，配置取 `fe/models/emulation/EmulatedDevices.ts:1781-1792`；隔离的拖动用 `Input.dispatchMouseEvent` 拖同样距离，比较元素的内联 width、height
-- 我们的截图：命令待定。同一页面把同样的命令发给我们一侧，`page.screenshot()`（我们的叠加层就在页面 DOM 里）；两侧轮流开关，免得两边的叠加层叠在一起；像素比较用 `support/png-pixels.ts`
+- 测试页：隔离用 `box-sizing: content-box` 且带 padding、border 的元素和一个旋转的元素；框架用一个同源 iframe。
+- 截图：同 overlay-device 卡的做法（`overlay/overlay-device.conformance.test.ts`）：命令先发 Chrome 一侧截全屏（裁剪截图里没有 Chrome 的叠加层），关掉，再发我们一侧截图，逐像素比较（`support/png-pixels.ts`）。隔离的拖动用 `Input.dispatchMouseEvent` 拖同样距离，比较元素的内联 width、height。
 
 ## 协议字段对照
 
-按 `pdl/Overlay.pdl` 列本卡相关的命令与字段（grid、flex 的不列）。「支持」：读了并影响绘制；「忽略」：收下不用；「未注册」：回 -32601。依据列的 `tools.ts`、`overlay.ts` 都在 `overlay/` 下。
+按 `pdl/Overlay.pdl` 列本卡相关的命令与字段。「支持」：读了并影响绘制；「忽略」：收下不用；「未注册」：回 -32601。依据列的 `tools.ts`、`overlay.ts` 都在 `overlay/` 下。
 
 | 命令 | 字段 | 我们 | 依据 |
 |---|---|---|---|
-| `setShowContainerQueryOverlays` | `containerQueryHighlightConfigs[].nodeId` | 支持：未知 id 报「Could not find node with given id」（有对照测试）；先解析全部 id，一个错就不改；非元素跳过；并入沙箱 iframe 的 id 交给其代理校验、在页面上画（overlay-merged-frames 卡） | `tools.ts` 的 `set` |
-| | `containerQueryContainerHighlightConfig.containerBorder`、`descendantBorder` | 支持：由 Chrome 的绘制代码画，数据同 Blink（overlay-container-query 卡，2026-11-30） | `highlights/container-query.ts` |
-| `setShowScrollSnapOverlays` | `scrollSnapHighlightConfigs[].nodeId` | 支持，同上 | `tools.ts` 的 `setShowScrollSnapOverlays` |
-| | `scrollSnapContainerHighlightConfig` 的 `snapportBorder`、`snapAreaBorder`、`scrollMarginColor`、`scrollPaddingColor` | 支持：由 Chrome 的绘制代码画，数据同 Blink（overlay-scroll-snap 卡，2026-11-30） | `highlights/scroll-snap.ts` |
-| `setShowIsolatedElements` | `isolatedElementHighlightConfigs[].nodeId` | 支持，同上 | `tools.ts` 的 `set` |
-| | `isolationModeHighlightConfig.resizerColor` | 支持 | `tools.ts` 的 `isolate` |
+| `setShowIsolatedElements` | `isolatedElementHighlightConfigs[].nodeId` | 支持：未知 id 报错、一个错就不改；并入沙箱 iframe 的 id 交给其代理（overlay-merged-frames 卡） | `tools.ts` 的 `set` |
+| | `isolationModeHighlightConfig.resizerColor`、`maskColor` | 支持 | `tools.ts` 的 `isolate` |
 | | `….resizerHandleColor` | 忽略（Chrome 叠加层的 JS 也没用到） | `tools.ts` 的 `isolate` |
-| | `….maskColor` | 支持 | `tools.ts` 的 `isolate` |
-| `setShowHinge`、`setShowDisplayCutout`、`setShowWindowControlsOverlay` | 全部字段 | 支持：由 Chrome 的绘制代码画，与 Chrome 159 像素对照（overlay-device 卡，2026-11-30） | `overlay-device.conformance.test.ts` |
 | `highlightFrame`（协议标为 deprecated） | `frameId` | 支持：未知报「Invalid frame id」（有对照测试）；顶层 frame 什么也不画 | `overlay.ts` 的 `frameOwner`、`highlightFrame` |
 | | `contentColor` | 支持 | `overlay.ts` 的 `highlightFrame` |
 | | `contentOutlineColor` | 支持：1px CSS outline，画在盒外 | `overlay.ts` 的 `Highlighter.paint` |
-| `highlightNode`、`setInspectMode` | `highlightConfig.containerQueryContainerHighlightConfig` | 支持（overlay-container-query 卡） | `overlay.ts` 的 Highlighter |
-| `disable` | — | 清掉上面全部常驻层 | `overlay.ts` 的 `disable`，`tools.ts` 的 `clear` |
-| `DOM.getContainerForNode`（`pdl/DOM.pdl:775-785`） | `nodeId`、`containerName`、`physicalAxes`、`logicalAxes`、`queriesScrollState`、`queriesAnchored` | 支持：与 Chrome 159 实测一致（有对照测试，含并入的沙箱 iframe），overlay-errors 已做 | `agent/core/style/container-query.ts` 的 `containerFor`，`agent/domains/dom/dom.ts` 的 `getContainerForNode` |
-| `DOM.getQueryingDescendantsForContainer`（`pdl/DOM.pdl:787-795`） | `nodeId` | 支持：与 Chrome 159 实测一致（overlay-container-query 卡） | `core/style/container-query.ts` 的 `queryingDescendants` |
 
 ## 差异
 
-容器查询、scroll-snap、刘海、并入沙箱 iframe 的差异已拆到各自卡片；本卡的「复现与截图」「协议字段对照」暂留作各卡共用参考。
+容器查询、scroll-snap、刘海、并入沙箱 iframe 的差异已拆到各自卡片并已完成；本卡的「复现与截图」「协议字段对照」只留隔离、框架、共用绘制相关的。
 
 「容器查询：Styles 面板的容器框」「铰链」「窗口控件叠加层」三条已由 overlay-errors 卡修完（2026-11-30，卡已删）：报错和停摆都已消除；剩下的绘制：WCO 标题栏记在 roadmap「Window controls overlay」；`highlightNode` 的容器虚线框已由 overlay-container-query 卡做完。
 
