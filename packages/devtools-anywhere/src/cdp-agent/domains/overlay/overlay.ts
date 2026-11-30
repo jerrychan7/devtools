@@ -105,8 +105,8 @@ class Highlighter {
   }
 
   /** Highlights an element's margin, border, padding and content boxes, with a size label. */
-  element(el: Element, config: Config = {}) {
-    this.drawn++;
+  element(el: Element, config: Config = {}, bump = true) {
+    if (bump) this.drawn++;
     if (this.current?.el !== el || !this.tracking) this.track(el);
     this.current = { el, config };
     this.draw(el, config);
@@ -653,18 +653,25 @@ export function registerOverlay(
       showTool();
       endWindowControls();
       // The top frame's picks the inspect tool anew, which takes the highlight away.
-      if (!owner) return void highlighter.hide();
+      // The tool is replaced now, as in Chrome, though drawn once the label's data is in: what
+      // comes after this command and before then (a checked set* command's end) counts as after it.
+      highlighter.hide();
+      if (!owner) return;
       const generation = highlighter.generation;
       return accessibility(owner).then(info => {
         // Hidden or highlighted again meanwhile: that later command stands, as in Chrome.
         if (highlighter.generation !== generation) return;
-        highlighter.element(owner, {
-          frame: {
-            contentColor: params.contentColor,
-            contentOutlineColor: params.contentOutlineColor,
-            accessibility: info,
+        highlighter.element(
+          owner,
+          {
+            frame: {
+              contentColor: params.contentColor,
+              contentOutlineColor: params.contentOutlineColor,
+              accessibility: info,
+            },
           },
-        });
+          false
+        );
       });
     },
 
