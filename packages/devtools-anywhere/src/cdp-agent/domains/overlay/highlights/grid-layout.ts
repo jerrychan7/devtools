@@ -367,6 +367,7 @@ export function gridLayout(el: Element, declared?: DeclaredValue, width?: number
     : writingMode === 'vertical-rl' || writingMode === 'sideways-rl'
       ? 'right'
       : 'left';
+  const blockEnd = { top: 'bottom', left: 'right', right: 'left' }[blockStart] ?? 'bottom';
   // Scrollbars take from the content box.
   const html = el instanceof realm.HTMLElement ? el : null;
   const scrollbarX = html
@@ -412,7 +413,15 @@ export function gridLayout(el: Element, declared?: DeclaredValue, width?: number
     const startInset = inset(inline ? inlineStart : blockStart);
     if (template.subgridLines !== null) {
       const own = realmOf(el).getComputedStyle(el).getPropertyValue(gapProperty) === 'normal' ? null : gap;
-      const fromParent = subgridAxis(el, inline, template.subgridLines - 1, rtl, vertical, own, declared);
+      const fromParent = subgridAxis(
+        el,
+        inline,
+        template.subgridLines - 1,
+        inline ? inlineStart : blockStart,
+        inline ? inlineEnd : blockEnd,
+        own,
+        declared
+      );
       if (fromParent)
         return {
           ...fromParent,
@@ -485,14 +494,15 @@ export function gridLayout(el: Element, declared?: DeclaredValue, width?: number
 
 /**
  * A subgrid's tracks along an axis: its parent grid's, those its `count` tracks span, in its own
- * coordinates (both in the same writing mode and direction).
+ * coordinates (both in the same writing mode); its edge tracks lose its margin, border and padding
+ * on their side. `start` and `end` are the sides the axis starts and ends on.
  */
 function subgridAxis(
   el: Element,
   inline: boolean,
   count: number,
-  rtl: boolean,
-  vertical: boolean,
+  start: string,
+  end: string,
   ownGap: number | null,
   declared?: DeclaredValue
 ): Pick<GridAxis, 'positions' | 'gap'> | null {
@@ -500,21 +510,28 @@ function subgridAxis(
   const parentLayout = parent && gridLayout(parent, declared);
   if (!parent || !parentLayout) return null;
   const axis = inline ? parentLayout.columns : parentLayout.rows;
+  const style = realmOf(el).getComputedStyle(el);
+  const edge = (side: string) =>
+    px(style.getPropertyValue(`margin-${side}`)) +
+    px(style.getPropertyValue(`border-${side}-width`)) +
+    px(style.getPropertyValue(`padding-${side}`));
   const own = el.getBoundingClientRect();
   const theirs = parent.getBoundingClientRect();
-  // The subgrid's start edge along the axis, from the parent's border box start edge.
-  const horizontal = inline !== vertical;
-  const offset = horizontal
-    ? inline && rtl
-      ? theirs.right - own.right
-      : own.left - theirs.left
-    : inline && rtl
-      ? theirs.bottom - own.bottom
-      : own.top - theirs.top;
+  /** How far in from the parent's `side` the subgrid's border box starts. */
+  const from = (side: string) =>
+    side === 'left'
+      ? own.left - theirs.left
+      : side === 'right'
+        ? theirs.right - own.right
+        : side === 'top'
+          ? own.top - theirs.top
+          : theirs.bottom - own.bottom;
+  const offset = from(start);
+  const margin = px(style.getPropertyValue(`margin-${start}`));
   const p = axis.positions;
   let first = 0;
   p.forEach((at, i) => {
-    if (Math.abs(at - offset) < Math.abs((p[first] ?? 0) - offset)) first = i;
+    if (Math.abs(at - offset + margin) < Math.abs((p[first] ?? 0) - offset + margin)) first = i;
   });
   const last = Math.min(first + count, p.length - 1);
   // A gap of its own takes the parent's gutters' place, their tracks growing by what is left on
@@ -527,5 +544,9 @@ function subgridAxis(
   // The last line's position is the end of the last track, not the start of the next one.
   if (last < p.length - 1 && positions.length > 1)
     positions[positions.length - 1] = (positions[positions.length - 1] ?? 0) - axis.gap;
+  if (positions.length) {
+    positions[0] = (positions[0] ?? 0) + edge(start);
+    positions[positions.length - 1] = (positions[positions.length - 1] ?? 0) - edge(end);
+  }
   return { positions, gap };
 }
