@@ -46,7 +46,7 @@
 - 处理：已做（02f8c8c7）：Overlay 域记 enable 状态，四条命令未 enable 报 -32600
 - 决定：按推荐做（可逆、低成本）
 
-以下差异都还没有实测。「我们」是 2026-11-30 读代码得出的现状；「Chrome」只写源码里能确定的部分：叠加层页面的绘制 JS（`io/`）和前端发什么（`fe/`），由 C++ 决定的标「待对照源码」，实际表现一律「<待实测>」。「容器查询：标出被查询的后代」和「并入的沙箱 iframe 里的常驻叠加层」来自 roadmap；原来笼统的「scroll-snap、隔离、铰链、刘海、框架的细节」拆成了下面各条；其余是读代码新发现的。「能否做、成本」里的行数都是估计，「推荐」是实测前的初步意见。
+（原为读码结论，以下各条已逐条实测并处理，见各条「处理」。）原文：以下差异都还没有实测。「我们」是 2026-11-30 读代码得出的现状；「Chrome」只写源码里能确定的部分：叠加层页面的绘制 JS（`io/`）和前端发什么（`fe/`），由 C++ 决定的标「待对照源码」，实际表现一律「<待实测>」。「容器查询：标出被查询的后代」和「并入的沙箱 iframe 里的常驻叠加层」来自 roadmap；原来笼统的「scroll-snap、隔离、铰链、刘海、框架的细节」拆成了下面各条；其余是读代码新发现的。「能否做、成本」里的行数都是估计，「推荐」是实测前的初步意见。
 
 ### 隔离模式
 - Chrome（实测，无头 Chrome for Testing 159.0.8154.13，2026-11-30；源码 `inspector_highlight.cc:2878-2941` 的 BuildIsolatedElementInfo、`inspect_tools.cc:480-582`）：
@@ -70,7 +70,7 @@
 - 补充（overlay-drawing 后，2026-11-30）：若改由 inspector_overlay 包画（`drawIsolatedElementHighlight`），拖拽结果经 `window.InspectorOverlayHost.send` 回传；`drawing.ts` 现在只挂了空的 `send`，要接成真实的回调（改内联 width/height），且叠加层 iframe 是 `pointer-events: none`，手柄要单独开放点击。
 - 补充（overlay-merged-frames 卡，2026-11-30）：
   - 实测（无头 Chrome for Testing 159.0.8154.13，并入沙箱 iframe 里的元素，与顶层同一套绘制）：Chrome 的手柄宽 20px（我们 16px）；Chrome 的遮罩盖在 grid、flex、scroll-snap、容器查询等其他常驻叠加层之上，我们的遮罩在 SVG 层，排在绘制层之下，盖不住它们。`overlay-sandboxed.conformance.test.ts` 的隔离用例因此只看隔离本身
-  - 「我们」的行号已过时：现为 `tools.ts` 的 `isolate`、`dragHandle`、`IsolatedBox`；手柄改尺寸经 `resize` 回调（自己的元素直接写内联样式，并入 iframe 的元素经其代理，`merged.ts` 的 `resizeIsolated`）；按在手柄 div 上时 `setPointerCapture`，之后的 pointermove 归它（不这样的话，手柄在并入 iframe 上方时按下后的移动全进了 iframe，实测）
+  - 「我们」的行号已过时：当时为 `tools.ts` 的 `isolate`、`dragHandle`、`IsolatedBox`；手柄改尺寸经 `resize` 回调（自己的元素直接写内联样式，并入 iframe 的元素经其代理，`merged.ts` 的 `resizeIsolated`）；按在手柄 div 上时 `setPointerCapture`，之后的 pointermove 归它（不这样的话，手柄在并入 iframe 上方时按下后的移动全进了 iframe，实测）
 - 处理：已做（efda42b1、c77a6396、e0d8fba6、d5aaab65）：交给 inspector_overlay 包的 drawIsolatedElementHighlight 画（`highlights/isolated.ts`），拖动由包的 DragResizeHandler 判断与计算（`isolation-input.ts` 转发鼠标），`InspectorOverlayHost.send` 写内联 `!important`；常驻层的 RANK 调到 highlightNode 之上；对照测试 `overlay-isolation.conformance.test.ts`。页面做不到的（手柄上方须有我们的元素显示光标、页面先于我们的捕获监听器仍收到事件）写进 limitations
 - 决定：按推荐做（可逆、低成本）
 
@@ -88,7 +88,7 @@
 - Chrome（实测 159.0.8154.13，源码 `inspector_overlay_agent.cc:1196-1219`）：`show_info = true`，只设 content、content_outline；走 NodeHighlightTool → drawHighlight（content 路径填色、描边 2px 骑在边上，带 elementInfo 标签，如「iframe#f 230×130」加无障碍段）；对顶层 frame 调用清掉已有高亮（`PickTheRightTool`）；未 enable 报「Overlay must be enabled before a tool can be shown」（-32600）
 - 原「Chrome」栏：早先实测（提交 915d7b39 的说明，版本未记）：顶层 frame 什么也不画；未知 id 报「Invalid frame id」（有对照测试，`overlay/overlay-tools.conformance.test.ts:115`）。要测：带不带信息标签；对顶层 frame 调用时清不清已有的高亮；outline 的线宽和位置。叠加层 JS 一侧：有 `elementInfo` 才画标签（`io/tool_highlight.ts:185-186`），路径描边线宽 2（`io/tool_highlight.ts:151` 调 `io/highlight_common.ts:276-298`）
 - 我们：给 owner 元素的 content box 填色（另三个盒透明），content outline 用 1px 的 CSS outline，画在盒外（`overlay/overlay.ts` 的 `Highlighter.paint`）；不带标签（493-505 行没给 `showInfo`）；顶层 frame 什么也不画，但之前的高亮也不清（497 行只在有 owner 时画）。协议已把它标为 deprecated（`pdl/Overlay.pdl:363-374`）
-- 用户可感知：入口是 Sources 面板 Page 树里悬停 frame 节点（`fe/panels/sources/NavigatorView.ts:1515-1525`，颜色为 PageHighlight.Content、ContentOutline，`fe/core/sdk/OverlayModel.ts:1074-1080`）。与 Chrome 的差别 <待实测>
+- 用户可感知：入口是 Sources 面板 Page 树里悬停 frame 节点（`fe/panels/sources/NavigatorView.ts:1515-1525`，颜色为 PageHighlight.Content、ContentOutline，`fe/core/sdk/OverlayModel.ts:1074-1080`）。与 Chrome 的差别：见上面「Chrome」栏
 - 能否做、成本：能，小（估计 10–20 行）
 - 做错的代价：低
 - 推荐：做，实测后对齐
@@ -133,7 +133,7 @@
   - SVG 描边默认 1px，坐标不取整、不平移半像素；dotted 当 dashed，画成「3 3」（45-57、63-66 行）
   - 形状只写表现属性（fill、stroke），页面 CSS 里针对 rect、path、line 的规则会盖过它们（39-61 行；highlightNode 的 `quad()` 用内联样式防了这一点，`overlay/overlay.ts` 的 `Highlighter.quad`）
   - 只要有任一常驻层，每帧都重算一遍（铰链、刘海已交给绘制层，overlay-device 卡）
-- 用户可感知：<待实测>
+- 用户可感知：页面样式改不到；静止时每帧约 0.2ms
 - 能否做、成本：能，小（估计 20–40 行）：形状改用内联样式，线宽、点线、取整照 Chrome，需要时画四边形，静止时不空转。`Shapes` 与 grid、flex 共用：overlay-flex 卡的「线型与线条位置」、overlay-grid 卡的「边框、背景的范围与像素对齐」「变换与缩放」是同一处代码，宜只做一次，谁先做谁改
 - 做错的代价：低
 - 推荐：做
@@ -143,9 +143,9 @@
 ### 共用绘制：高设备像素比下描边落在半像素网格
 - 实测（2026-11-30）：卡片的怀疑不成立：绘制 iframe 的 canvas 按 DPR 放大（DSF 2/3/4 下 1200×800 等）。真实 DSF（`--force-device-scale-factor=2`）下与 Chrome 逐像素相同。只在仿真 DSF（`Emulation.setDeviceMetricsOverride`/`setViewport`）下 Chrome 的线是 1 个设备像素、我们是 1 个 CSS 像素：Chrome 给叠加层的 deviceScaleFactor 取 `WindowToViewportScale()`（`inspector_overlay_agent.cc:1532-1539,1628`），不是仿真的 DSF；页面里 `devicePixelRatio` 分不出仿真与真实
 - 原「我们」：scroll-snap 取整调查（2026-11-30）时顺带看到：4 倍设备像素比下，我们的叠加层描边似乎只落在半像素网格上，疑似绘制画布没按设备像素比缩放。未测实
-- 用户可感知：<待实测>（高分屏上线条可能偏粗或发虚）
-- 能否做、成本：<待评估>
-- 做错的代价：<待评估>
+- 用户可感知：只在仿真 DPR（设备模式）下线比 Chrome 粗
+- 能否做、成本：做不到（页面分不出仿真与真实 DPR）
+- 做错的代价：—
 - 推荐：先在 2、3、4 倍设备像素比下与 Chrome 截图对比确认
 - 处理：不改：怀疑不成立；仿真 DSF 下的差异页面分不出，写进 limitations（8e73b2e8）
 - 决定：不改，写进 limitations
@@ -172,7 +172,7 @@
 
 ## 进度
 
-- 下一步：补 CHANGELOG；多角度复审；标「待最终审查」
+- 下一步：用户最终审查；主会话合入 dev/0.6.0
 - 原下一步：
   1. 确认 Chrome 的 `Page.captureScreenshot` 带不带叠加层，定截图办法，建测试页
   2. 逐条实测，填「Chrome」栏，写成会失败的对照测试
@@ -188,5 +188,6 @@
   - overlay-grid 卡为标签类差异提了「路线 B」（在页面里跑前端构建出的 inspector_overlay 包，我们只算 C++ 那半的数据），已采用（用户 2026-11-30），由 overlay-drawing 卡实现。若采用，本卡的绘制类差异（共用绘制、scroll-snap 的填充与对齐点、窗口控件的按钮条、容器框的线宽）都随 Chrome 的绘制代码解决，只剩路径和盒子要算；拍板前本卡的绘制类改动先别做
   - overlay-grid 卡记的「顶层元素里的 grid」（叠加层被模态 dialog、popover、全屏元素盖住）对本卡所有叠加层同样成立，另开卡片 overlay-top-layer（用户 2026-11-30），本卡不重复记
   - `tools.ts` 三张卡都要改：overlay-flex 卡打算把 flex 拆到自己的文件；本卡实现时同样把容器查询、scroll-snap、隔离、设备类（铰链、刘海、窗口控件）各拆出去，免得互相冲突
-- 卡住：无。本地没有 Chromium 的 C++ 源码，由 C++ 决定的几何都标了「待对照源码」
-- 已完成：无（本轮只读代码补全卡片，未实测、未提交）
+- 卡住：无
+- 已完成：认领（54093f87）；实测（0d7264ff）；limitations（8e73b2e8）；highlightFrame 与报错（c799bb68–096f9b49）；隔离模式（efda42b1–d5aaab65、faad5808）；高亮的两处修复（f63b0b86–4c398d4e）；卡片（afa07116、6097d309）；CHANGELOG（fd003e1e）；复审（正确性与生命周期、对照 Chrome 与测试、文档与提交信息）及返工
+- 内容去处：limitations（仿真 DPR、每帧重算、隔离手柄上的边界事件、frame 标签的无障碍一节）；CHANGELOG 三条；roadmap 删去隔离一句；范围外问题见 overlay-debug-borders、input-pointer-leave 两卡
