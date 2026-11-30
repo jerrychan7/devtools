@@ -29,8 +29,7 @@
 | 命令 | 字段 | 我们 | 依据 |
 |---|---|---|---|
 | `setShowContainerQueryOverlays` | `containerQueryHighlightConfigs[].nodeId` | 支持：未知 id 报「Could not find node with given id」（有对照测试）；先解析全部 id，一个错就不改；非元素跳过；并入沙箱 iframe 的 id 跳过 | `tools.ts:385-395, 424-428` |
-| | `containerQueryContainerHighlightConfig.containerBorder`（`LineStyle`：`color`；`pattern` 为 dashed、dotted，缺省实线） | 支持：border box 外接矩形，1px，dotted 画成虚线 | `tools.ts:63-66, 79-84` |
-| | `containerQueryContainerHighlightConfig.descendantBorder` | 忽略 | `tools.ts:79-84` |
+| | `containerQueryContainerHighlightConfig.containerBorder`、`descendantBorder` | 支持：由 Chrome 的绘制代码画，数据同 Blink（overlay-container-query 卡，2026-11-30） | `highlights/container-query.ts` |
 | `setShowScrollSnapOverlays` | `scrollSnapHighlightConfigs[].nodeId` | 支持，同上 | `tools.ts:429-433` |
 | | `scrollSnapContainerHighlightConfig.snapportBorder` | 支持，且照 `pattern` 画虚线（Chrome 的 JS 固定实线） | `tools.ts:106` |
 | | `….snapAreaBorder` | 支持，描在 border box 上 | `tools.ts:118` |
@@ -55,16 +54,16 @@
 | `highlightFrame`（协议标为 deprecated） | `frameId` | 支持：未知报「Invalid frame id」（有对照测试）；顶层 frame 什么也不画 | `overlay.ts:343-358, 493-505` |
 | | `contentColor` | 支持 | `overlay.ts:502` |
 | | `contentOutlineColor` | 支持：1px CSS outline，画在盒外 | `overlay.ts:165-167, 181-185` |
-| `highlightNode`、`setInspectMode` | `highlightConfig.containerQueryContainerHighlightConfig` | 忽略（Styles 面板悬停容器链接时发；容器虚线框已记 roadmap，留给绘制层） | `overlay.ts:154-179` |
+| `highlightNode`、`setInspectMode` | `highlightConfig.containerQueryContainerHighlightConfig` | 支持（overlay-container-query 卡） | `overlay.ts` 的 Highlighter |
 | `disable` | — | 清掉上面全部常驻层 | `overlay.ts:484-489`，`tools.ts:403-408` |
 | `DOM.getContainerForNode`（`pdl/DOM.pdl:775-785`） | `nodeId`、`containerName`、`physicalAxes`、`logicalAxes`、`queriesScrollState`、`queriesAnchored` | 支持：与 Chrome 159 实测一致（有对照测试，含并入的沙箱 iframe），overlay-errors 已做 | `agent/core/style/container-query.ts` 的 `containerFor`，`agent/domains/dom/dom.ts` 的 `getContainerForNode` |
-| `DOM.getQueryingDescendantsForContainer`（`pdl/DOM.pdl:787-795`） | `nodeId` | 未注册（前端不调） | 同上 |
+| `DOM.getQueryingDescendantsForContainer`（`pdl/DOM.pdl:787-795`） | `nodeId` | 支持：与 Chrome 159 实测一致（overlay-container-query 卡） | `core/style/container-query.ts` 的 `queryingDescendants` |
 
 ## 差异
 
 容器查询、scroll-snap、刘海、并入沙箱 iframe 的差异已拆到各自卡片；本卡的「复现与截图」「协议字段对照」暂留作各卡共用参考。
 
-「容器查询：Styles 面板的容器框」「铰链」「窗口控件叠加层」三条已由 overlay-errors 卡修完（2026-11-30，卡已删）：报错和停摆都已消除；剩下的绘制（WCO 标题栏、`highlightNode` 的容器虚线框）记在 roadmap「Window controls overlay and container outline」，留给绘制层。
+「容器查询：Styles 面板的容器框」「铰链」「窗口控件叠加层」三条已由 overlay-errors 卡修完（2026-11-30，卡已删）：报错和停摆都已消除；剩下的绘制：WCO 标题栏记在 roadmap「Window controls overlay」；`highlightNode` 的容器虚线框已由 overlay-container-query 卡做完。
 
 ### Overlay 未 enable 时的工具命令
 - Chrome：159.0.8154.13 实测：未 `Overlay.enable` 时 `setShowWindowControlsOverlay` 报「Overlay must be enabled before a tool can be shown」。源码：`third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc` 的 `SetInspectTool`（1890 行起）返回 `InvalidRequest`（-32600）；`highlightNode`、`highlightRect`、`highlightQuad`、`setInspectMode` 等经它的命令应同样报错，待实测
