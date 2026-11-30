@@ -31,6 +31,16 @@
 - 决定：
 
 
+### 带 zoom 的并入 frame 里节点的 `DOM.getBoxModel`（待实测）
+- Chrome：同进程 iframe 带 zoom 时，iframe 里节点的四边形先映射到屏幕位置，再除以 iframe 的 zoom 给子文档的缩放（`devicePixelRatio`）后报告（dom-box-model-zoom 卡实测，159.0.8154.13）；并入的沙箱或跨域 frame 是否一样未测。
+- 我们：`domains/dom/merged.ts` 用 `ownerContentToTop` 映射并入 frame 报来的四边形，现在包含 owner 的 zoom 缩放（屏幕位置，叠加层用这个对）；`DOM.getBoxModel` 回复里没像同进程路径（`box-model.ts` 的 `reportedBoxModel`）那样再除以缩放。
+- 用户可感知：只在 owner 带 zoom 时，按 `getBoxModel` 数值工作的工具（例如点击位置）偏；高亮不受影响。
+- 能否做、成本：能，小：实测后在合并路径的 `getBoxModel` 回复里按 `frameScale` 处理。
+- 做错的代价：低。
+- 推荐：先实测再做。
+- 处理：<待定>
+- 决定：
+
 ## 进度
 
 - 下一步：实测本卡各条，写成会失败的对照测试
