@@ -170,6 +170,41 @@ function snapAxes(s: CSSStyleDeclaration): { x: boolean; y: boolean } | null {
 const isTransparent = (c: Protocol.DOM.RGBA) => !c.r && !c.g && !c.b && Math.trunc((c.a ?? 1) * 255) === 0;
 
 /**
+ * Whether a scrollbar is shown along an axis: always for `scroll`, for `auto` (`visible` on the
+ * root, where the viewport scrolls) when the content overflows.
+ */
+const showsScrollbar = (overflow: string, overflows: boolean) =>
+  overflow === 'scroll' || ((overflow === 'auto' || overflow === 'visible') && overflows);
+
+/**
+ * The padding box less the scrollbars there are, as Blink's OverflowClipRect takes it (its
+ * ExcludeScrollbars with kExcludeScrollbarGutter): the space `scrollbar-gutter` keeps with no
+ * scrollbar in it stays in, while the client box leaves it out (measured in Chrome 159). The root's
+ * padding box is the viewport, its scrollbar on the right.
+ */
+function scrollport(el: Element, s: CSSStyleDeclaration, padding: Rect, isRoot: boolean): Rect {
+  const across = padding.right - padding.left - el.clientWidth;
+  const down = padding.bottom - padding.top - el.clientHeight;
+  const bothEdges = /both-edges/.test(s.scrollbarGutter);
+  // scrollbar-gutter is about the scrollbar across the inline axis: the vertical one in horizontal writing.
+  const h = horizontal(s);
+  const vertical = showsScrollbar(s.overflowY, el.scrollHeight > el.clientHeight)
+    ? bothEdges && h
+      ? across / 2
+      : across
+    : 0;
+  const bottom = showsScrollbar(s.overflowX, el.scrollWidth > el.clientWidth) ? (bothEdges && !h ? down / 2 : down) : 0;
+  // On the left where the client box starts past the left border, or right to left with gutters on both.
+  const onLeft = !isRoot && (bothEdges ? s.direction === 'rtl' : el.clientLeft > padding.left + 0.5);
+  return {
+    left: padding.left + (onLeft ? vertical : 0),
+    top: padding.top,
+    right: padding.right - (onLeft ? 0 : vertical),
+    bottom: padding.bottom - bottom,
+  };
+}
+
+/**
  * A line style as Blink writes it into the data: none when not given or transparent
  * (AppendLineStyleConfig), solid by default. Chrome's drawing code stops where one it reads is none.
  */
@@ -207,7 +242,7 @@ export function scrollSnapHighlight(el: Element, config: Protocol.Overlay.Scroll
     const win = realmOf(el);
     m = frameToTop(doc) ?? new DOMMatrix();
     padding = { left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight };
-    clip = { left: 0, top: 0, right: el.clientWidth, bottom: el.clientHeight };
+    clip = scrollport(el, style, padding, true);
     scroll = { x: win.scrollX, y: win.scrollY };
   } else {
     const box = borderBoxToTop(el);
@@ -218,12 +253,7 @@ export function scrollSnapHighlight(el: Element, config: Protocol.Overlay.Scroll
       right: box.width - px(style.borderRightWidth),
       bottom: box.height - px(style.borderBottomWidth),
     };
-    clip = {
-      left: el.clientLeft,
-      top: el.clientTop,
-      right: el.clientLeft + el.clientWidth,
-      bottom: el.clientTop + el.clientHeight,
-    };
+    clip = scrollport(el, style, padding, false);
     scroll = { x: el.scrollLeft, y: el.scrollTop };
   }
   const width = clip.right - clip.left;
@@ -287,7 +317,13 @@ export function scrollSnapHighlight(el: Element, config: Protocol.Overlay.Scroll
   const snapAreaBorder = lineStyle(config.snapAreaBorder);
   return {
     snapport: path(m, snapport),
-    paddingBox: path(m, padding),
+    // PhysicalPaddingBoxRect: inside the scrollbars and the gutters kept for them, as the client box is.
+    paddingBox: path(m, {
+      left: isRoot ? 0 : el.clientLeft,
+      top: isRoot ? 0 : el.clientTop,
+      right: (isRoot ? 0 : el.clientLeft) + el.clientWidth,
+      bottom: (isRoot ? 0 : el.clientTop) + el.clientHeight,
+    }),
     snapAreas: snapAreas.map(a => a.data),
     ...(snapportBorder && { snapportBorder }),
     ...(snapAreaBorder && { snapAreaBorder }),
