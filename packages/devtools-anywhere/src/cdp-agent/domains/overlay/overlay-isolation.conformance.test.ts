@@ -85,8 +85,9 @@ const isolate = async (side: Side, ids: string[]) =>
 
 /** Shows the isolation of `ids` on `side`, and waits till it is drawn and its resizers can be dragged. */
 async function show(side: Side, ids: string[], also?: (side: Side) => Promise<unknown>) {
-  await also?.(side);
   await isolate(side, ids);
+  // After: Chrome takes a highlight away when a persistent overlay is set after it.
+  await also?.(side);
   // Chrome's overlay takes its resizers' paths when it draws, a frame after the command.
   if (side === t.chrome) await frames();
   else await drawn(ids.length);
@@ -261,15 +262,20 @@ test('a drag below zero leaves the size as Chrome leaves it', async () => {
     await both(side =>
       drag(side, 'cb', resizer, [
         [20, 20],
-        [-120, -60],
+        // Each resizer's point stays in the viewport.
+        [-100, -70],
       ])
     );
 });
 
 test('a drag out of the window ends as in Chrome', async () => {
+  // The size only: what the page sees of a mouse out of the viewport is the Input domain's own
+  // (its boundary events there differ from Chrome's, isolated element or not).
+  const style = async (side: Side, ...args: Parameters<typeof drag> extends [Side, ...infer A] ? A : never) =>
+    (await drag(side, ...args)).style;
   for (const held of [false, true])
     await both(side =>
-      drag(
+      style(
         side,
         'bb',
         'bidirection',
@@ -283,7 +289,7 @@ test('a drag out of the window ends as in Chrome', async () => {
     );
   // Out by the left, released there.
   await both(side =>
-    drag(side, 'cb', 'width', [
+    style(side, 'cb', 'width', [
       [20, 20],
       [-200, 0],
     ])
