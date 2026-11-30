@@ -2,7 +2,7 @@
 // inspector-overlay.js: inspector-overlay/README.md), run in an iframe of its own over the page,
 // which the overlay tells what to draw in the format Blink tells Chrome's (highlights/).
 import { markOwn } from '../../core/nodes/nodes';
-import { createTopLayer, dropTopLayer, keepOnTop, unzoom, type TopLayer } from '../../core/top-layer';
+import { clipTo, createTopLayer, dropTopLayer, keepOnTop, unzoom, type TopLayer } from '../../core/top-layer';
 
 /** What inspector-overlay.js exports. */
 export interface InspectorOverlayModule {
@@ -135,6 +135,14 @@ export class OverlayDrawing {
     return win && 'dispatch' in win ? win : null;
   }
 
+  private clipPath = '';
+
+  /** Clips the iframe to `path` (a CSS clip-path; none for ''), now and whenever it is put back. */
+  clip(path: string) {
+    this.clipPath = path;
+    if (this.frame) clipTo(this.frame, path);
+  }
+
   /**
    * Installs the package anew in the iframe, at the next draw: what it kept of earlier draws goes
    * (the isolation resizers' paths, which it keeps by index and never drops otherwise).
@@ -198,6 +206,7 @@ export class OverlayDrawing {
     // The host goes after the page's own iframes, which keep their indexes in `frames`.
     keepOnTop(this.layer, this.rank);
     unzoom(frame);
+    clipTo(frame, this.clipPath);
     const win = frame.contentWindow;
     if (!win) return null;
     // A new document each time the iframe is inserted again: the package goes in anew.

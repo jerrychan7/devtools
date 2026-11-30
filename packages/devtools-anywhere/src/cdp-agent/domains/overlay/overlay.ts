@@ -87,6 +87,11 @@ class Highlighter {
     return this.layer.show();
   }
 
+  /** Clips the highlight's boxes to `path` (a CSS clip-path, '' for none): isolation's holes. */
+  clip(path: string) {
+    this.layer.clip(path);
+  }
+
   hide() {
     this.drawn++;
     this.untrack();
@@ -421,7 +426,11 @@ export function registerOverlay(
   });
   let stopInspect: (() => void) | null = null;
   const showViewportSize = viewportSizeOnResize(() => endWindowControls());
-  const overlayTools = registerOverlayTools(ctx, Z_INDEX, loadInspectorOverlay);
+  // Isolation's holes clear the highlight under them, which Chrome draws on the same canvas first.
+  const overlayTools = registerOverlayTools(ctx, Z_INDEX, loadInspectorOverlay, holes => {
+    highlighter.clip(holes);
+    gridDrawing.clip(holes);
+  });
 
   /**
    * The element holding a frame, as Chrome finds it; none for the top frame, whose highlight is

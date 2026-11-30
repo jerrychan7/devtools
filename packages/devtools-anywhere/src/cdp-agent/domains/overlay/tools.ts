@@ -128,6 +128,21 @@ function mapIsolated(data: IsolatedHighlight, m: DOMMatrixReadOnly): IsolatedHig
   return { ...mapHighlight(data, m), currentX: corner.x, currentY: corner.y };
 }
 
+/** Far enough to cover any viewport, in px. */
+const FAR = 1e6;
+
+/**
+ * A CSS clip-path of all but the holes isolation's overlay clears (clearRect's rectangles), '' for
+ * none: what is clipped by it is cleared where Chrome's overlay clears it.
+ */
+function holesClipPath(isolated: IsolatedHighlight[]): string {
+  if (!isolated.length) return '';
+  const rects = isolated.map(
+    ({ currentX: x, currentY: y, currentWidth: w, currentHeight: h }) => `M${x} ${y}h${w}v${h}h${-w}Z`
+  );
+  return `path(evenodd,"M${-FAR} ${-FAR}H${FAR}V${FAR}H${-FAR}Z${rects.join('')}")`;
+}
+
 /** What Chrome's overlay sends when an isolated element's resizer is dragged (tool_persistent.ts). */
 interface ResizeMessage {
   highlightType?: unknown;
@@ -147,7 +162,17 @@ interface ResizeMessage {
  * A merged sandboxed iframe's nodes' are drawn here too, as Chrome draws them on the page, by the
  * data its agent computes each frame (merged.ts).
  */
-export function registerOverlayTools(ctx: Context, zIndex: number, load: InspectorOverlayLoader | undefined) {
+export function registerOverlayTools(
+  ctx: Context,
+  zIndex: number,
+  load: InspectorOverlayLoader | undefined,
+  /** Gets isolation's holes as a CSS clip-path that leaves them out ('' for none), when they change. */
+  onHoles: (clipPath: string) => void = () => {}
+) {
+  let holes = '';
+  const setHoles = (path: string) => {
+    if (path !== holes) onHoles((holes = path));
+  };
   const tools: Tools = { lists: { grid: [], flex: [], snap: [], container: [], isolated: [] } };
   const remotes = new Map<number, Remote>();
   /** The isolated elements drawn last, by their index in the command's list (highlightIndex). */
@@ -252,6 +277,7 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
     syncRemotes();
     if (!active()) {
       isolation.show([]);
+      setHoles('');
       isolatedDrawn = [];
       isolatedIndexes = new Set();
       drawing.draw([]);
@@ -276,6 +302,7 @@ export function registerOverlayTools(ctx: Context, zIndex: number, load: Inspect
     isolatedDrawn = tools.lists.isolated;
     drawing.draw(calls);
     isolation.show(isolated);
+    setHoles(holesClipPath(isolated));
     const { hinge, cutout } = tools;
     const deviceCalls: DrawCall[] = [];
     if (hinge) deviceCalls.push(['drawHighlight', hingeHighlight(hinge)]);

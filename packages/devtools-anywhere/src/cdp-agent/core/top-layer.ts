@@ -243,6 +243,12 @@ export const LAYER_STYLE = (zIndex: number) =>
   margin:0!important;padding:0!important;border:0!important;overflow:visible!important;
   background:transparent!important;pointer-events:none!important;z-index:${zIndex}!important`;
 
+/** Sets an element of ours' clip-path, inline and important as the rest of its style; none for ''. */
+export function clipTo(el: HTMLElement, path: string): void {
+  if (el.style.getPropertyValue('clip-path') !== (path || 'none'))
+    el.style.setProperty('clip-path', path || 'none', 'important');
+}
+
 /**
  * A div layer of ours named `name`, kept on top at `rank` while shown: made on the first
  * {@link OwnLayer.show}, put back when the page took it out, gone on {@link OwnLayer.remove}.
@@ -278,7 +284,16 @@ export class OwnLayer {
     if (popover.parentNode !== host.shadowRoot) host.shadowRoot?.append(popover);
     keepOnTop(this.layer, this.rank);
     unzoom(popover);
+    clipTo(popover, this.clipPath);
     return popover as HTMLDivElement;
+  }
+
+  private clipPath = '';
+
+  /** Clips the layer to `path` (a CSS clip-path; none for ''), now and whenever it is shown. */
+  clip(path: string): void {
+    this.clipPath = path;
+    if (this.layer) clipTo(this.layer.popover, path);
   }
 
   remove(): void {
