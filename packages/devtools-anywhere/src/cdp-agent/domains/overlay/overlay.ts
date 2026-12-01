@@ -18,7 +18,7 @@ import {
   registerMergedHighlights,
 } from './merged';
 import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
-import { bool, mandatory } from './params';
+import { bool, deserialize, mandatory, type Shape } from './params';
 import { layoutShiftRegions, layoutShiftsObservable } from './hud/layout-shifts';
 import { fpsMeter } from './hud/fps-meter';
 import { frameAccessibility, frameHighlightCall, type FrameHighlight } from './highlights/frame';
@@ -334,28 +334,12 @@ mergedFrames.registerRoutes('Overlay', {
   ],
 });
 
-/** Checks a window controls overlay config as Chrome deserializes it: each field given, of its type. */
-function checkWindowControls(config: Protocol.Overlay.WindowControlsOverlayConfig) {
-  const fields = new Map<string, unknown>(Object.entries(config));
-  const types = [
-    ['selectedPlatform', 'string'],
-    ['showCSS', 'boolean'],
-    ['themeColor', 'string'],
-  ] as const;
-  const bad = (name: string, why: string): never => {
-    throw new CdpError(
-      'Invalid parameters',
-      -32602,
-      `Failed to deserialize params.windowControlsOverlayConfig.${name} - ${why}`
-    );
-  };
-  for (const [name, type] of types) {
-    const value = fields.get(name);
-    if (value !== undefined && typeof value !== type)
-      bad(name, `BINDINGS: ${type === 'boolean' ? 'bool' : type} value expected`);
-  }
-  for (const [name] of types) if (fields.get(name) === undefined) bad(name, 'BINDINGS: mandatory field missing');
-}
+/** A window controls overlay config, as Chrome deserializes it. */
+const WINDOW_CONTROLS: Shape = {
+  showCSS: ['boolean'],
+  selectedPlatform: ['string'],
+  themeColor: ['string'],
+};
 
 /**
  * The grid, flex and container parts of an element's highlight, as Chrome's: a grid container's grid
@@ -751,7 +735,8 @@ export function registerOverlay(
      */
     setShowWindowControlsOverlay(params: Protocol.Overlay.SetShowWindowControlsOverlayRequest) {
       const config = params.windowControlsOverlayConfig;
-      if (config) checkWindowControls(config);
+      // Given, null included, it is checked as Chrome deserializes it.
+      if (config !== undefined) deserialize(config, WINDOW_CONTROLS, 'windowControlsOverlayConfig');
       stopInspect?.();
       highlighter.hide();
       showWindowControls(config ? [['drawWindowControlsOverlay', config]] : []);

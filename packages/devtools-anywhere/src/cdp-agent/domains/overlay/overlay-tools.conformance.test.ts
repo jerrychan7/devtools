@@ -169,6 +169,13 @@ test('errors match Chrome', async () => {
           JSON.parse('{"windowControlsOverlayConfig":{"showCSS":1,"selectedPlatform":"Linux","themeColor":"#000"}}')
         ),
     ],
+    // Not an object, null included, and the first field of a wrong type in the order given.
+    ...['5', 'null', '[]', '{"showCSS":1,"selectedPlatform":5}', '{"selectedPlatform":5,"showCSS":1}'].map(
+      (config): [string, (side: Side) => Promise<unknown>] => [
+        `window controls ${config}`,
+        s => s.send('Overlay.setShowWindowControlsOverlay', JSON.parse(`{"windowControlsOverlayConfig":${config}}`)),
+      ]
+    ),
     ['window controls off', s => s.send('Overlay.setShowWindowControlsOverlay', {})],
     [
       'frame unknown',

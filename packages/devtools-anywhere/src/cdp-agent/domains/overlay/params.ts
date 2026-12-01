@@ -3,34 +3,43 @@
 // are, then the mandatory fields missing, by name.
 import { CdpError } from '../../core/session';
 
-type Type = 'int32' | 'double' | 'string' | Shape;
-/** An object's fields: their types, and whether each may be left out. */
+type Type = 'int32' | 'double' | 'string' | 'boolean' | Shape | [Shape];
+/** An object's fields: their types (`[Shape]` an array of such objects), and whether each may be left out. */
 export type Shape = { [field: string]: [Type, 'optional'?] };
 
 const isInt32 = (v: unknown) => Number.isInteger(v) && Number(v) >= -(2 ** 31) && Number(v) < 2 ** 31;
 
-/** Throws Chrome's -32602 for the first field of `value` (at `path`) not of `shape`. */
+/**
+ * Throws Chrome's -32602 for the first field of `value` (at `path`) not of `shape`; the command's
+ * own parameters with `params` for `value` and '' for `path`.
+ */
 export function deserialize(value: unknown, shape: Shape, path: string): void {
   const bad = (name: string, why: string): never => {
-    throw new CdpError('Invalid parameters', -32602, `Failed to deserialize params.${name} - ${why}`);
+    throw new CdpError('Invalid parameters', -32602, `Failed to deserialize params${name && '.'}${name} - ${why}`);
   };
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return bad(path, 'CBOR: map start expected');
   const fields = new Map<string, unknown>(Object.entries(value));
   for (const [name, field] of fields) {
     const type = shape[name]?.[0];
     if (type === undefined) continue;
-    const at = `${path}.${name}`;
+    const at = path ? `${path}.${name}` : name;
     if (type === 'int32') {
       if (!isInt32(field)) bad(at, 'BINDINGS: int32 value expected');
     } else if (type === 'double') {
       if (typeof field !== 'number') bad(at, 'BINDINGS: double value expected');
     } else if (type === 'string') {
       if (typeof field !== 'string') bad(at, 'BINDINGS: string value expected');
+    } else if (type === 'boolean') {
+      if (typeof field !== 'boolean') bad(at, 'BINDINGS: bool value expected');
+    } else if (Array.isArray(type)) {
+      // Chrome names an array's items by the array's path, without their index.
+      if (!Array.isArray(field)) bad(at, 'CBOR: array start expected');
+      for (const item of field as unknown[]) deserialize(item, type[0], at);
     } else deserialize(field, type, at);
   }
   for (const name of Object.keys(shape).sort())
     if (shape[name]?.[1] !== 'optional' && fields.get(name) === undefined)
-      bad(`${path}.${name}`, 'BINDINGS: mandatory field missing');
+      bad(path ? `${path}.${name}` : name, 'BINDINGS: mandatory field missing');
 }
 
 /** DOM.Rect. */
