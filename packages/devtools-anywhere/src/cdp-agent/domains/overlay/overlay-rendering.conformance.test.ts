@@ -205,7 +205,7 @@ for (const inFrame of [false, true])
   });
 
 test('Overlay.disable turns the layout shift regions off, as in Chrome', async () => {
-  const run = async (side: Side) => {
+  const run = async (side: Side, disable: boolean) => {
     await t.page.evaluate(box => {
       document.body.style.cssText = 'margin:0;background:white';
       document.body.innerHTML = box;
@@ -213,18 +213,26 @@ test('Overlay.disable turns the layout shift regions off, as in Chrome', async (
     await new Promise(r => setTimeout(r, 300));
     await side.send('Overlay.enable');
     await side.send('Overlay.setShowLayoutShiftRegions', { result: true });
-    await side.send('Overlay.disable');
-    await t.page.evaluate(() => {
+    if (disable) await side.send('Overlay.disable');
+    // Shifted, and given the frames the shift takes to be reported and drawn.
+    await t.page.evaluate(async () => {
       (document.getElementById('gap') as HTMLElement).style.height = '40px';
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await new Promise(r => setTimeout(r, 50));
     });
     const p = await shot();
     await side.send('Overlay.setShowLayoutShiftRegions', { result: false });
+    if (!disable) await side.send('Overlay.disable');
     return [pixel(p, [50, 10]), pixel(p, [50, 80])];
   };
-  const chrome = await run(t.chrome);
+  // Without the disable, the same steps catch the flash: the shot is not too early to see one.
+  const blue = ([r = 0, , b = 0]: number[]) => b - r > 20;
+  assert.ok((await run(t.chrome, false)).every(blue));
+  assert.ok((await run(t.ours, false)).every(blue));
+  const chrome = await run(t.chrome, true);
   assert.deepEqual(chrome, [
     [255, 255, 255],
     [204, 204, 204],
   ]);
-  assert.deepEqual(await run(t.ours), chrome);
+  assert.deepEqual(await run(t.ours, true), chrome);
 });
