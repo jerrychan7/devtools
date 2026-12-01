@@ -47,25 +47,25 @@
 - 做错的代价：低，只影响绘制，可改回。
 - 推荐：做，绘制走路线 B。
 - 处理：已按推荐
-- 决定：做了（336c820a 对照测试，50b23ca3 实现）。读不到的跨源样式表里的 `@container` 规则查不到后代，写进 limitations（539dcf02）。
+- 决定：做了（595c19dc 对照测试，4cbb6c6f 实现）。读不到的跨源样式表里的 `@container` 规则查不到后代，写进 limitations（bf3b10ba）。
 
 ### 悬停高亮里的容器框
 - Chrome：Styles 面板悬停容器链接时（`fe/core/sdk/OverlayModel.ts:799-806`，mode `container-outline`）按 `containerQueryContainerHighlightConfig` 画容器内容盒的虚线框。
 - 我们（原）：忽略该字段，只画几个盒。
 - 推荐：做，与常驻层同一份数据，交给悬停高亮的绘制层。
 - 处理：已按推荐
-- 决定：做了（50b23ca3），roadmap「Window controls overlay and container outline」去掉容器部分。
+- 决定：做了（4cbb6c6f），roadmap「Window controls overlay and container outline」去掉容器部分。
 
 ### 每帧重找被查询的后代太慢
 - Chrome：C++ 每帧重算。
 - 我们：每个后代单独匹配规则、每次都重新收集样式表的规则，2000 个元素的容器约 250 ms，每帧一次。
 - 推荐：同一批元素在一次 cascade 请求里匹配（约 65 ms），叠加层把后代列表留 1 秒，框每帧取。
 - 处理：已按推荐（可逆低成本）
-- 决定：做了（8e7e91ac）。哪些后代在查询有变化时最多晚一秒才画出来，记进 roadmap「Remaining gaps of the persistent overlays」。
+- 决定：做了（f0afbf66）。哪些后代在查询有变化时最多晚一秒才画出来（大容器分块重找后再晚几帧，06422ddd、38f83e44），记进 roadmap「Remaining gaps of the persistent overlays」。
 
 ## 进度
 
 - 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0
 - 卡住：无
-- 已完成：Chrome 实测与源码对照；对照测试（336c820a，改前全失败，改后 7 例全过）；实现（50b23ca3）；limitations（539dcf02）；性能（8e7e91ac）；CHANGELOG、roadmap、overlay-others 协议对照（dfcc5a7a）；两路复审（Chrome 正确性、测试/文档/提交）后返工（45cc60e9），复审无问题；按用户要求把「哪些元素画」逐类实测并写成对照测试，`<foreignObject>` 原先推测为不画，实测要画，已改。相关测试（overlay 各对照测试、container-for-node、css-conditions）、lint、typecheck 通过。overlay-flex 卡「线型与线条位置」里「Shapes 由容器查询共用」已过时：该卡在别的会话，已写进共享笔记，未直接改。
+- 已完成：review-overlays 卡返工：线型按 Blink 省略（0c6478fb）、无样式元素不列（d5dc9ccf，limitations d2e77d57）、分块重找（06422ddd）、隐藏后再显示重找（b4952987）；Chrome 实测与源码对照；对照测试（595c19dc，改前全失败，改后 7 例全过）；实现（4cbb6c6f）；limitations（bf3b10ba）；性能（f0afbf66）；CHANGELOG、roadmap、overlay-others 协议对照（652ce734）；两路复审（Chrome 正确性、测试/文档/提交）后返工（d6212006），复审无问题；按用户要求把「哪些元素画」逐类实测并写成对照测试，`<foreignObject>` 原先推测为不画，实测要画，已改。相关测试（overlay 各对照测试、container-for-node、css-conditions）、lint、typecheck 通过。overlay-flex 卡「线型与线条位置」里「Shapes 由容器查询共用」已过时：该卡在别的会话，已写进共享笔记，未直接改。
 - 范围外：`domains/css/css.ts` 原已超 1100 行（lint 警告），本卡加了几行，未拆分。

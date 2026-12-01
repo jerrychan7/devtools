@@ -39,9 +39,9 @@
   - 根元素：snapport 是视口减根的 scroll-padding（不管 html 的边框、内边距），padding 区是视口减去视口的滚动条（显示经典滚动条实测：纵向溢出时右缘在 clientWidth，纵横都溢出时下缘也在 clientHeight，html 带边框也一样）；body 的 `overflow: hidden` 传给视口时视口没有滚动条，什么都不扣（client 盒等于视口）；fixed 子项算根的 area。
   - 旋转的 area：`path` 是旋转后外接矩形加 margin，`borderBox` 是旋转的四边形。旋转的容器：整体随容器旋转。
   - 配置：缺 `snapAreaBorder` 时只画出 scroll-padding（Chrome 的 JS 读 `snapAreaBorder.color` 抛错）；缺 `snapportBorder` 时画到 snap area 为止，没有 snapport 线与对齐点；`snapportBorder` 的 `pattern` 不起作用（实线）；全透明的 `snapAreaBorder` 照常画（没有被省掉）；缺两种颜色时不填。
-  - 滚动条（显示滚动条实测）：12px 自定义与默认 15px 的经典滚动条，snapport 都扣掉，RTL 时扣在左侧；`scrollbar-gutter: stable`、`stable both-edges` 在没有滚动条时 snapport 不扣空槽，padding 区却在槽内（与上面源码一致）。竖排（vertical-rl、vertical-lr，含竖排 RTL）的 `overflow: scroll`、溢出的 `stable both-edges` 与 `stable`、不溢出的 `stable both-edges`：snapport 与 padding 区都与 Chrome 一致（复审后补测，68a0ca5d）。
-  - 小数尺寸：client 盒的宽高取整，它比 padding 盒少的不足 1 像素不是滚动条；padding 区边缘按 padding 盒的小数位置（`scrollbar-width: none`、不溢出的 `auto`、带滚动条、`stable both-edges`、2.4px 边框均实测）。改前误扣亚像素，已改（48a9891e）。
-  - 视口的滚动条盖在一切页面内容（含 top layer）之上：与视口同宽、自己滚动的 body，Chrome 的叠加层画到滚动条上，我们的被挡住；页面 JS 做不到，写进 limitations（3cd3a680）。
+  - 滚动条（显示滚动条实测）：12px 自定义与默认 15px 的经典滚动条，snapport 都扣掉，RTL 时扣在左侧；`scrollbar-gutter: stable`、`stable both-edges` 在没有滚动条时 snapport 不扣空槽，padding 区却在槽内（与上面源码一致）。竖排（vertical-rl、vertical-lr，含竖排 RTL）的 `overflow: scroll`、溢出的 `stable both-edges` 与 `stable`、不溢出的 `stable both-edges`：snapport 与 padding 区都与 Chrome 一致（复审后补测，cb2289c4）。
+  - 小数尺寸：client 盒的宽高取整，它比 padding 盒少的不足 1 像素不是滚动条；padding 区边缘按 padding 盒的小数位置（`scrollbar-width: none`、不溢出的 `auto`、带滚动条、`stable both-edges`、2.4px 边框均实测）。改前误扣亚像素，已改（8970ffbf）。
+  - 视口的滚动条盖在一切页面内容（含 top layer）之上：与视口同宽、自己滚动的 body，Chrome 的叠加层画到滚动条上，我们的被挡住；页面 JS 做不到，写进 limitations（8207557c）。
   - 行内的 span、`display: contents`、SVG 内部元素（`<rect>`）不算 area；行内的 img、`<svg>` 根算（与容器查询卡的 LayoutBox 判断一致）。
   - 全透明线型：只有 rgba(0,0,0,0)（alpha 按 8 位截断，0.001 也算）被省掉；带色的透明（rgba(0,0,255,0)）照常画。
   - 绘制顺序（`inspect_tools.cc` 的 `PersistentTool::Draw`，492 行）：grid、flex、scroll snap、容器查询、隔离；scroll snap 的 destination-out 会擦掉先画的 grid、flex。
@@ -56,7 +56,7 @@
 - 做错的代价：低
 - 推荐：做，理由：徽章入口常用，改动小
 - 处理：已按推荐（随路线 B 由 Chrome 的绘制代码画）
-- 决定：做了（eee6dbe0）：margin 区挖掉 border box、snapport 实线、虚线描在外框，都随 `drawScrollSnapHighlight` 一致；对照测试 4cc7f8f7。
+- 决定：做了（66763e9b）：margin 区挖掉 border box、snapport 实线、虚线描在外框，都随 `drawScrollSnapHighlight` 一致；对照测试 eca861f9。
 
 ### scroll-snap：对齐点
 - Chrome：见「实测结果」。源码：`io/highlight_scroll_snap.ts:25-102, 137-150`：每个 snap area 按 `alignInline`、`alignBlock`（start、center、end）在边的中点或中心画一个蓝点（外圈半径 6、描 5px 白边，内圈半径 4、填 #4585f6；落在边上的画半圆）；对齐值由 C++ 传来
@@ -66,7 +66,7 @@
 - 做错的代价：低
 - 推荐：做
 - 处理：已按推荐
-- 决定：做了（eee6dbe0、e7f991dd）：对齐值按 `GetPhysicalAlignment` 换成物理方向，只给吸附轴上的；竖排容器的物理轴不换算（复审发现，e7f991dd）。
+- 决定：做了（66763e9b、203a7fce）：对齐值按 `GetPhysicalAlignment` 换成物理方向，只给吸附轴上的；竖排容器的物理轴不换算（复审发现，203a7fce）。
 
 ### scroll-snap：snapport 与 snap area 的取法
 - Chrome：见「实测结果」。snapport 扣不扣滚动条、哪些后代算 snap area、百分比的 scroll-padding 怎么算，由 C++ 决定，待对照源码；`io/debug/tool_persistent_scroll_snap.html:32` 的样例里有 snap area 画在 snapport 之外（滚出可视区的子项也画）。另要测：对非 snap 容器画不画
@@ -80,7 +80,7 @@
 - 做错的代价：低
 - 推荐：做
 - 处理：已按推荐
-- 决定：做了（eee6dbe0）：只画会吸附、有 snap area 的滚动容器；snapport 只扣实际存在的滚动条、不扣空 gutter，padding 区取 client 盒（显示滚动条实测并对照源码，ee0d1d57、6bd4de48；复审后补测竖排、小数尺寸与根的视口滚动条，68a0ca5d、48a9891e）、百分比与 calc 按滚动视口算；area 按包含块链找最近滚动容器，穿透 shadow tree；area 列表留 1 秒（与容器查询叠加层同法），记进 roadmap「Remaining gaps of the persistent overlays」（72b891df）。4000 个元素、200 个 area 的容器开着叠加层仍稳定 60 帧。
+- 决定：做了（66763e9b）：只画会吸附、有 snap area 的滚动容器；snapport 只扣实际存在的滚动条、不扣空 gutter，padding 区取 client 盒（显示滚动条实测并对照源码，ee0d1d57、6bd4de48；复审后补测竖排、小数尺寸与根的视口滚动条，cb2289c4、8970ffbf）、百分比与 calc 按滚动视口算；area 按包含块链找最近滚动容器，穿透 shadow tree；area 列表留 1 秒（与容器查询叠加层同法），记进 roadmap「Remaining gaps of the persistent overlays」（591d8cc0）。4000 个元素、200 个 area 的容器开着叠加层仍稳定 60 帧。
 
 
 ### scroll-snap：小数位置的 area 框差亚像素（原记为 RTL）
@@ -90,12 +90,12 @@
 - 能否做、成本：能，小：去掉整像素取整，保留 LayoutUnit
 - 做错的代价：低
 - 推荐：做
-- 处理：已修（cc2d0aea），对照测试 ecc15fac（改前失败：RTL left 20.7px、宽 200.6px 的 8087 像素里 1048 个不同）：RTL（有无滚动条）与 LTR、大 area 不滚动与小 area 滚动后，都与 Chrome 一致
+- 处理：已修（021a7580），对照测试 1c39ea45（改前失败：RTL left 20.7px、宽 200.6px 的 8087 像素里 1048 个不同）：RTL（有无滚动条）与 LTR、大 area 不滚动与小 area 滚动后，都与 Chrome 一致
 - 决定：已查清并修复：取整是按 LayoutUnit 不是整像素，scroll origin 是整数、不参与小数（依据见「Chrome」）；页面 JS 做得到，不写 limitations
 
 ## 进度
 
 - 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0
 - 卡住：无
-- 已完成：Chrome 实测与源码对照（滚动条在交审后按用户要求补测，ee0d1d57、6bd4de48；复审返工补测竖排、小数尺寸、根的视口滚动条，68a0ca5d、48a9891e，限制 3cd3a680）；对照测试（4cc7f8f7，改前全失败）；实现（eee6dbe0）；文档：CHANGELOG、limitations、roadmap、overlay-others 协议对照（72b891df）；两路复审（正确性对照 Blink；测试/文档/性能）后返工（e7f991dd、c78a13ec），复审无问题。对照测试 12 例全过（小数位置 area 的取整 ecc15fac、cc2d0aea）；overlay 其余对照测试、lint、typecheck 通过。新增一条「JS 做不到」：叠加层盖不住视口的滚动条（3cd3a680）。
-- 范围外：容器有经典滚动条时 flex 叠加层的容器框没扣滚动条（本卡实测，flex 单独显示也差约 600 像素）：已告知 overlay-flex 会话，由其在 56a82815 修好（归 overlay-flex 卡，带滚动条的对照测试待两边合入后补）。本卡顺序用例里 flex 容器的 `overflow: hidden` 是为绕开它，合入后可去掉。另：overlay-flex 卡「线型与线条位置」里「Shapes 由 grid、容器查询、scroll-snap 共用」已过时，该卡在别的会话认领，写进了共享笔记未直接改。容器查询的 `lineStyle` 把任何 a=0 的颜色都省掉，而 Blink 只省 rgba(0,0,0,0)（本卡实测）：overlay-container-query 卡待最终审查、由别的会话负责，写进了共享笔记。
+- 已完成：review-overlays 卡返工：min()/max()/clamp() 求值（757fe258）、RTL iframe 视口滚动条在左（4dcef084）、CSS zoom 下的单位与滚动条（33186a00，limitations e473379c），对照测试 5fe0e9f3、fdc840c9，现 15 例全过；Chrome 实测与源码对照（滚动条在交审后按用户要求补测，ee0d1d57、6bd4de48；复审返工补测竖排、小数尺寸、根的视口滚动条，cb2289c4、8970ffbf，限制 8207557c）；对照测试（eca861f9，改前全失败）；实现（66763e9b）；文档：CHANGELOG、limitations、roadmap、overlay-others 协议对照（591d8cc0）；两路复审（正确性对照 Blink；测试/文档/性能）后返工（203a7fce、f5451641），复审无问题。对照测试当时 12 例全过（小数位置 area 的取整 1c39ea45、021a7580）；overlay 其余对照测试、lint、typecheck 通过。新增一条「JS 做不到」：叠加层盖不住视口的滚动条（8207557c）。
+- 范围外：容器有经典滚动条时 flex 叠加层的容器框没扣滚动条（本卡实测，flex 单独显示也差约 600 像素）：由 overlay-flex 会话在 04ffaed0 修好，带滚动条的对照测试在 `overlay-flex.conformance.test.ts`（「a scroller's flex container box leaves out its classic scrollbars」）；本卡顺序用例里 flex 容器已不带 `overflow: hidden`。容器查询的 `lineStyle` 把任何 a=0 的颜色都省掉、Blink 只省 rgba(0,0,0,0)（本卡实测）：review-overlays 卡 O9 已改为复用本卡的 `isTransparent`（0c6478fb）。

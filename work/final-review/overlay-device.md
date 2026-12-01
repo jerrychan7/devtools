@@ -39,25 +39,25 @@
 ### 刘海（display cutout）
 - Chrome：见实测结果
 - 我们：原先 SVG 自己画，notch 是自拟的上肩外弯；现改为按 Blink 的路径算好交给绘制层（`highlights/device.ts`），像素与 Chrome 一致（曲边只差抗锯齿：页面里 canvas 的抗锯齿按四分之一级量化，Chrome 自己的更细，对照测试容差 64）
-- 处理：已做（c884a3ff）
+- 处理：已做（54a2abde）
 - 决定：做（推荐「推迟」改为做：改由绘制层画后成本很小）
 
 ### 铰链与刘海在 Trusted Types 页面上画不出
 - Chrome：铰链、刘海由 Blink 画在页面之外，不受页面 CSP 影响
 - 我们：铰链、刘海交给绘制层（iframe 里跑 inspector_overlay 包，已验证不受 Trusted Types 影响）；留在 SVG 层的隔离模式改用 `createElementNS` 逐个建元素。对照测试在 CSP `require-trusted-types-for 'script'` 页面上画出且无违规
-- 处理：已做（c884a3ff）
+- 处理：已做（54a2abde）
 - 决定：做，交给绘制层（推荐的 createElementNS 只用于仍在 SVG 层的隔离模式）
 
 ### 窗口控件叠加层不画标题栏
 - Chrome：见实测结果
 - 我们：原先只校验、结束高亮；现由绘制层在 `windowControlsOverlay` 模式下画，生命周期照 Chrome 的 inspect tool
-- 处理：已做（5bbaa88f、33419d08）
+- 处理：已做（cacc0535、05972901）
 - 决定：做
 
 ### 刘海参数的反序列化
 - Chrome：半径、cx、cy、radius 为 int32，小数报「Failed to deserialize … int32 value expected」；缺 rect、shape 类型不对等都按反序列化错误报
 - 我们：原先收小数、缺 rect 抛 TypeError；现按 Chrome 的规则（`params.ts`），铰链共用
-- 处理：已做（c884a3ff）：`overlay/params.ts` 的 `deserialize`，`tools.ts` 的 `checkHinge`、`checkCutout`；错误对照在 `overlay-tools.conformance.test.ts` 的「errors match Chrome」
+- 处理：已做（54a2abde）：`overlay/params.ts` 的 `deserialize`，`tools.ts` 的 `checkHinge`、`checkCutout`；错误对照在 `overlay-tools.conformance.test.ts` 的「errors match Chrome」
 - 决定：做
 
 ## 进度
@@ -67,4 +67,5 @@
 - 卡住：无
 - 范围外发现，已写进 overlay-others 卡：隔离模式与 Chrome 的像素差很大；`highlightNode` 空配置时我们画出东西而 Chrome 不画；`setInspectMode` 不给 `highlightConfig` 时 Chrome 报「highlight configuration parameter is missing」，我们按空配置照做
 - 测试锁下跑过 `domains/overlay/` 全部对照测试（102 个）与 dispatch 测试，全绿
-- 已完成：实测、对照测试、实现（c884a3ff、5bbaa88f、33419d08）、文档（5c7cff87）
+- review-overlays 卡返工：同屏一个工具、一个叠加层页面（0cf98c92）——铰链、刘海在常驻层页面与标题栏页面不画，标题栏在 Overlay.enable 前报 -32600、隐藏后在铰链/刘海撑着时留下；WCO 配置按绑定反序列化（a2d70b03）；并入沙箱 iframe 不画标题栏（e2fb00df）；奇数短边刘海用例（Chrome `inspector_overlay_agent.cc:358` 用浮点 /2，与我们一致）
+- 已完成：实测、对照测试、实现（54a2abde、cacc0535、05972901）、文档（0d725bad）
