@@ -378,6 +378,8 @@ test("the root's overlay with the viewport's scrollbars: the snapport and the pa
     [snap, ''],
     [`${snap};border:7px solid #ccc`, 'width:2000px'],
     [snap, 'overflow:hidden'],
+    // The root zoomed: its scroll-padding and the areas' scroll-margin at its zoom.
+    [`${snap};zoom:1.5`, ''],
   ] as const) {
     await set(html, body);
     try {
@@ -407,4 +409,98 @@ test('areas at fractions of a pixel keep the fraction, as in Chrome', async () =
     '<i style="scroll-snap-align:start;width:100px;height:100px;margin:0;margin-inline-start:20.4px;scroll-margin:5px"></i>' +
       '<b style="display:block;width:400px;height:10px"></b>'
   );
+});
+
+const MARGINED =
+  '<i style="scroll-snap-align:start;width:100px;height:100px;margin:0;scroll-margin:5px 8px 11px 14px"></i>' +
+  '<b style="display:block;width:400px;height:300px"></b>';
+
+test('CSS zoom: scroll-padding, scroll-margin and the scrollbars at the zoomed size, as in Chrome', async () => {
+  await eachLikeChrome(
+    [
+      'zoom:2;scroll-padding:7px 10%;width:150px;height:100px',
+      'zoom:1.37;scroll-padding:7px 10%;width:150px;height:100px',
+      'zoom:1.5;overflow:auto;scrollbar-gutter:stable both-edges;scroll-padding:6px;width:150px;height:100px',
+      'zoom:1.5;direction:rtl;scroll-padding:6px;width:150px;height:100px',
+    ],
+    MARGINED
+  );
+  // An area zoomed on its own: its scroll-margin at its own zoom.
+  await eachLikeChrome(['scroll-padding:6px'], MARGINED.replace('scroll-margin', 'zoom:1.5;scroll-margin'));
+});
+
+test('scroll-padding in min(), max() and clamp() evaluated as in Chrome', () =>
+  eachLikeChrome(
+    [
+      'scroll-padding:min(30px, 5%) max(30px, 5%)',
+      'scroll-padding:clamp(4px, 10%, 12px) calc(min(10%, 50px) + 3px)',
+      'scroll-padding:max(2px, min(40%, 30px) - 10px) calc(2 * 5% + 1px)',
+    ],
+    MARGINED
+  ));
+
+test("the root's overlay right to left: the viewport's scrollbar where Chrome puts it", async () => {
+  const set = (on: boolean, body: string) =>
+    t.page.evaluate(
+      (on, body) => {
+        const html = document.documentElement;
+        html.dir = on ? 'rtl' : '';
+        html.style.cssText = on ? 'scroll-snap-type:y mandatory;scroll-padding:10%' : '';
+        document.body.style.cssText = body;
+        for (const el of document.querySelectorAll('.c')) el.classList.toggle('hide', on);
+        document.getElementById('root-areas')?.remove();
+        if (on)
+          document.body.insertAdjacentHTML(
+            'beforeend',
+            `<div id=root-areas><i style="scroll-snap-align:start;margin:100px"></i><div style="height:2000px"></div></div>`
+          );
+      },
+      on,
+      body
+    );
+  // The top page's on the right whatever the direction (Blink's placeRTLScrollbarsOnLeftSideInMainFrame is off).
+  for (const body of ['', 'width:2000px']) {
+    await set(true, body);
+    try {
+      const { covered, missed } = await compare(persistent(['html']), 1);
+      assert.ok(covered > 3000, `${body}: Chrome's overlay covers ${covered} pixels`);
+      assert.ok(missed < covered / 100, `${body}: ${missed} of the ${covered} pixels differ`);
+    } finally {
+      await set(false, '');
+    }
+  }
+  // A frame's on the left when its body is right to left; on the right for left to right.
+  for (const dir of ['rtl', 'ltr']) {
+    await t.page.evaluate(dir => {
+      for (const el of document.querySelectorAll('.c')) el.classList.toggle('hide', true);
+      const frame = document.createElement('iframe');
+      frame.id = 'rtl-frame';
+      frame.style.cssText = 'position:absolute;left:30px;top:30px;width:400px;height:300px;border:0';
+      frame.srcdoc = `<!doctype html><html dir=${dir} style="scroll-snap-type:y mandatory;scroll-padding:10%"><body style="margin:0">
+        <i style="display:block;width:40px;height:30px;margin:100px;scroll-snap-align:start;scroll-margin:6px"></i>
+        <div style="height:2000px"></div></body></html>`;
+      document.body.append(frame);
+      return new Promise(r => frame.addEventListener('load', r));
+    }, dir);
+    const inFrame = async (side: Side, on: boolean) => {
+      const { root } = await side.send('DOM.getDocument', { depth: -1, pierce: true });
+      const find = (node: Protocol.DOM.Node): Protocol.DOM.Node | undefined =>
+        node.contentDocument ?? node.children?.map(find).find(Boolean);
+      const doc = find(root);
+      const { nodeId } = await side.send('DOM.querySelector', { nodeId: doc?.nodeId ?? 0, selector: 'html' });
+      await side.send('Overlay.setShowScrollSnapOverlays', {
+        scrollSnapHighlightConfigs: on ? [{ nodeId, scrollSnapContainerHighlightConfig: CONFIG }] : [],
+      });
+    };
+    try {
+      const { covered, missed } = await compare(inFrame, 1);
+      assert.ok(covered > 3000, `${dir} frame: Chrome's overlay covers ${covered} pixels`);
+      assert.ok(missed < covered / 100, `${dir} frame: ${missed} of the ${covered} pixels differ`);
+    } finally {
+      await t.page.evaluate(() => {
+        document.getElementById('rtl-frame')?.remove();
+        for (const el of document.querySelectorAll('.c')) el.classList.toggle('hide', false);
+      });
+    }
+  }
 });
