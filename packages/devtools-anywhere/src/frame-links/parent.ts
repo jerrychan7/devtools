@@ -26,6 +26,9 @@ import {
   refuseOpaqueOrigin,
 } from './protocol';
 
+/** How long the page's documents are left to settle after a change before untold windows are looked at again. */
+const UNTOLD_RETRY = 300;
+
 /** A linked iframe: its link's port, and the hello's id it answered. */
 interface Linked {
   id: string;
@@ -83,7 +86,7 @@ export function linkChildren(patterns: readonly OriginPattern[]): () => void {
     if (!matchOrigin(patterns, event.origin)) return;
     // Only one of this page's frames, in its document, a shadow tree or a same-origin frame.
     const found = ownerOfWindow(event.source);
-    if (!found) return;
+    if (!found) return untold(event.source);
     // To the origin the hello came from, which the list has: the port goes nowhere else.
     accept(hello, found, 0, (welcome, port) => found.window?.postMessage(welcome, event.origin, [port]));
   };
@@ -164,6 +167,38 @@ export function linkChildren(patterns: readonly OriginPattern[]): () => void {
     for (const target of unclaimedFrameWindows()) postToTrusted(target, { type: FRAME_PING }, patterns);
   };
 
+  /**
+   * The windows of trusted hellos no element was found for: cross-origin <embed>s' that could be
+   * any of several (recognizeEmbed). While there are some, a change to the page's documents is
+   * followed, after it settles, by a look at each: one now told apart is pinged, to say hello
+   * again and link; one closed is dropped.
+   */
+  const untoldWindows = new Set<Window>();
+  let observer: MutationObserver | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const untold = (source: MessageEventSource | null) => {
+    if (!source || !unclaimedFrameWindows().includes(source as Window)) return;
+    untoldWindows.add(source as Window);
+    if (observer) return;
+    observer = new MutationObserver(() => (retry ??= setTimeout(retell, UNTOLD_RETRY)));
+    for (const frame of frames) observer.observe(frame.document, { childList: true, subtree: true, attributes: true });
+  };
+  const retell = () => {
+    retry = undefined;
+    for (const win of untoldWindows) {
+      if (!win.closed && !ownerOfWindow(win)) continue;
+      untoldWindows.delete(win);
+      if (!win.closed) postToTrusted(win, { type: FRAME_PING }, patterns);
+    }
+    if (untoldWindows.size === 0) stopUntold();
+  };
+  const stopUntold = () => {
+    observer?.disconnect();
+    observer = undefined;
+    clearTimeout(retry);
+    retry = undefined;
+  };
+
   // Their targets end with them: this page leaves, or the iframes link again at once.
   const closeAll = () => {
     for (const [owner, { end }] of linked) {
@@ -188,6 +223,8 @@ export function linkChildren(patterns: readonly OriginPattern[]): () => void {
     removeEventListener('pagehide', closeAll);
     removeEventListener('pageshow', onPageshow);
     offParent();
+    stopUntold();
+    untoldWindows.clear();
     closeAll();
     // And those kept for their iframe's next document, which no link can carry on now.
     for (const owner of watched.keys()) childTargets.end(owner);

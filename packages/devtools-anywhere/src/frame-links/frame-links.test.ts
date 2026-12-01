@@ -750,7 +750,7 @@ test("a second cross-origin embed is linked too: the first one's window is known
   }
 });
 
-test('two cross-origin embeds put in together are neither linked; left with one, it is once pinged', async () => {
+test('two cross-origin embeds put in together are neither linked; left with one, it links unprompted', async () => {
   assert.ok(env);
   const page = await env.browser.newPage();
   try {
@@ -776,10 +776,8 @@ test('two cross-origin embeds put in together are neither linked; left with one,
       await frame.waitForFunction(() => 'DevtoolsAnywhere' in window, { timeout: 5000 });
     await settle();
     assert.deepEqual(await links(page), [], "either window may be either embed's");
-    // One removed and the parent back from the back/forward cache, which pings the windows no
-    // element is known to hold: the other is now the only one.
+    // One removed: the other is now the only one, and the parent pings its window again.
     await page.evaluate(() => document.getElementById('a')?.remove());
-    await page.evaluate(backForward);
     await waitForLink(page);
     assert.equal(await openLinks(page), 1);
   } finally {
