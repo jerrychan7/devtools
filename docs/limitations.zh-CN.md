@@ -232,7 +232,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - `DOM.performSearch` 的结果父页面在前、沙箱在后。
 - 沙箱文档重新加载时，新的 `contentDocument` 直接带着子节点数，不发 `childNodeCountUpdated` 和 `scrollableFlagUpdated`。
 - Chrome 为沙箱 iframe 起初的 about:blank 报的执行上下文没有。
-- 向沙箱取文档、节点或坐标的请求 1 秒内没有应答，就按沙箱未应答处理（不嫁接它的文档，落在它上面的坐标命中 `<iframe>` 本身）。
+- 向沙箱取文档、节点或坐标的请求 1 秒内没有应答，就按沙箱未应答处理（不嫁接它的文档，落在它上面的坐标命中 `<iframe>` 本身）。叠加层也一样：常驻叠加层的 set* 命令或 `Overlay.highlightNode` 对沙箱节点 id 的校验 1 秒内没有应答时命令报错，叠加层数据 1 秒内没有应答时下一帧重新请求。
 - 从 Console 在沙箱里执行的代码，之后抛出的未捕获异常（比如在定时器里）不带异常对象（`exception` 为 null），也没有位置和堆栈。原因：沙箱文档把探针脚本当作跨源脚本，屏蔽了它的错误详情。沙箱页自己脚本的异常不受影响。
 - 沙箱脚本的源码由父页面按 URL 重新获取，只能拿到父页面能取到的。
 - 检查模式下悬停高亮被 iframe 边界裁剪，`highlightNode` 画的沙箱节点高亮不随滚动更新。

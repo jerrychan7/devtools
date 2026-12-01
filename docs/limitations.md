@@ -232,7 +232,7 @@ When [merged](usage.md#sandboxed-iframes) into the page's target, as in Chrome, 
 - `DOM.performSearch` lists the page's results first, then the iframe's.
 - When the iframe's document reloads, its new `contentDocument` comes with its child count, without `childNodeCountUpdated` or `scrollableFlagUpdated`.
 - The execution context Chrome reports for the iframe's initial about:blank is missing.
-- A request to the iframe for its document, a node or a point unanswered within 1 s is taken as the iframe not answering (its document is not grafted, a point over it hits the `<iframe>` itself).
+- A request to the iframe for its document, a node or a point unanswered within 1 s is taken as the iframe not answering (its document is not grafted, a point over it hits the `<iframe>` itself). The same goes for the overlay: a persistent overlay's set* command or `Overlay.highlightNode` whose check of the iframe's node ids is unanswered within 1 s fails, and an overlay's data unanswered within 1 s is asked for again at the next frame.
 - An uncaught error thrown later by code run from the Console in the iframe (in a timer, say) has no exception object (`exception` is null), no position and no stack. Why: the iframe's document sees the probe's script as cross-origin and mutes its errors. Its own scripts' errors are not affected.
 - Its scripts' sources are fetched again by the page from their URLs, so only those the page can fetch.
 - In inspect mode the hover highlight is clipped by the iframe, and a `highlightNode` highlight of its node does not follow scrolling.
