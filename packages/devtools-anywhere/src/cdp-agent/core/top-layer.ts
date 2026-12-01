@@ -46,6 +46,8 @@ export const RANK = {
   viewportSize: 6,
   /** Chrome's compositor draws its debug rects over everything the page and the overlay draw. */
   layoutShifts: 7,
+  /** The scrolling performance issues, debug rects as well. */
+  scrollBottlenecks: 7,
   /** Chrome's HUD draws its frame rate over its debug rects. */
   fpsMeter: 8,
 } as const;

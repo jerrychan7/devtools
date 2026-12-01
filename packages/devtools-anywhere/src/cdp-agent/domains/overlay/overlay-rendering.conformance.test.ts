@@ -84,7 +84,6 @@ const BROWSER_DRAWN: Record<string, string> = {
   'Overlay.setShowPaintRects': 'repaints are seen by the browser only',
   'Overlay.setShowDebugBorders': 'compositing layers are made by the browser',
   'Overlay.setShowAdHighlights': 'ad frames are tagged by the browser',
-  'Overlay.setShowScrollBottleneckRects': 'what scrolls on the main thread is known to the browser only',
 };
 
 test('the Rendering panel commands answer as in Chrome, those the page cannot draw failing when on', async () => {
@@ -298,4 +297,108 @@ test('Overlay.disable turns the frame rate meter off, as in Chrome', async () =>
     [255, 255, 255],
   ]);
   assert.ok(close([await run(t.ours)], [chrome], 2));
+});
+
+/**
+ * Boxes 150x100 with: a blocking wheel listener (and a child outside it), a passive one, a
+ * blocking touchstart listener, and touch-action pan-y.
+ */
+const LISTENERS = `<style>div.b{position:absolute;width:150px;height:100px;top:20px}</style>
+<div class=b id=wa style="left:20px"><div style="position:absolute;left:100px;top:80px;width:100px;height:60px"></div></div>
+<div class=b id=wp style="left:240px"></div>
+<div class=b id=ta style="left:440px"></div>
+<div class=b id=pan style="left:640px;touch-action:pan-y"></div>`;
+
+// Inside each box below its label, three labels, two strokes, the child outside the first box,
+// and beside the boxes.
+const BOTTLENECK_POINTS = [
+  [140, 80],
+  [280, 80],
+  [480, 80],
+  [680, 80],
+  [140, 21],
+  [540, 21],
+  [740, 21],
+  [170, 70],
+  [440, 70],
+  [180, 150],
+  [400, 200],
+];
+
+async function bottlenecks(side: Side) {
+  await t.page.evaluate(html => {
+    document.body.style.cssText = 'margin:0;background:white';
+    document.body.innerHTML = html;
+    const nop = () => {};
+    document.getElementById('wa')?.addEventListener('wheel', nop, { passive: false });
+    document.getElementById('wp')?.addEventListener('wheel', nop, { passive: true });
+    document.getElementById('ta')?.addEventListener('touchstart', nop);
+    // The document's are passive unless said otherwise: no region.
+    document.addEventListener('wheel', nop);
+  }, LISTENERS);
+  await side.send('Overlay.setShowScrollBottleneckRects', { show: true });
+  await new Promise(r => setTimeout(r, 300));
+  const on = await shot();
+  await side.send('Overlay.setShowScrollBottleneckRects', { show: false });
+  await new Promise(r => setTimeout(r, 100));
+  const off = await shot();
+  return [BOTTLENECK_POINTS.map(point => pixel(on, point)), BOTTLENECK_POINTS.map(point => pixel(off, point))];
+}
+
+test('scrolling performance issues show blocking touch and wheel listeners and touch-action, as in Chrome', async () => {
+  const chrome = await bottlenecks(t.chrome);
+  const white = [255, 255, 255];
+  // Green and yellow fills at 30/255 over white, the labels and strokes opaque; nothing for the
+  // passive listener and beside; all gone when off.
+  assert.ok(
+    close(
+      [chrome[0] ?? []],
+      [
+        [
+          [247, 250, 232],
+          white,
+          [253, 252, 232],
+          [253, 252, 232],
+          [189, 209, 57],
+          [239, 229, 60],
+          [239, 229, 60],
+          [189, 209, 57],
+          [239, 229, 60],
+          [247, 250, 232],
+          white,
+        ],
+      ],
+      3
+    ),
+    JSON.stringify(chrome)
+  );
+  assert.deepEqual(
+    chrome[1],
+    BOTTLENECK_POINTS.map(() => white)
+  );
+  const ours = await bottlenecks(t.ours);
+  assert.ok(close(ours, chrome, 3), JSON.stringify({ ours, chrome }));
+});
+
+test('Overlay.disable turns the scrolling performance issues off, as in Chrome', async () => {
+  const run = async (side: Side) => {
+    await t.page.evaluate(html => {
+      document.body.style.cssText = 'margin:0;background:white';
+      document.body.innerHTML = html;
+      document.getElementById('wa')?.addEventListener('wheel', () => {}, { passive: false });
+    }, LISTENERS);
+    await side.send('Overlay.enable');
+    await side.send('Overlay.setShowScrollBottleneckRects', { show: true });
+    await new Promise(r => setTimeout(r, 300));
+    const on = pixel(await shot(), [140, 80]);
+    await side.send('Overlay.disable');
+    await new Promise(r => setTimeout(r, 100));
+    const off = pixel(await shot(), [140, 80]);
+    await side.send('Overlay.setShowScrollBottleneckRects', { show: false });
+    return [on, off];
+  };
+  const chrome = await run(t.chrome);
+  assert.deepEqual(chrome[1], [255, 255, 255]);
+  assert.notDeepEqual(chrome[0], [255, 255, 255]);
+  assert.ok(close([await run(t.ours)], [chrome], 3), JSON.stringify(chrome));
 });

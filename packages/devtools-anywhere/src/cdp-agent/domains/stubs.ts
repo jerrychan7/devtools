@@ -63,7 +63,6 @@ const BROWSER_DRAWN: Record<string, [string, string]> = {
   setShowPaintRects: ['result', 'repaints are seen by the browser only'],
   setShowDebugBorders: ['show', 'compositing layers are made by the browser'],
   setShowAdHighlights: ['show', 'ad frames are tagged by the browser'],
-  setShowScrollBottleneckRects: ['show', 'what scrolls on the main thread is known to the browser only'],
 };
 
 // What emulation applies to the page's documents applies to its merged sandboxed iframes' too, as

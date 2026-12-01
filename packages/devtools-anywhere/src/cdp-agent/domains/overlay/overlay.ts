@@ -21,6 +21,7 @@ import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './dr
 import { bool, deserialize, mandatory, type Shape } from './params';
 import { layoutShiftRegions, layoutShiftsObservable } from './hud/layout-shifts';
 import { fpsMeter } from './hud/fps-meter';
+import { scrollBottleneckRects } from './hud/scroll-bottlenecks';
 import { frameAccessibility, frameHighlightCall, type FrameHighlight } from './highlights/frame';
 import type { AccessibilityLoader } from '../accessibility/accessibility';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
@@ -422,6 +423,8 @@ export function registerOverlay(
   session.onReset(() => showLayoutShifts(false));
   const showFpsMeter = fpsMeter(Z_INDEX);
   session.onReset(() => showFpsMeter(false));
+  const showScrollBottlenecks = scrollBottleneckRects(ctx, Z_INDEX);
+  session.onReset(() => showScrollBottlenecks(false));
   // Isolation's holes clear the highlight under them, which Chrome draws on the same canvas first.
   const overlayTools = registerOverlayTools(ctx, Z_INDEX, loadInspectorOverlay, holes => {
     highlighter.clip(holes);
@@ -636,6 +639,7 @@ export function registerOverlay(
       // Chrome puts the layer tree's debug state back as it was before the agent.
       showLayoutShifts(false);
       showFpsMeter(false);
+      showScrollBottlenecks(false);
       overlayTools.clear();
       endWindowControls();
     },
@@ -681,6 +685,10 @@ export function registerOverlay(
 
     /** The frame rate and its graph, from the page's animation frames; before Overlay.enable too. */
     setShowFPSCounter: (params: Protocol.Overlay.SetShowFPSCounterRequest) => showFpsMeter(bool(params, 'show')),
+
+    /** Where blocking touch and wheel listeners and touch-action are, of the page's; before Overlay.enable too. */
+    setShowScrollBottleneckRects: (params: Protocol.Overlay.SetShowScrollBottleneckRectsRequest) =>
+      showScrollBottlenecks(bool(params, 'show')),
 
     setShowViewportSizeOnResize: (params: Protocol.Overlay.SetShowViewportSizeOnResizeRequest) =>
       showViewportSize(params.show),
