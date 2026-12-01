@@ -259,7 +259,8 @@ export class OverlayDrawing {
     if (key === this.drawn) return;
     this.drawn = key;
     drawnBy.delete(this);
-    drawnBy.set(this, this.pending);
+    // A layer kept drawn empty (a hover over an element with nothing to draw) has no calls to tell.
+    if (this.pending.length) drawnBy.set(this, this.pending);
     const reset = {
       viewportSize: viewport,
       viewportSizeForMediaQueries: viewport,

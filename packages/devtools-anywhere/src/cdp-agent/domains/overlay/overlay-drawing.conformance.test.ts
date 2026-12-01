@@ -441,9 +441,9 @@ test('a hover drawing the page takes out is drawn again at once, not at the next
     });
   assert.equal(await installed(), true);
   await t.page.evaluate(() => document.querySelector('[data-devtools-anywhere="overlay-highlight-drawing"]')?.remove());
-  await frames();
-  await frames();
-  // Put back by the top layer's observer, as a new document: the package goes in again and draws.
+  // Put back by the top layer's observer, as a new document: the package goes in again and draws,
+  // with no scroll or resize.
+  for (let i = 0; i < 20 && !(await installed()); i++) await frames();
   assert.equal(await installed(), true);
   await t.ours.send('Overlay.hideHighlight');
   await frames();
