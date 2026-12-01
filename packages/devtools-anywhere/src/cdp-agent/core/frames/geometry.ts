@@ -69,7 +69,24 @@ const containsFixed = (style: CSSStyleDeclaration) =>
   style.backdropFilter !== 'none' ||
   /\b(paint|layout|strict|content)\b/.test(style.contain) ||
   /\b(transform|perspective|filter|translate|rotate|scale|contain)\b/.test(style.willChange) ||
-  style.getPropertyValue('content-visibility') === 'auto';
+  style.getPropertyValue('content-visibility') === 'auto' ||
+  style.transformStyle === 'preserve-3d' ||
+  !['', 'none'].includes(style.getPropertyValue('offset-path'));
+
+/** Whether an element with this style is the containing block of its absolutely positioned descendants. */
+const containsAbsolute = (style: CSSStyleDeclaration) => style.position !== 'static' || containsFixed(style);
+
+/**
+ * The containing block of a fixed or absolute element, up the flat tree; null when it is the
+ * viewport or the initial containing block.
+ */
+function containingBlock(el: Element, fixed: boolean): HTMLElement | null {
+  for (let a = flatParent(el); a; a = flatParent(a)) {
+    const style = styleOf(a);
+    if (fixed ? containsFixed(style) : containsAbsolute(style)) return isHtmlElement(a) ? a : null;
+  }
+  return null;
+}
 
 /**
  * Whether the element or an ancestor (up the flat tree, out of shadow trees) is transformed: a
@@ -110,13 +127,10 @@ function parts(v: string): string[] {
 }
 
 /**
- * The element's own transform, about its transform origin, or null without one; in the viewport's
- * pixels its layout uses (its computed transform is in unzoomed lengths).
+ * An element's translate, rotate and scale composed, in its computed (unzoomed) lengths, before its
+ * transform origin is applied.
  */
-function ownTransform(el: Element, style = styleOf(el)): DOMMatrix | null {
-  const hasTransform = style.transform !== 'none';
-  if (!isTransformed(style)) return null;
-  // Composes translate, rotate, scale and transform in the order CSS applies them.
+function individualTransforms(el: Element, style: CSSStyleDeclaration): DOMMatrix {
   let m = new DOMMatrix();
   const translate = style.getPropertyValue('translate');
   if (translate && translate !== 'none') {
@@ -139,6 +153,18 @@ function ownTransform(el: Element, style = styleOf(el)): DOMMatrix | null {
     const [x = '1', y = x, z = '1'] = scale.split(' ');
     m = m.scale(parseFloat(x), parseFloat(y), parseFloat(z));
   }
+  return m;
+}
+
+/**
+ * The element's own transform, about its transform origin, or null without one; in the viewport's
+ * pixels its layout uses (its computed transform is in unzoomed lengths).
+ */
+function ownTransform(el: Element, style = styleOf(el)): DOMMatrix | null {
+  const hasTransform = style.transform !== 'none';
+  if (!isTransformed(style)) return null;
+  // Composes translate, rotate, scale and transform in the order CSS applies them.
+  let m = individualTransforms(el, style);
   if (hasTransform) m = m.multiply(new DOMMatrix(style.transform));
   const [ox = 0, oy = 0, oz = 0] = style.transformOrigin.split(' ').map(v => parseFloat(v) || 0);
   return zoomed(new DOMMatrix().translate(ox, oy, oz).multiply(m).translate(-ox, -oy, -oz), zoomOf(el));
@@ -203,24 +229,40 @@ export function localToViewport(el: Element): DOMMatrix | null {
   for (let node: HTMLElement = el, style = styleOf(el); ;) {
     const own = ownTransform(node, style);
     if (own) m = own.multiply(m);
-    const container = node.offsetParent;
+    let container = node.offsetParent;
     const position = style.position;
+    // A zoomed fixed or absolute element's offsetParent can be a positioned or plain ancestor that is
+    // not its containing block, while its offsets are from that block (Chrome 159, measured).
+    if (
+      (position === 'fixed' || position === 'absolute') &&
+      isHtmlElement(container) &&
+      // Table parts and the body are offsetParents of their own, positioned or not.
+      !/^(td|th|table|body)$/.test(container.localName) &&
+      !(position === 'fixed' ? containsFixed : containsAbsolute)(styleOf(container))
+    )
+      container = containingBlock(node, position === 'fixed') ?? (position === 'fixed' ? null : container);
     // Each element's CSSOM lengths are unzoomed by its own zoom.
     const z = zoomOf(node);
     let x = node.offsetLeft * z;
     let y = node.offsetTop * z;
     // Offsets ignore the scroll containers in between, which move the node unless it is positioned
-    // out of them.
-    if (position !== 'absolute' && position !== 'fixed')
-      for (let a = node.parentElement; a && a !== container; a = a.parentElement)
+    // out of them: up the flat tree (a slotted node scrolls with its slot's ancestors), and only
+    // when that reaches the container (else they are not in between).
+    if (position !== 'absolute' && position !== 'fixed') {
+      let [sx, sy] = [0, 0];
+      let a = flatParent(node);
+      for (; a && a !== container; a = flatParent(a))
         if (a !== scrolling) {
           const k = zoomOf(a);
-          x -= a.scrollLeft * k;
-          y -= a.scrollTop * k;
+          sx += a.scrollLeft * k;
+          sy += a.scrollTop * k;
         }
-    // A zoomed fixed element's offsetParent is its positioned ancestor even when that does not
-    // contain it, while its offsets stay from the viewport (Chrome 159).
-    if (!isHtmlElement(container) || (position === 'fixed' && !containsFixed(styleOf(container)))) {
+      if (a || !container) {
+        x -= sx;
+        y -= sy;
+      }
+    }
+    if (!isHtmlElement(container)) {
       // The viewport, or the document for the root elements.
       if (position === 'fixed') return flatten(new DOMMatrix().translate(x, y).multiply(m));
       if (node === doc.body || node === doc.documentElement) {
@@ -249,12 +291,21 @@ export function localToViewport(el: Element): DOMMatrix | null {
       y += (container.clientTop - container.scrollTop) * k;
     }
     m = new DOMMatrix().translate(x, y).multiply(m);
+    // A perspective is its children's: through elements in between only when they keep 3D
+    // (preserve-3d); another one flattens what it holds first (measured).
     const perspective = perspectiveOf(containerStyle, k);
-    if (perspective) m = perspective.multiply(m);
+    if (perspective && reachesInThreeD(node, container)) m = perspective.multiply(m);
     if (containerStyle.transformStyle !== 'preserve-3d') m = flatten(m);
     node = container;
     style = containerStyle;
   }
+}
+
+/** Whether every element between `node` and its ancestor `container` keeps 3D (preserve-3d). */
+function reachesInThreeD(node: Element, container: Element): boolean {
+  for (let a = flatParent(node); a && a !== container; a = flatParent(a))
+    if (styleOf(a).transformStyle !== 'preserve-3d') return false;
+  return true;
 }
 
 /** The `<iframe>` or `<frame>` showing a document, if its parent is within reach (same origin). */
@@ -688,13 +739,31 @@ export function untransformedBoxes(
     if ((a.scrollLeft || a.scrollTop) && !fillsScrollEnd(a, [el, ...animated])) return null;
     if (isTransformed(styleOf(a))) animated.push(a);
   }
-  const animations = animated.map(a => {
-    const animation = a.animate([off, off], { duration: 1, fill: 'both' });
+  const animate = (a: Element, keyframe: Keyframe) => {
+    const animation = a.animate([keyframe, keyframe], { duration: 1, fill: 'both' });
     animation.pause();
     return animation;
-  });
+  };
+  const animations = animated.map(a => animate(a, off));
+  // What each transform is set to: the identity, or what undoes the page's !important translate,
+  // rotate or scale, which win over an animation (about the same origin, so they cancel out).
+  const expected = animated.map(() => new DOMMatrix());
   try {
-    if (animated.some(a => styleOf(a).transform !== 'matrix(1, 0, 0, 1, 0, 0)')) return null;
+    animated.forEach((a, i) => {
+      const style = styleOf(a);
+      if (!['translate', 'rotate', 'scale'].some(p => !['', 'none'].includes(style.getPropertyValue(p)))) return;
+      const undo = individualTransforms(a, style).inverse();
+      animations[i]?.cancel();
+      animations[i] = animate(a, { ...off, transform: undo.toString() });
+      expected[i] = undo;
+    });
+    const near = (m: DOMMatrix, n: DOMMatrix) => {
+      const [x, y] = [m.toFloat64Array(), n.toFloat64Array()];
+      return x.every((v, i) => Math.abs(v - (y[i] ?? NaN)) < 1e-3);
+    };
+    // The page's own !important transform wins: nothing to undo it with.
+    if (animated.some((a, i) => !near(new DOMMatrix(styleOf(a).transform), expected[i] ?? new DOMMatrix())))
+      return null;
     const origin = el.getBoundingClientRect();
     return Array.from(rects(), r => ({
       left: r.left - origin.left,

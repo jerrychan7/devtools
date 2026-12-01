@@ -1,7 +1,7 @@
 // Geometry of DOM.getBoxModel and DOM.getContentQuads: an element's boxes and quads in the top
 // viewport, through its transforms, CSS zoom and the iframes holding it, as Chrome reports them.
 import type { Protocol } from 'devtools-protocol';
-import { documentOf, isHtmlElement, isSvg, isText, styleOf } from '../../core/realm';
+import { documentOf, isElement, isHtmlElement, isSvg, isText, styleOf } from '../../core/realm';
 import {
   type Box,
   type Quad,
@@ -218,9 +218,24 @@ function boxModelInFrame(el: Element): Protocol.DOM.BoxModel {
  * an element's border box or line boxes, transformed when it is, or a text node's line boxes.
  */
 export function contentQuads(node: Element | Text): Quad[] {
-  const quads = isText(node) ? textQuads(node) : elementQuads(node);
+  const quads = ownQuads(node);
   const m = reportedFrameToTop(documentOf(node));
   return m ? quads.map(q => mapPoints(m, q)) : quads;
+}
+
+/**
+ * A node's quads in its document's viewport; a display: contents element, which has no box, gives
+ * those of what it holds (in the flat tree), as Chrome does (measured).
+ */
+function ownQuads(node: Element | Text): Quad[] {
+  if (isText(node)) return textQuads(node);
+  if (styleOf(node).display !== 'contents') return elementQuads(node);
+  const children =
+    node.shadowRoot?.childNodes ??
+    (node.localName === 'slot' && 'assignedNodes' in node && (node as HTMLSlotElement).assignedNodes().length
+      ? (node as HTMLSlotElement).assignedNodes()
+      : node.childNodes);
+  return Array.from(children).flatMap(child => (isText(child) || isElement(child) ? ownQuads(child) : []));
 }
 
 /**

@@ -761,7 +761,13 @@ export function registerDom(ctx: Context) {
     getBoxModel(params: Protocol.DOM.GetBoxModelRequest): Protocol.DOM.GetBoxModelResponse | Promise<unknown> {
       const ns = merged.nsOf(params);
       if (ns !== undefined) return merged.quadsIn(ns, 'DOM.getBoxModel', params);
-      return { model: reportedBoxModel(element(params)) };
+      // No box (display: none or contents, say): Chrome has no layout object to measure.
+      const node = resolveNode(ctx, params);
+      const boxes = isText(node) ? textRange(node).getClientRects() : null;
+      if (boxes && !boxes.length) throw new CdpError('Could not compute box model.');
+      const el = element(params);
+      if (!el.getClientRects().length) throw new CdpError('Could not compute box model.');
+      return { model: reportedBoxModel(el) };
     },
 
     getContentQuads(
@@ -882,4 +888,11 @@ export function registerDom(ctx: Context) {
     hideHighlight: () => session.call('Overlay.hideHighlight'),
     highlightNode: (params: Protocol.Overlay.HighlightNodeRequest) => session.call('Overlay.highlightNode', params),
   });
+}
+
+/** A range over a text node's contents. */
+function textRange(text: Text): Range {
+  const range = text.ownerDocument.createRange();
+  range.selectNodeContents(text);
+  return range;
 }
