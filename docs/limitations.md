@@ -220,7 +220,7 @@ Otherwise the world shares the page's JavaScript:
 
 - **Chrome**: sees an iframe's navigation as it starts.
 - **devtools-anywhere**: an iframe's navigation is seen at its load event, later than in Chrome: logs and requests before it are missing, except in srcdoc and blank iframes; so are closed shadow roots its scripts attach before it. An iframe whose document loads the probe itself is the exception for logs and requests, which its own probe keeps; closed shadow roots it attached before the agent loaded are still missing. Why: its probe keeps them where no other script can list them.
-- **`<embed>` in a shadow tree**: Chrome gives a same-origin `<embed>` inside a shadow tree a frame (in `Page.getFrameTree`, with a `contentDocument`; measured in Chrome 159). Here it is not a frame: no frame tree entry, content document or execution context. Why: an `<embed>` has no `contentWindow`, its window is found among the page's child windows (`window[i]`), and those leave out every frame in a shadow tree (measured). An `<iframe>` there has its `contentWindow` and is not affected.
+- **`<embed>` in a shadow tree**: Chrome gives a same-origin `<embed>` inside a shadow tree a frame (in `Page.getFrameTree`, with a `contentDocument`; measured in Chrome 159). Here it is not a frame: no frame tree entry, content document or execution context. Why: an `<embed>` has no `contentWindow`, its window is found among the page's child windows (`window[i]`), and those leave out every frame in a shadow tree (measured). An `<iframe>` there has its `contentWindow` and is not affected. Mouse input over such an embed goes to the embed itself (the page sees its shadow host), where Chrome sends it into the embed's document (measured).
 
 <a id="sandboxed-iframes"></a>
 
