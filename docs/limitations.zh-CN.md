@@ -34,7 +34,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 | 设备模式 | 部分支持 | [仅外壳模式，只改尺寸](#device-mode) |
 | 全屏的页面 | 部分支持 | [有元素全屏时用不了 DevTools](#fullscreen-pages)；按 Esc 退出全屏即可 |
 | 传感器与语言区域模拟 | 支持 | 地理位置、时区、语言区域、禁用 cookie、空闲状态、触摸和默认背景色，[通过包装页面的 API 实现](#page-api-emulation) |
-| Rendering 面板的模拟 | 部分支持 | [「模拟页面处于焦点」、自动深色模式、双指缩放重置、禁用 JavaScript、CPU 限速、绘制闪烁、图层边框、广告高亮、滚动性能问题做不到](#rendering-emulation)，返回错误 |
+| Rendering 面板的模拟 | 部分支持 | [「模拟页面处于焦点」、自动深色模式、双指缩放重置、禁用 JavaScript、CPU 限速、绘制闪烁、图层边框、广告高亮做不到](#rendering-emulation)，返回错误；滚动性能问题只画监听器和 touch-action 区域 |
 | 模拟媒体特性 | 部分支持 | 媒体特性和媒体类型[通过改写页面的样式表、`<source>` 元素、图片的 `sizes` 和 `matchMedia()` 收到的查询实现](#emulated-media) |
 | 强制颜色 | 部分支持 | [系统调色板和画布色通过自有样式表实现，表单控件只改颜色](#forced-colors) |
 | 模拟安全区 | 部分支持 | [在页面的样式表和 style 属性里，通过自定义属性读取](#safe-area-insets) `env(safe-area-inset-*)` |
@@ -364,7 +364,8 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **刷新后的触摸模拟**：`document.createEvent('TouchEvent')` 返回的事件已经初始化，可以直接派发；Chrome 的未初始化，派发前会抛 InvalidStateError。原因：脚本造不出未初始化的事件。
 - **禁用 JavaScript**（`Emulation.setScriptExecutionDisabled`）：做不到，开启时返回错误。原因：Chrome 会立即停住页面的计时器和监听器，刷新后也不让页面脚本运行；页面停不住自己的脚本。
 - **CPU 限速**（`Emulation.setCPUThrottlingRate` 大于 1）：做不到，返回错误。原因：Chrome 直接放慢页面脚本的执行；页面无法放慢或抢占自己的脚本。
-- **绘制闪烁、图层边框、广告高亮、滚动性能问题**（`Overlay.setShowPaintRects`、`setShowDebugBorders`、`setShowAdHighlights`、`setShowScrollBottleneckRects`）：做不到，开启时返回错误，关闭时返回成功。原因：这些由 Chrome 的合成器绘制，依据的是只有浏览器知道的信息：哪些区域重绘了、合成图层、广告标记认定的帧、哪些区域在主线程上滚动。
+- **绘制闪烁、图层边框、广告高亮**（`Overlay.setShowPaintRects`、`setShowDebugBorders`、`setShowAdHighlights`）：做不到，开启时返回错误，关闭时返回成功。原因：这些由 Chrome 的合成器绘制，依据的是只有浏览器知道的信息：哪些区域重绘了、合成图层、广告标记认定的帧。
+- **滚动性能问题**（`Overlay.setShowScrollBottleneckRects`）：Chrome 159 开启合成器的五类调试矩形；其中来自页面的两类照 Chrome 的样子画出：阻塞（非 passive）的 `wheel`/`mousewheel` 监听区域，绿色；阻塞的 `touchstart`/`touchmove` 监听（`NONE`）和 CSS `touch-action` 形成的 touch action 区域，黄色，标签写允许的 touch action。另外三类不画：在主线程上滚动的滚动容器、主线程滚动命中测试区域、引起光栅化的滚动容器，由合成器按图层判定（实测 Chrome 159 对普通滚动容器一个都不画）。画出的区域取元素报告的盒（`getClientRects()`，变换过的元素取外接矩形），不是合成器按绘制图层算的命中测试区域，两者不同处会有出入；touch-action 会与祖先的取交集，但不像 Blink 那样在滚动容器处重置。只知道探针看见添加的监听器和 on* 处理函数：经别的 realm 原生 `addEventListener` 添加的不画，封闭的声明式 shadow root 和跨域 iframe 里的元素也不画。区域在滚动、窗口尺寸变化、顶层文档变动后重取，其余每 500 ms 重取一次，Chrome 则每帧重取。原因：哪些在主线程上滚动、命中测试区域，只有合成器知道。
 - **布局偏移区域**（`Overlay.setShowLayoutShiftRegions`）：闪烁的区域取浏览器在 `layout-shift` 条目里报告的偏移节点，至多 5 个，Chrome 的覆盖全部偏移节点；没有 `layout-shift` 条目的浏览器（Firefox、Safari）开启时返回错误。原因：页面只能从这些条目得知布局偏移。
 - **帧渲染统计**（`Overlay.setShowFPSCounter`）：只显示帧率和帧图，没有 GPU 光栅化状态和 GPU 内存；帧取页面的动画帧，每次回调算已呈现，每错过一个刷新间隔算丢弃，所以空闲页面在这里读数接近刷新率，Chrome 接近 0，也分不出部分呈现的帧。原因：合成器的帧、GPU 状态和内存只有浏览器知道。
 - 页面做不到的命令一律返回错误「Not supported in the page: <原因>」；能做但还没做的见[路线图](roadmap.zh-CN.md)。
