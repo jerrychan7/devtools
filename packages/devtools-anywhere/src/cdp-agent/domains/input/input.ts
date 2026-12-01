@@ -159,6 +159,7 @@ export function registerInput({ session, frames }: Context) {
           h.now = parent;
           h.removed = true;
           h.chain = rest[0] === parent ? rest : ancestry(parent);
+          for (const n of h.chain) held.add(n);
         }
       }
   }
@@ -462,7 +463,9 @@ export function registerInput({ session, frames }: Context) {
       flush();
       const h = keep ? hovered[kind][depth] : undefined;
       if (now) hovered[kind][depth] = { ...hoverOf(now), tapped: !pointer && depth > 0 };
-      boundary(kind, h?.now, now, p, buttons, !!h?.removed);
+      // A document a listener took away (its iframe removed or navigated) gets nothing more.
+      const at = now ?? h?.now;
+      if (at && shown(documentOf(at))) boundary(kind, h?.now, now, p, buttons, !!h?.removed);
     }
     for (const kind of kinds) {
       hovered[kind].length = next.length;
@@ -672,8 +675,8 @@ export function registerInput({ session, frames }: Context) {
       // A tap is followed by the compatibility mouse events (without pointer events) and a
       // click, unless cancelled.
       if (tapped && proceed) {
-        // A touch lifted out of the viewport taps in it, as Chrome's does (measured; where exactly
-        // follows its gesture detection, the nearest point here).
+        // A touch lifted out of the viewport taps in it, as Chrome's mostly does (measured: not
+        // always taken for a tap; where exactly follows its gesture detection, the nearest point here).
         const view = top.window;
         const tapPath =
           found || touchOffPage ? path : elementsAt(clamp(p.x, view.innerWidth), clamp(p.y, view.innerHeight));
