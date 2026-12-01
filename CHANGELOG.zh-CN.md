@@ -6,7 +6,7 @@
 
 基于 Chrome 159（159.0.8154.13）。
 
-- 页面加载了探针的跨域 `<embed>`，在它是所在文档里唯一一个窗口未知的 embed 时，会像 iframe 一样链接成子 target：Elements 里它的文档显示在 embed 下，其中的 `DOM.scrollIntoViewIfNeeded` 会继续滚动父页面，输入也能送进去。这样的 embed 有多个时一个也不链接，直到只剩一个，它随即自行链接；`image/svg+xml` 类型的也会链接，因为 Chrome 给它建 frame；Elements 里已显示的 embed 在链接后会带着 frame 重新发出，与 Chrome 一致。shadow 树里的不链接（见[限制](docs/limitations.zh-CN.md#cross-origin-iframes)）。在链接的跨域 `<object>`、`<frame>`、`<embed>` 上按下时，与 iframe 一样先给它的 frame 焦点，随后的键入能进到按下的输入框。
+- 页面加载了探针的跨域 `<embed>`，在它是所在文档里唯一一个窗口未知的 embed 时，会像 iframe 一样链接成子 target：Elements 里它的文档显示在 embed 下，其中的 `DOM.scrollIntoViewIfNeeded` 会继续滚动父页面，输入也能送进去。这样的 embed 有多个时一个也不链接，直到只剩一个，它通常随即自行链接；`image/svg+xml` 类型的也会链接，因为 Chrome 给它建 frame；Elements 里已显示的 embed 在链接后会带着 frame 重新发出，与 Chrome 一致。shadow 树里的不链接（见[限制](docs/limitations.zh-CN.md#cross-origin-iframes)）。在链接的跨域 `<object>`、`<frame>`、`<embed>` 上按下时，与 iframe 一样先给它的 frame 焦点，随后的键入能进到按下的输入框。
 - 叠加层里报错或停摆的命令现在与 Chrome 159 一致。`DOM.getContainerForNode` 有了应答，Styles 里每条 `@container` 规则都链到它的容器，不再报错。`Overlay.setShowWindowControlsOverlay`（Application > Manifest 的「Emulate Window Controls Overlay」）返回成功，并像 Chrome 一样按平台画出标题栏，直到别的高亮或叠加层命令取代它。缺矩形的铰链按无效参数报错，不再让所有常驻叠加层停摆；铰链缺省填深灰、描 2px 边，宽为 0 时也画出来（折叠屏设备的折痕就是这样）；不合法的铰链和刘海按 Chrome 的错误码报错。
 - Grid 和 Flex 叠加层改由 Chrome 自己的叠加层绘制代码画（在页面上方的 iframe 里运行），外观与 Chrome 一致：虚线轨道线、斜线填充的间隙、按配置样式画的延长线，Flex 容器的行、子项分隔线、剩余空间和对齐标记。旋转的容器和同源 iframe 里的容器也画在 Chrome 画的位置。绘制代码第一次使用时从 bundle 旁边加载 `inspector-overlay.js`（自托管时与其他文件一起部署），在严格 CSP 或要求 Trusted Types 的页面上也能用。
 - Flex 叠加层的项与 Chrome 一致（`display: contents` 子元素的子元素、成段文字、`::before` 和 `::after`），并带上基线，基线对齐标记画在 Chrome 画的位置。在 Elements 面板悬停 flex 容器或 flex 项、在 Styles 窗格悬停 flex 属性时，高亮上会像 Chrome 一样画出 flex 的行、空白区、对齐、基准尺寸和伸缩箭头。设为 `display: flex` 的图片、表单控件和 fieldset 不再画 flex 叠加层，与 Chrome 一致。

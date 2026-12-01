@@ -255,7 +255,12 @@ for (const [kind, length, targets] of [
 }
 
 // An embed whose document can no longer load keeps the frame it has: the window may still be its.
-for (const change of ["x.type = 'image/png'", "x.removeAttribute('src')", "x.style.display = 'none'"] as const) {
+for (const change of [
+  "x.type = 'image/png'",
+  "x.removeAttribute('src')",
+  "x.src = 'data:image/png;base64,iVBORw0KGgo='",
+  "x.style.display = 'none'",
+] as const) {
   test(`chrome: a cross-origin embed keeps its frame after \`${change}\``, async () => {
     const page = await open({ case: 'single', kind: 'html' });
     try {
