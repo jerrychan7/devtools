@@ -320,7 +320,9 @@ export function registerInput({ session, frames }: Context) {
     // A drag is the move or release of a press in this page that carries its button; a release
     // in the top document is not captured, it goes to what is under the mouse.
     // A press in a document that is gone (its iframe removed or navigated) captures nothing.
-    const held = pressed && pressed.isConnected && button !== 'none' ? documentOf(pressed) : null;
+    // A removed iframe's document, or the one it navigated away from, has no window any more.
+    const pressedIn = pressed && pressed.isConnected && button !== 'none' ? documentOf(pressed) : null;
+    const held = pressedIn?.defaultView ? pressedIn : null;
     const captured = held && (p.type === 'mouseMoved' || (p.type === 'mouseReleased' && held !== top.document));
     if (!captured && !hit.length) {
       // Out of the viewport, Chrome's page gets no wheel and a move leaves it; a press or a release
