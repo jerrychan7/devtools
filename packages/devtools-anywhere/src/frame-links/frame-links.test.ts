@@ -786,3 +786,91 @@ test('two cross-origin embeds put in together are neither linked; left with one,
     await page.close();
   }
 });
+
+/** Opens the parent page trusting 127.0.0.1, with an `<embed id="child">` showing nothing. */
+async function embedParent(): Promise<Page> {
+  assert.ok(env);
+  const page = await env.browser.newPage();
+  const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
+  parentUrl.searchParams.set('frameOrigins', originOf('127.0.0.1'));
+  parentUrl.searchParams.set('owner', 'embed');
+  await page.goto(parentUrl.href);
+  await page.waitForFunction(() => 'DevtoolsAnywhere' in window);
+  await recordLinks(page);
+  return page;
+}
+
+/** The URL of the child page on 127.0.0.1, trusting the parent. */
+function linkableChild(): string {
+  assert.ok(env);
+  const childUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html', '127.0.0.1'));
+  childUrl.searchParams.set('parentOrigins', originOf('localhost'));
+  return childUrl.href;
+}
+
+/** Adds a rendered embed of `src` (and `type`, if given) to the parent page. */
+const addEmbed = (page: Page, id: string, src: string, type = '') =>
+  page.evaluate(
+    (id, src, type) => {
+      const embed = document.createElement('embed');
+      embed.id = id;
+      if (type) embed.type = type;
+      embed.src = src;
+      embed.style.cssText = 'width: 400px; height: 300px';
+      document.body.append(embed);
+    },
+    id,
+    src,
+    type
+  );
+
+// Measured in Chrome 159: an embed whose type is image/svg+xml gets a frame, of an SVG file or of
+// any page, as one without a type does; only the other image types get none.
+test('a cross-origin embed of type image/svg+xml is linked: Chrome gives it a frame', async () => {
+  const page = await embedParent();
+  try {
+    await addEmbed(page, 'svg', linkableChild(), 'image/svg+xml');
+    await waitForLink(page);
+    assert.equal(await openLinks(page), 1);
+  } finally {
+    await page.close();
+  }
+});
+
+// Measured in Chrome 159: an embed keeps the frame it has when its type is set to an image's, its
+// src removed or set to an image's: the window may still be its.
+test("an embed made to show an image keeps its frame, whose window is not taken for another embed's", async () => {
+  assert.ok(env);
+  const page = await embedParent();
+  try {
+    const other = new URL(fixtureUrl(env, 'frames/child-windows-child.html', '127.0.0.1'));
+    other.searchParams.set('n', 'a');
+    await addEmbed(page, 'a', other.href);
+    await page.waitForFunction(() => window.length === 1, { timeout: 5000, polling: 50 });
+    // A client reads the document while embed a may hold a frame.
+    await page.evaluate(
+      () =>
+        new Promise(resolve => {
+          const session = window.DevtoolsAnywhere.createCdpSession();
+          session.onMessage(resolve);
+          void session.dispatch(JSON.stringify({ id: 1, method: 'DOM.getDocument', params: { depth: -1 } }));
+        })
+    );
+    // Then made to show an image, and an embed of an image added, which gets no frame.
+    await page.evaluate(() => document.getElementById('a')?.setAttribute('type', 'image/png'));
+    await addEmbed(page, 'b', new URL('../assets/pixel.png', other).href);
+    await settle();
+    assert.equal(await page.evaluate(() => window.length), 1);
+    // Embed a's window loads a page that links: it could be either embed's.
+    await page.evaluate(url => {
+      const win = window[0];
+      if (win) win.location.href = url;
+    }, linkableChild());
+    const child = await childFrame(page);
+    await child.waitForFunction(() => 'DevtoolsAnywhere' in window);
+    await settle();
+    assert.deepEqual(await links(page), [], "either embed's");
+  } finally {
+    await page.close();
+  }
+});

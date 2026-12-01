@@ -137,15 +137,37 @@ export function unclaimedWindows(doc: Document): Window[] {
   return unclaimed;
 }
 
-/** Whether an `<embed>` may load a document at all: with `src` or `type`, and not of an image type. */
-const mayLoad = (embed: HTMLEmbedElement) =>
-  (embed.hasAttribute('src') || embed.hasAttribute('type')) && !/^\s*image\//i.test(embed.type);
+/**
+ * Whether an `<embed>` loads a document as it is now: with `src` or `type`, and not of an image
+ * type other than SVG. Measured in Chrome 159: one of `image/svg+xml` gets a frame, of an SVG file
+ * or any page; one of another image type gets none.
+ */
+const loadable = (embed: HTMLEmbedElement) =>
+  (embed.hasAttribute('src') || embed.hasAttribute('type')) && !/^\s*image\/(?!svg\+xml\b)/i.test(embed.type);
+
+/**
+ * The embeds seen loadable, with the node they were in then. Measured in Chrome 159: an embed
+ * keeps the frame it has when its type is set to an image's, or its src removed or set to an
+ * image's; removed or moved, it gets a new one only if loadable. Seen only when a document's
+ * embeds are looked at (a hello, the DOM sent): one changed before that is missed
+ * (docs/limitations.md).
+ */
+const seenLoadable = new WeakMap<HTMLEmbedElement, Node | null>();
+
+/** Whether an `<embed>` may hold a frame: loadable, or seen so in the node it is still in. */
+function mayLoad(embed: HTMLEmbedElement): boolean {
+  if (loadable(embed)) {
+    seenLoadable.set(embed, embed.parentNode);
+    return true;
+  }
+  return seenLoadable.has(embed) && seenLoadable.get(embed) === embed.parentNode;
+}
 
 /**
  * A document's `<embed>`s whose window is not known and that may load a document: `candidates`,
  * which may hold a cross-origin frame, and `hidden`, not rendered (`display: none`, or the
  * fallback of an `<object>` showing its own content). As measured in Chrome, an embed not rendered,
- * with neither `src` nor `type`, or of an image type, gets no frame; one hidden after its frame was
+ * with neither `src` nor `type`, or of an image type (not SVG), gets no frame; one hidden after its frame was
  * made may keep it, so a hidden one stops an embed from being recognized. One showing an image or
  * a plugin by its content cannot be told apart, and is a candidate. Worked out once per task: the
  * DOM asks for each embed it serializes.
