@@ -259,7 +259,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **原因**：页面拿不到跨域 iframe 的文档。
 - **与 Chrome 相同**：跨域 iframe 里的 `DOM.scrollIntoViewIfNeeded` 会继续滚动父页面。
 - **`DOM.scrollIntoViewIfNeeded`**：父页面在应答之后异步滚动。
-- **跨域 `<embed>`**：Chrome 像 iframe 一样给它的文档建子 target（Chrome 159 实测）。这里只在认得出它的窗口时才链接：这个 embed 是它所在文档里唯一一个窗口未知、可能有 frame 的 embed，这个窗口也是该文档唯一一个不属于任何元素的子窗口。这样的 embed 有两个以上、它们的文档都还没链接时，一个也不链接，也不当作跨域 frame 显示，直到只剩一个（父页面 ping 它或它重新加载时链接）；显示图片或插件的 embed 也算在内，除非它的 `type` 写明是图片；带 `src` 或 `type` 却没渲染（`display: none`）的 embed 会让其他 embed 都不链接，因为它可能留着隐藏前建好的 frame。shadow 树里的 embed 不链接。原因：`<embed>` 没有 `contentWindow`，跨域时读不了它窗口的 `frameElement`；页面的子窗口（`window[i]`）不含 shadow 树里的 frame，顺序是 Chrome 建 frame 的先后而不是文档顺序（实测），按顺序或布局对应多个时可能静默认错元素。
+- **跨域 `<embed>`**：Chrome 像 iframe 一样给它的文档建子 target（Chrome 159 实测）。这里只在认得出它的窗口时才链接：这个 embed 是它所在文档里唯一一个窗口未知、可能有 frame 的 embed，这个窗口也是该文档唯一一个不属于任何元素的子窗口。这样的 embed 有两个以上、它们的文档都还没链接时，一个也不链接，也不当作跨域 frame 显示，直到只剩一个（页面文档一有变化，父页面就再 ping 它的窗口，它随即链接）；显示图片或插件的 embed 也算在内，除非它的 `type` 写明是 SVG 以外的图片（Chrome 给 `image/svg+xml` 的 embed 建 frame，实测）；带 `src` 或 `type` 却没渲染（`display: none`）的 embed 会让其他 embed 都不链接，因为它可能留着隐藏前建好的 frame。显示过文档的 embed 在 `type` 改成图片类型、`src` 被删或改成图片后仍算在内，因为 Chrome 保留它的 frame（实测），但前提是改动前这里看到过它能加载（收到 hello 或发送 DOM 时）；在那之前就改了的会漏掉，它的窗口可能被认成别的 embed 的。shadow 树里的 embed 不链接。原因：`<embed>` 没有 `contentWindow`，跨域时读不了它窗口的 `frameElement`；页面的子窗口（`window[i]`）不含 shadow 树里的 frame，顺序是 Chrome 建 frame 的先后而不是文档顺序（实测），按顺序或布局对应多个时可能静默认错元素。
 
 <a id="dedicated-workers"></a>
 
