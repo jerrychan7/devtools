@@ -17,7 +17,7 @@ compiled into the bundle.
   without the `innerHTML` writes that pages requiring Trusted Types refuse. It fails when a new
   version writes HTML some other way.
 - `../drawing.ts` loads that module on demand, runs it in an iframe over the page and dispatches to
-  it what to draw, in the format Blink gives Chrome's overlay (`../geometry/`).
+  it what to draw, in the format Blink gives Chrome's overlay (`../highlights/`).
 
 Its dispatch entry (`window.dispatch([name, argument])`) is not a public API: a frontend update
 may change it, which the overlay's conformance tests would show.
