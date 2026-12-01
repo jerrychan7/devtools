@@ -19,8 +19,8 @@ import {
 } from './merged';
 import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
 import { bool, mandatory } from './params';
-import { layoutShiftRegions, layoutShiftsObservable } from './layout-shifts';
-import { fpsMeter } from './fps-meter';
+import { layoutShiftRegions, layoutShiftsObservable } from './hud/layout-shifts';
+import { fpsMeter } from './hud/fps-meter';
 import { frameAccessibility, frameHighlightCall, type FrameHighlight } from './highlights/frame';
 import type { AccessibilityLoader } from '../accessibility/accessibility';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';

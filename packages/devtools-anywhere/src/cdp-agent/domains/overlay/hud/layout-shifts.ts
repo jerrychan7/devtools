@@ -4,9 +4,9 @@
 // The page has the shifts
 // as `layout-shift` performance entries, with up to five of the shifted nodes' rects: an
 // approximation of the region Chrome draws, which covers every shifted node.
-import { frames } from '../../core/frames/frames';
-import { rectQuad } from '../../core/frames/geometry';
-import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
+import { frames } from '../../../core/frames/frames';
+import { rectQuad } from '../../../core/frames/geometry';
+import { LAYER_STYLE, OwnLayer, RANK } from '../../../core/top-layer';
 
 /** Chrome's DebugColors::kFadeSteps: a shift shows for that many frames, fading out. */
 const FADE_STEPS = 50;

@@ -4,7 +4,7 @@
 // The page sees its frames through requestAnimationFrame only: a frame is counted as presented
 // when a callback runs, as dropped for each refresh interval a callback missed. Chrome counts the
 // compositor's frames, so an idle page reads near 0 fps there and at the refresh rate here.
-import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
+import { LAYER_STYLE, OwnLayer, RANK } from '../../../core/top-layer';
 
 /** FrameSorter's ring buffer: the frames the graph and the rate are of. */
 const HISTORY = 180;
