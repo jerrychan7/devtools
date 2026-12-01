@@ -33,9 +33,14 @@ const drawnBy = new Map<object, DrawCall[]>();
  */
 export const drawnCalls = (): DrawCall[] => [...drawnBy.values()].pop() ?? [];
 
-/** Chrome's platform names, which the package styles its labels by. */
-function platform(): string {
-  const name = navigator.platform;
+/**
+ * Chrome's platform names, which the package styles its labels by: Chrome's is the one it was
+ * built for (inspector_overlay_agent.cc), so it is read from the navigator of `win`, the iframe's
+ * own, which an emulated user agent (Emulation.setUserAgentOverride) does not change as it does
+ * the page's.
+ */
+function platform(win: Window): string {
+  const name = win.navigator.platform;
   if (/^Mac|iPhone|iPad/.test(name)) return 'mac';
   if (name.startsWith('Win')) return 'windows';
   if (/Linux|Android|CrOS/.test(name)) return 'linux';
@@ -215,7 +220,7 @@ export class OverlayDrawing {
       const onMessage = this.onMessage;
       Object.assign(win, { InspectorOverlayHost: { send: (message: unknown) => onMessage(message) } });
       const dispatch = Reflect.get(win, 'dispatch') as Dispatch;
-      dispatch(['setPlatform', platform()]);
+      dispatch(['setPlatform', platform(win)]);
       dispatch(['setOverlay', this.overlay]);
       this.drawn = '';
     }

@@ -372,3 +372,29 @@ test('a failed load of inspector-overlay.js is tried again while an overlay is s
     t = main;
   }
 });
+
+test("the labels' platform is the browser's, not an emulated user agent's", async () => {
+  // Chrome picks the overlay's platform when it is built (inspector_overlay_agent.cc, setPlatform),
+  // whatever Emulation.setUserAgentOverride gives the page's navigator.
+  const real = await t.page.evaluate(() => navigator.platform);
+  const expected = /^Mac|iPhone|iPad/.test(real) ? 'mac' : real.startsWith('Win') ? 'windows' : 'linux';
+  const other = expected === 'windows' ? 'MacIntel' : 'Win32';
+  await t.ours.send('Emulation.setUserAgentOverride', { userAgent: 'test', platform: other });
+  try {
+    assert.equal(await t.page.evaluate(() => navigator.platform), other);
+    await showOurs(['g'], []);
+    await drawn(1);
+    const classes = await t.page.evaluate(() => {
+      const el = document.querySelector('[data-devtools-anywhere="overlay-drawing"]')?.shadowRoot?.firstElementChild;
+      return el instanceof HTMLIFrameElement ? [...(el.contentDocument?.body.classList ?? [])] : [];
+    });
+    assert.deepEqual(
+      classes.filter(c => c.startsWith('platform-')),
+      [`platform-${expected}`]
+    );
+  } finally {
+    await t.ours.send('Emulation.setUserAgentOverride', { userAgent: '' });
+    await showOurs([], []);
+    await drawn(0);
+  }
+});
