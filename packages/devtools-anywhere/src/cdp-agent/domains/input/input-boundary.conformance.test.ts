@@ -398,3 +398,37 @@ test('a hovered element removed in a shadow tree gives way to its host', async (
   for (const mode of ['open', 'closed'] as const)
     await same([shadowHost(mode), move(550, 100), removeShadowed, move(555, 105), move(50, 50)]);
 });
+
+/** Puts #slot-host at 500,200, focusable, whose shadow tree slots #light and holds #span. */
+const slotHost = inPage(() => {
+  const host = document.createElement('div');
+  host.id = 'slot-host';
+  host.tabIndex = 0;
+  host.style.cssText = 'position: absolute; left: 500px; top: 200px; width: 100px; height: 100px';
+  host.innerHTML = '<div id="light" style="height: 50px"></div>';
+  host
+    .attachShadow({ mode: 'open' })
+    .append(
+      Object.assign(document.createElement('div'), { id: 'wrap', innerHTML: '<slot></slot>' }),
+      Object.assign(document.createElement('span'), { id: 'span', textContent: 'span' })
+    );
+  document.getElementById('box')?.append(host);
+});
+const focused = inPage(() => window.__inputEvents?.push(`focus ${document.activeElement?.id ?? ''}`));
+
+test('input over an element slotted into a shadow tree goes to it', async () => {
+  await same([slotHost, move(510, 210), press(510, 210), release(510, 210), move(50, 50)]);
+});
+
+test('a press on an unfocusable element in a shadow tree focuses its host', async () => {
+  await same([slotHost, focused, press(505, 255), release(505, 255), focused]);
+});
+
+test('a shadow host removed while its shadow tree is hovered', async () => {
+  await same([
+    shadowHost('open'),
+    move(550, 100),
+    inPage(() => document.getElementById('host')?.remove()),
+    move(555, 105),
+  ]);
+});
