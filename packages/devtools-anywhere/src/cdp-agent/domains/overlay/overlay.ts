@@ -4,7 +4,7 @@ import { closestOwn } from '../../core/nodes/nodes';
 import type { Frame } from '../../core/frames/frames';
 import { mapPoints, ownerContentToTop, parentFrameDocument } from '../../core/frames/geometry';
 import { childTargets } from '../../core/frames/child-targets';
-import { mergedFrames, ownerOfId } from '../../core/frames/merged-frames';
+import { FAN_OUT_TIMEOUT, mergedFrames, ownerOfId } from '../../core/frames/merged-frames';
 import { documentOf, isElement, isFrameOwner, isNode, realmOf } from '../../core/realm';
 import { boxModel, resolveNode } from '../dom/dom';
 import { CdpError } from '../../core/session';
@@ -622,11 +622,12 @@ export function registerOverlay(
     // Its turn taken now, as the command arrives: a later one, sent before this one's answers, stands.
     const generation = highlighter.claim();
     const request: MergedRequest = { hover: { ...ids, config: params.highlightConfig } };
+    // An agent not answering in time fails the command, so that it does not wait for good.
     const [box, described, parts] = await Promise.all([
-      client.ask(ns, 'DOM.getBoxModel', ids),
-      client.ask(ns, 'DOM.describeNode', ids),
+      client.ask(ns, 'DOM.getBoxModel', ids, FAN_OUT_TIMEOUT),
+      client.ask(ns, 'DOM.describeNode', ids, FAN_OUT_TIMEOUT),
       // The grid, flex and container parts, in the iframe's viewport; none from an agent without them.
-      client.ask(ns, MERGED_HIGHLIGHTS, request).catch(() => undefined),
+      client.ask(ns, MERGED_HIGHLIGHTS, request, FAN_OUT_TIMEOUT).catch(() => undefined),
     ]);
     const model = typeof box === 'object' && box !== null ? Reflect.get(box, 'model') : undefined;
     if (!isBoxModel(model)) throw new CdpError('Could not compute box model.');

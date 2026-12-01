@@ -2,7 +2,7 @@ import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
 import type { ChildLink } from '../../core/frames/child-targets';
 import { ownerContentToTop } from '../../core/frames/geometry';
-import { mergedFrames, ownerOfId } from '../../core/frames/merged-frames';
+import { FAN_OUT_TIMEOUT, mergedFrames, ownerOfId } from '../../core/frames/merged-frames';
 import { isElement } from '../../core/realm';
 import { CdpError } from '../../core/session';
 import { nextFrame } from '../../core/natives';
@@ -242,7 +242,7 @@ export function registerOverlayTools(
       );
       remote.pending = true;
       client()
-        .ask(ns, MERGED_HIGHLIGHTS, { overlays } satisfies MergedRequest)
+        .ask(ns, MERGED_HIGHLIGHTS, { overlays } satisfies MergedRequest, FAN_OUT_TIMEOUT)
         .then(
           reply => {
             remote.asked = asked;
@@ -389,8 +389,14 @@ export function registerOverlayTools(
         schedule();
       };
       if (!merged.size) return apply();
+      // An agent not answering in time fails the command, so that the next ones do not wait for good.
       const checks = [...merged].map(([ns, nodes]) =>
-        client().ask(ns, MERGED_HIGHLIGHTS, { overlays: { [kind]: nodes }, strict: true } satisfies MergedRequest)
+        client().ask(
+          ns,
+          MERGED_HIGHLIGHTS,
+          { overlays: { [kind]: nodes }, strict: true } satisfies MergedRequest,
+          FAN_OUT_TIMEOUT
+        )
       );
       return Promise.all(checks).then(apply);
     };

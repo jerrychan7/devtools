@@ -554,6 +554,53 @@ test("a sandboxed iframe's persistent overlays go when it reloads, as in Chrome"
   assert.deepEqual(actual, expected);
 });
 
+/**
+ * Drops the page's requests to the iframe's agent for overlay data that `filter` (a JS expression of
+ * the message's text, `m`) picks, '' for none: the iframe's agent then never answers them.
+ */
+const unanswered = (side: MergedSide, filter: string) =>
+  side.send('Runtime.evaluate', {
+    expression: `(() => {
+      const proto = MessagePort.prototype;
+      proto.__send ??= proto.postMessage;
+      proto.postMessage = ${filter ? `function (m, ...rest) { if (typeof m === 'string' && m.includes('mergedHighlights') && (${filter})) return; return proto.__send.call(this, m, ...rest); }` : 'proto.__send'};
+    })()`,
+  });
+
+test("a sandboxed iframe's agent not answering for its overlays holds up neither the set* commands nor later drawing", async () => {
+  // A frame not answering within 1 s is taken as not answering, as elsewhere. Chrome has no such
+  // frame: only ours is looked at, by whether the commands settle and the overlay is drawn after.
+  const { settled, drawn } = await run(oursOverlays, async side => {
+    await side.send('Overlay.enable');
+    const { grid } = await childNodeIds(side, 'grid');
+    const grids = { gridNodeHighlightConfigs: [{ nodeId: grid, gridHighlightConfig: { gridBorderColor: RED } }] };
+    // Its ids' check unanswered: the command and the next one, waiting for it, settle anyway.
+    await unanswered(side, 'true');
+    const sent = await side.send('Runtime.evaluate', {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `Promise.race([
+        Promise.all([
+          window.__client.send('Overlay.setShowGridOverlays', ${JSON.stringify(grids)}),
+          window.__client.send('Overlay.setShowFlexOverlays', { flexNodeHighlightConfigs: [] }),
+        ]).then(() => true),
+        new Promise(r => setTimeout(() => r(false), 5000)),
+      ])`,
+    });
+    // Its ids checked, the request for their data unanswered: once it answers again, they are drawn.
+    await unanswered(side, `!m.includes('"strict":true')`);
+    assert.deepEqual(await side.send('Overlay.setShowGridOverlays', grids), {});
+    await settle(side);
+    await unanswered(side, '');
+    let calls: [string, Record<string, unknown>][] = [];
+    for (let i = 0; i < 40 && !calls.length; i++, await new Promise(r => setTimeout(r, 100)))
+      calls = await oursDrawn(side);
+    await side.send('Overlay.disable');
+    return { settled: get(get(sent, 'result'), 'value'), drawn: calls.map(([name]) => name) };
+  });
+  assert.deepEqual({ settled, drawn }, { settled: true, drawn: ['drawGridHighlight'] });
+});
+
 test("the grid and flex parts of a sandboxed iframe's node's highlight are Blink's, in the page's viewport", async () => {
   const config = {
     gridHighlightConfig: { gridBorderColor: RED, rowLineColor: RED, columnLineColor: RED },
