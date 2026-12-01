@@ -230,9 +230,15 @@ function scrollbarSpace(el: Element, padding: Rect) {
  * which the client box rounds). The gutter on the left (or top) is where the client box starts
  * past the border.
  */
-function insideScrollbars(el: Element, s: CSSStyleDeclaration, padding: Rect): Rect {
+function insideScrollbars(el: Element, s: CSSStyleDeclaration, padding: Rect, isRoot: boolean): Rect {
   const { across, down } = scrollbarSpace(el, padding);
-  const left = Math.min(across, Math.max(0, Math.round(el.clientLeft - px(s.borderLeftWidth))));
+  const onLeft = isRoot ? viewportScrollbarOnLeft(el) : null;
+  const left =
+    onLeft === null
+      ? Math.min(across, Math.max(0, Math.round(el.clientLeft - px(s.borderLeftWidth))))
+      : onLeft
+        ? across
+        : 0;
   const top = Math.min(down, Math.max(0, Math.round(el.clientTop - px(s.borderTopWidth))));
   return {
     left: padding.left + left,
@@ -243,10 +249,24 @@ function insideScrollbars(el: Element, s: CSSStyleDeclaration, padding: Rect): R
 }
 
 /**
+ * Whether the viewport's vertical scrollbar is on the left, as LayoutView puts it: in a frame whose
+ * body is right to left in horizontal writing, never in the top page (Blink's
+ * placeRTLScrollbarsOnLeftSideInMainFrame is off; measured in Chrome 159). The root element's
+ * clientLeft stays 0 either way.
+ */
+function viewportScrollbarOnLeft(root: Element): boolean {
+  const win = realmOf(root);
+  const body = root.ownerDocument.body;
+  if (win.parent === win || !body) return false;
+  const s = styleOf(body);
+  return s.display !== 'none' && s.direction === 'rtl' && horizontal(s);
+}
+
+/**
  * The padding box less the scrollbars there are, as Blink's OverflowClipRect takes it (its
  * ExcludeScrollbars with kExcludeScrollbarGutter): the space `scrollbar-gutter` keeps with no
  * scrollbar in it stays in, while the client box leaves it out (measured in Chrome 159). The root's
- * padding box is the viewport, its scrollbar on the right.
+ * padding box is the viewport, its scrollbar where {@link viewportScrollbarOnLeft} says.
  */
 function scrollport(el: Element, s: CSSStyleDeclaration, padding: Rect, isRoot: boolean): Rect {
   const { across, down } = scrollbarSpace(el, padding);
@@ -260,7 +280,11 @@ function scrollport(el: Element, s: CSSStyleDeclaration, padding: Rect, isRoot: 
     : 0;
   const bottom = showsScrollbar(s.overflowX, el.scrollWidth > el.clientWidth) ? (bothEdges && !h ? down / 2 : down) : 0;
   // On the left where the client box starts past the left border, or right to left with gutters on both.
-  const onLeft = !isRoot && (bothEdges ? s.direction === 'rtl' : el.clientLeft > padding.left + 0.5);
+  const onLeft = isRoot
+    ? viewportScrollbarOnLeft(el)
+    : bothEdges
+      ? s.direction === 'rtl'
+      : el.clientLeft > padding.left + 0.5;
   return {
     left: padding.left + (onLeft ? vertical : 0),
     top: padding.top,
@@ -384,7 +408,7 @@ export function scrollSnapHighlight(el: Element, config: Protocol.Overlay.Scroll
   return {
     snapport: path(m, snapport),
     // The root's: the viewport less its scrollbars (measured in Chrome 159).
-    paddingBox: path(m, insideScrollbars(el, style, padding)),
+    paddingBox: path(m, insideScrollbars(el, style, padding, isRoot)),
     snapAreas: snapAreas.map(a => a.data),
     ...(snapportBorder && { snapportBorder }),
     ...(snapAreaBorder && { snapAreaBorder }),
