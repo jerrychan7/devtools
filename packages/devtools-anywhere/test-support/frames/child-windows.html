@@ -13,10 +13,11 @@
       //   (inserted by the parser: child-windows-parsed.html)
       // - case=shadow: iframes i1 and i2 in the document tree, and between them an open shadow
       //   root holding a cross-origin iframe si, a same-origin embed se and a cross-origin embed sx
-      // - case=single, kind=html|image|pdf|hidden|empty|fallback|named: one element: an embed of
+      // - case=single, kind=html|image|pdf|hidden|empty|fallback|named|svg|svghtml: one element: an embed of
       //   the child, of an image, of a PDF, with display:none, without src or type, an embed in
       //   the fallback content of an <object> (the object showing the child), or
-      //   <embed name="foo" id="bar"> of the child
+      //   <embed name="foo" id="bar"> of the child; svg|svghtml: an embed of type image/svg+xml
+      //   showing an SVG file, or the child
 
       /** The markup of one element showing the cross-origin child numbered `n`. */
       function markup(tag, n) {
@@ -59,6 +60,8 @@
           {
             html: markup('embed', 'x'),
             image: `<embed id="x" src="${asset('pixel.png')}" ${size}>`,
+            svg: `<embed id="x" src="${asset('shape.svg')}" type="image/svg+xml" ${size}>`,
+            svghtml: `<embed id="x" src="${childUrl('x')}" type="image/svg+xml" ${size}>`,
             pdf: `<embed id="x" src="${new URL('blank.pdf', query.get('child')).href}" type="application/pdf" ${size}>`,
             hidden: `<embed id="x" src="${childUrl('x')}" style="display: none">`,
             empty: `<embed id="x" ${size}>`,

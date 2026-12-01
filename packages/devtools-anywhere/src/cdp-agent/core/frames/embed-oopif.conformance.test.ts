@@ -223,12 +223,16 @@ for (const [kind, length, targets] of [
   ['hidden', 0, []],
   ['empty', 0, []],
   ['fallback', 1, ['o']],
+  // Of type image/svg+xml: a frame all the same, of an SVG file or of a page.
+  ['svg', 1, ['shape.svg']],
+  ['svghtml', 1, ['x']],
 ] as const) {
   test(`chrome: a single cross-origin embed (${kind}) gives the page ${length} child window(s) (Q6)`, async () => {
     const page = await open({ case: 'single', kind });
     try {
-      await hellos(page, kind === 'html' ? 1 : kind === 'fallback' ? 1 : 0);
+      await hellos(page, ['html', 'fallback', 'svghtml'].includes(kind) ? 1 : 0);
       if (kind === 'pdf') await page.child('blank.pdf');
+      if (kind === 'svg') await page.child('shape.svg');
       await new Promise(r => setTimeout(r, 500));
       await page.cdp.settle(500);
       assert.equal(await value(page, 'window.length'), length);
@@ -238,12 +242,37 @@ for (const [kind, length, targets] of [
         targets
       );
       assert.ok(attached.every(t => t.type === 'iframe' && t.parentFrameId === page.targetId));
-      // A PDF's window never says hello; the fallback embed's never loads.
+      // A PDF's or an SVG file's window never says hello; the fallback embed's never loads.
       const heard = (await value(page, 'hellos')) as Hello[];
       assert.deepEqual(
         heard.map(h => h.n),
-        targets.filter(n => n !== 'blank.pdf')
+        targets.filter(n => n !== 'blank.pdf' && n !== 'shape.svg')
       );
+    } finally {
+      page.close();
+    }
+  });
+}
+
+// An embed whose document can no longer load keeps the frame it has: the window may still be its.
+for (const change of ["x.type = 'image/png'", "x.removeAttribute('src')", "x.style.display = 'none'"] as const) {
+  test(`chrome: a cross-origin embed keeps its frame after \`${change}\``, async () => {
+    const page = await open({ case: 'single', kind: 'html' });
+    try {
+      await hellos(page, 1);
+      const shape = async () => ({
+        targets: (await childTargets(page)).map(t => t.targetId),
+        detached: page.cdp.events('Target.detachedFromTarget', page.sessionId).length,
+        frameId: byId(await documentNodes(page), 'x').frameId,
+        length: await value(page, 'window.length'),
+      });
+      const before = await shape();
+      assert.equal(before.length, 1);
+      assert.ok(before.frameId);
+      await value(page, change);
+      await new Promise(r => setTimeout(r, 500));
+      await page.cdp.settle(500);
+      assert.deepEqual(await shape(), before);
     } finally {
       page.close();
     }
