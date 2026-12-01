@@ -351,3 +351,24 @@ test('a draw that fails while the page has no root is tried again once the root 
   await t.ours.send('Overlay.setShowHinge', {});
   await drawn(0);
 });
+
+test('a failed load of inspector-overlay.js is tried again while an overlay is shown', async () => {
+  const main = t;
+  t = await open();
+  try {
+    // The first request fails: Chrome does not keep a dynamic import's failed fetch, so the
+    // next try (drawing.ts's RETRY_AFTER) fetches the file again.
+    let failed = 0;
+    await t.page.setRequestInterception(true);
+    t.page.on('request', request => {
+      if (request.url().endsWith('/inspector-overlay.js') && !failed++) void request.respond({ status: 404 });
+      else void request.continue();
+    });
+    await showOurs(['g'], []);
+    await drawn(1);
+    assert.equal(failed > 1, true);
+  } finally {
+    await t.page.close();
+    t = main;
+  }
+});
