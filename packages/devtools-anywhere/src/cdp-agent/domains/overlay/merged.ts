@@ -120,7 +120,7 @@ export function registerMergedHighlights(ctx: Context, compute: MergedComputer) 
 
 /**
  * Overlay data of a merged iframe's viewport mapped into the page's by `m`: its paths (`['M', x, y,
- * 'L', …]`) and points (`{x, y}`, with whatever else they hold), flex items' baselines scaled; other sizes,
+ * 'L', …]`) and points (`{x, y}`, with whatever else they hold), flex items' baselines and base sizes scaled; other sizes,
  * angles and colors as they are.
  */
 export function mapHighlight<T>(value: T, m: DOMMatrixReadOnly): T {
@@ -146,8 +146,13 @@ function mapValue(value: unknown, m: DOMMatrixReadOnly): unknown {
   if (typeof value !== 'object' || value === null) return value;
   const out: Record<string, unknown> = {};
   for (const [key, v] of Object.entries(value)) out[key] = mapValue(v, m);
-  // A flex item's baseline is a length from its margin box's edge: scaled, not moved.
-  if (typeof out['baseline'] === 'number') out['baseline'] = out['baseline'] * (Math.hypot(m.a, m.b) || 1);
+  // A flex item's baseline, a length from its margin box's edge, and its base size: scaled, not
+  // moved, as Chrome 159 scales them in a zoomed iframe. The container's gaps stay its computed
+  // ones there, unscaled.
+  for (const key of ['baseline', 'baseSize']) {
+    const length = out[key];
+    if (typeof length === 'number') out[key] = length * (Math.hypot(m.a, m.b) || 1);
+  }
   const { x, y } = out;
   if (typeof x === 'number' && typeof y === 'number') {
     const p = m.transformPoint({ x, y });

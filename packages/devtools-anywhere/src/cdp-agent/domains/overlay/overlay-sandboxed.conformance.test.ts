@@ -633,6 +633,55 @@ test("a sandboxed iframe's persistent overlay shown stays drawn while a set* com
   assert.deepEqual(frames, Array(20).fill(1));
 });
 
+test("a zoomed sandboxed iframe's flex lengths are scaled as Chrome scales them", async () => {
+  // Chrome 159, the iframe zoomed 2: the paths, the baselines and an item's base size are in the
+  // page's pixels, scaled, while the container's gaps are its computed ones, as they are.
+  const opts: MergedOptions = { ...OVERLAYS, zoom: '2' };
+  const item = "document.querySelector('#flex > div')";
+  const lengths = (container: unknown, flexItem: unknown) => ({
+    baselines: (get(get(container, 'lines'), '0') as unknown[]).map(i => get(i, 'baseline')),
+    gaps: [get(container, 'mainGap'), get(container, 'crossGap')],
+    baseSize: get(flexItem, 'baseSize'),
+  });
+  const expected = await run(
+    e => chromeSide(e, opts),
+    async side => {
+      const { flex } = await childNodeIds(side, 'flex');
+      const c = get(await side.send('Overlay.getHighlightObjectForTest', { nodeId: flex }), 'highlight');
+      const object = await side.send('Runtime.evaluate', { expression: item, contextId: await childContext(side) });
+      const nodeId = get(
+        await side.send('DOM.requestNode', { objectId: get(get(object, 'result'), 'objectId') }),
+        'nodeId'
+      );
+      const i = get(await side.send('Overlay.getHighlightObjectForTest', { nodeId }), 'highlight');
+      return lengths(get(get(c, 'flexInfo'), '0'), get(get(i, 'flexItemInfo'), '0'));
+    }
+  );
+  const actual = await run(
+    e => oursSide(e, opts),
+    async side => {
+      const config = {
+        flexContainerHighlightConfig: { containerBorder: { color: GREEN } },
+        flexItemHighlightConfig: { baseSizeBox: { fillColor: RED } },
+      };
+      await side.send('Overlay.enable');
+      const { flex } = await childNodeIds(side, 'flex');
+      await side.send('Overlay.highlightNode', { nodeId: flex, highlightConfig: config });
+      const [c] = await oursDrawnAtLeast(side, 1);
+      const object = await side.send('Runtime.evaluate', { expression: item, contextId: await childContext(side) });
+      await side.send('Overlay.highlightNode', {
+        objectId: get(get(object, 'result'), 'objectId'),
+        highlightConfig: config,
+      });
+      let i;
+      for (let k = 0; k < 100 && !get(i?.[1], 'flexItemInfo'); k++) [i] = await oursDrawnAtLeast(side, 1);
+      return lengths(get(get(c?.[1], 'flexInfo'), '0'), get(get(i?.[1], 'flexItemInfo'), '0'));
+    }
+  );
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(expected, { baselines: [120, 120, 120], gaps: [8, 8], baseSize: 60 });
+});
+
 test("the grid and flex parts of a sandboxed iframe's node's highlight are Blink's, in the page's viewport", async () => {
   const config = {
     gridHighlightConfig: { gridBorderColor: RED, rowLineColor: RED, columnLineColor: RED },
