@@ -689,12 +689,13 @@ export function registerOverlay(
     /** Highlights the frame's owner element, its content box only, in the colors given. */
     highlightFrame(params: Protocol.Overlay.HighlightFrameRequest) {
       const owner = frameOwner(params.frameId);
-      showTool();
       // The top frame's picks the inspect tool anew, which takes the highlight away.
       // The tool is replaced now, as in Chrome, though drawn once the label's data is in: what
       // comes after this command and before then (a checked set* command's end) counts as after it.
       highlighter.hide();
+      // The top frame's succeeds before Overlay.enable too, as in Chrome, which only picks.
       if (!owner) return void pickTool();
+      showTool();
       setTool('highlight');
       const generation = highlighter.generation;
       return accessibility(owner).then(info => {

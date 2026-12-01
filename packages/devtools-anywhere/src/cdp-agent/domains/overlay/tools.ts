@@ -188,7 +188,8 @@ export function registerOverlayTools(
   const client = () => mergedFrames.forSession(ctx.session);
 
   const hasLists = () => KINDS.some(kind => tools.lists[kind].length > 0);
-  const active = () => hasLists() || !!tools.hinge || !!tools.cutout;
+  /** Whether anything is drawn: shown overlays only, so that hidden ones take no frames. */
+  const active = () => (hasLists() && shown.persistent) || ((!!tools.hinge || !!tools.cutout) && shown.device);
   /**
    * What Chrome's overlay shows of them now (overlay.ts): the persistent overlays with a tool that
    * draws them, the hinge and the cutout on the highlight's overlay page.
