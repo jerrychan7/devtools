@@ -119,7 +119,8 @@ export function registerInput({ session, frames }: Context) {
    * outermost removed node had then. Kept from the hovered documents' mutations (see `watch`).
    */
   const replaced: Record<Kind, Map<Target, Target>> = { pointer: new Map(), mouse: new Map() };
-  const watchers = new Map<Document, MutationObserver>();
+  /** The observers of the hovered documents and of the shadow roots the hovered targets are in. */
+  const watchers = new Map<Node, MutationObserver>();
 
   function removals(records: MutationRecord[]) {
     for (const record of records)
@@ -127,23 +128,37 @@ export function registerInput({ session, frames }: Context) {
         for (const kind of ['pointer', 'mouse'] as const)
           for (const target of hovered[kind]) {
             const now = replaced[kind].get(target) ?? target;
-            if (node === now || node.contains(now)) replaced[kind].set(target, record.target as Target);
+            if (node === now || node.contains(now))
+              replaced[kind].set(
+                target,
+                // Out of a shadow root: its host takes the place, as in Chrome.
+                (record.target.nodeType === 11 ? (record.target as ShadowRoot).host : record.target) as Target
+              );
           }
   }
 
-  /** Watches the documents hovered now for removals, and only them. */
+  /**
+   * Watches for removals the documents hovered now and the shadow roots the hovered targets are in
+   * (closed ones too, reached as their children's parent), and only them.
+   */
   function watch() {
-    const docs = new Set([...hovered.pointer, ...hovered.mouse].map(documentOf));
-    for (const [doc, watcher] of watchers)
-      if (!docs.has(doc)) {
+    const roots = new Set<Node>();
+    for (const target of [...hovered.pointer, ...hovered.mouse]) {
+      roots.add(documentOf(target));
+      for (let n: Node | null = target; n; n = n.parentNode ?? (n.nodeType === 11 ? (n as ShadowRoot).host : null))
+        if (n.nodeType === 11) roots.add(n);
+    }
+    for (const [root, watcher] of watchers)
+      if (!roots.has(root)) {
         watcher.disconnect();
-        watchers.delete(doc);
+        watchers.delete(root);
       }
-    for (const doc of docs) {
-      if (watchers.has(doc) || !doc.defaultView) continue;
-      const watcher = new doc.defaultView.MutationObserver(removals);
-      watcher.observe(doc, { childList: true, subtree: true });
-      watchers.set(doc, watcher);
+    for (const root of roots) {
+      const win = documentOf(root).defaultView;
+      if (watchers.has(root) || !win) continue;
+      const watcher = new win.MutationObserver(removals);
+      watcher.observe(root, { childList: true, subtree: true });
+      watchers.set(root, watcher);
     }
   }
   let pressed: Target | null = null;
@@ -161,9 +176,12 @@ export function registerInput({ session, frames }: Context) {
   /** The current touch started off the page: Chrome then only sends its tap a mouseover. */
   let touchOffPage = false;
 
-  /** The page's elements at a top viewport point, under DevTools' own, into iframes' documents. */
+  /**
+   * The page's elements at a top viewport point, under DevTools' own, into iframes' documents and
+   * shadow trees.
+   */
   const elementsAt = (x: number, y: number): Element[] =>
-    hitPath(top.document, x, y, el => !closestOwn(el)).map(hit => hit.el);
+    hitPath(top.document, x, y, el => !closestOwn(el), true).map(hit => hit.el);
 
   /**
    * Where a drag goes (`hit`: what is under the mouse), measured in Chrome, which captures the
@@ -332,7 +350,7 @@ export function registerInput({ session, frames }: Context) {
     const at = now ?? before;
     if (!at) return;
     const init = mouseInit(p, buttons, at);
-    const plain = { bubbles: false, cancelable: false };
+    const plain = { bubbles: false, cancelable: false, composed: false };
     const make = (target: Node, type: string, extra: MouseEventInit) =>
       kind === 'pointer'
         ? pointerEvent(target as Target, `pointer${type}`, mousePointer({ ...init, ...extra }))
@@ -459,11 +477,11 @@ export function registerInput({ session, frames }: Context) {
         const down = pressedByMouse ? pressed : null;
         setPressed(null);
         if (button === 'none' || !down) break;
-        // The click goes to the nearest element that contains both the press and the release
-        // (none when they are in different documents); other buttons than the left one get an
-        // auxclick instead.
-        let clicked: Node | null = target;
-        while (clicked && !clicked.contains(down)) clicked = clicked.parentNode;
+        // The click goes to the nearest element that holds both the press and the release, out
+        // of shadow trees to their hosts (none when they are in different documents); other
+        // buttons than the left one get an auxclick instead.
+        const pressedIn = new Set(ancestry(down));
+        const clicked = ancestry(target).find(n => pressedIn.has(n));
         if (!clicked) break;
         if (button !== 'left') {
           clicked.dispatchEvent(mouseEvent(target, 'auxclick', init));
@@ -529,7 +547,14 @@ export function registerInput({ session, frames }: Context) {
     const touchBoundary = (edge: 'enter' | 'leave') => {
       const chain = edge === 'enter' ? ancestry(touched).reverse() : ancestry(touched);
       for (const n of chain)
-        n.dispatchEvent(pointerEvent(touched, `pointer${edge}`, { ...pointerInit, bubbles: false, cancelable: false }));
+        n.dispatchEvent(
+          pointerEvent(touched, `pointer${edge}`, {
+            ...pointerInit,
+            bubbles: false,
+            cancelable: false,
+            composed: false,
+          })
+        );
     };
     if (type === 'touchstart') {
       touched.dispatchEvent(pointerEvent(touched, 'pointerover', pointerInit));

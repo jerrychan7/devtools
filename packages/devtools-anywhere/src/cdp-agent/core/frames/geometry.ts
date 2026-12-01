@@ -359,17 +359,26 @@ export function frameDocumentOf(el: Element): Document | null {
  * an iframe, the element there in its document at the point mapped into its viewport, and so on.
  * The path ends at an iframe where its document has nothing (its border and padding), and is
  * empty where `doc` has nothing (outside its viewport). Each point is in its element's viewport.
+ * With `intoShadows`, each element is the one hit in the shadow trees of the hosts hit, closed
+ * ones the probe saw included, as Chrome's input targets it.
  */
 export function hitPath(
   doc: Document,
   x: number,
   y: number,
-  accept: (el: Element) => boolean = () => true
+  accept: (el: Element) => boolean = () => true,
+  intoShadows = false
 ): { el: Element; x: number; y: number }[] {
   const path: { el: Element; x: number; y: number }[] = [];
   for (let d: Document | null = doc, p = { x, y }; d;) {
-    const el = d.elementsFromPoint(p.x, p.y).find(accept);
+    let el = d.elementsFromPoint(p.x, p.y).find(accept);
     if (!el) break;
+    for (let root = intoShadows ? frames.shadowRootOf(el) : null; root; root = frames.shadowRootOf(el)) {
+      const shadow = root;
+      const inner = shadow.elementsFromPoint(p.x, p.y).find(e => accept(e) && shadow.contains(e));
+      if (!inner) break;
+      el = inner;
+    }
     path.push({ el, ...p });
     d = frameDocumentOf(el);
     if (d) p = unmapPoint(frameContentToViewport(el), p.x, p.y);
