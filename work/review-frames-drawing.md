@@ -2,10 +2,10 @@
 
 - 目标：修掉 2026-12-01 多角度审查在叠加层绘制层（overlay-drawing、overlay-top-layer、overlay-others）与 frames/embed（overlay-merged-frames、embed-cross-origin）代码里发现的问题
 - 验收：下列各条按实测处理完（修复配对照测试，或写进 limitations/roadmap，或判定不改并写明依据）；相关测试、lint、typecheck 通过
-- 状态：未开始
-- 负责会话：<未领取>
-- 基准版本：<开工时填>
-- 开始：<未开始>　最后更新：2026-12-01
+- 状态：进行中
+- 负责会话：review-frames-drawing（worktree review-frames-drawing-b0d503）
+- 基准版本：Chrome 159.0.8154.13
+- 开始：2026-12-01　最后更新：2026-12-01
 
 ## 审查发现：frames 与 embed
 
