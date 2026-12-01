@@ -2,7 +2,7 @@
 
 - 目标：`Overlay.setShowDebugBorders` 等 Rendering 面板用的 Overlay 命令与 Chrome 159 一致（至少不报「wasn't found」）
 - 验收：`overlay/overlay-rendering.conformance.test.ts` 对照 Chrome 159 全绿：前端 Rendering 面板发的 6 条 Overlay 命令都有应答，不再报「wasn't found」
-- 状态：待拍板
+- 状态：进行中
 - 负责会话：overlay-debug-borders（overlay-debug-borders-9e5565）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
 - 开始：2026-12-01　最后更新：2026-12-01
@@ -38,8 +38,9 @@
 - 能否做、成本：只能做一部分：用 requestAnimationFrame 能估主线程帧率，但呈现/丢弃帧来自合成器，GPU 状态和内存页面拿不到。按「核心效果做不到就算做不到」判断有争议：帧率能估，「帧渲染统计」本身拿不到
 - 做错的代价：低
 - 推荐：C 当作做不到报错（核心是合成器的帧统计）；备选 A 用 rAF 画一个简化的帧率面板
-- 处理：待拍板
-- 决定：
+- 源码（159.0.8154.13）：`HeadsUpDisplayLayerImpl::DrawFrameThroughputDisplay`（196×91，背景 rgba(0,0,0,217/255)，标题 13px、数值 12px 绿、180 格帧图）、`FrameSorter::GetAverageThroughput`（fps = 正常帧占 180 格比例取整 ÷ 帧间隔），文字每 0.25s 更新；之后是 GPU raster、GPU memory 段
+- 处理：已做（5c093d0b、faf0e300）：只画 Frame Rate 段，帧来自 rAF（回调算呈现、错过的刷新间隔算丢弃），布局、颜色、公式照 Chrome；Overlay.disable 和重置时关闭；GPU 段与空闲页读数差异写进 limitations
+- 决定：A 用 rAF 画简化面板（用户 2026-12-01）
 
 ### 范围外：ui-entries 冒烟测试把内部域当成缺条目（2026-12-01 发现）
 - Chrome：不涉及

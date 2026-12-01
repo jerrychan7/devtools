@@ -366,6 +366,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **CPU 限速**（`Emulation.setCPUThrottlingRate` 大于 1）：做不到，返回错误。原因：Chrome 直接放慢页面脚本的执行；页面无法放慢或抢占自己的脚本。
 - **绘制闪烁、图层边框、广告高亮、滚动性能问题**（`Overlay.setShowPaintRects`、`setShowDebugBorders`、`setShowAdHighlights`、`setShowScrollBottleneckRects`）：做不到，开启时返回错误，关闭时返回成功。原因：这些由 Chrome 的合成器绘制，依据的是只有浏览器知道的信息：哪些区域重绘了、合成图层、广告标记认定的帧、哪些区域在主线程上滚动。
 - **布局偏移区域**（`Overlay.setShowLayoutShiftRegions`）：闪烁的区域取浏览器在 `layout-shift` 条目里报告的偏移节点，至多 5 个，Chrome 的覆盖全部偏移节点；没有 `layout-shift` 条目的浏览器（Firefox、Safari）开启时返回错误。原因：页面只能从这些条目得知布局偏移。
+- **帧渲染统计**（`Overlay.setShowFPSCounter`）：只显示帧率和帧图，没有 GPU 光栅化状态和 GPU 内存；帧取页面的动画帧，每次回调算已呈现，每错过一个刷新间隔算丢弃，所以空闲页面在这里读数接近刷新率，Chrome 接近 0，也分不出部分呈现的帧。原因：合成器的帧、GPU 状态和内存只有浏览器知道。
 - 页面做不到的命令一律返回错误「Not supported in the page: <原因>」；能做但还没做的见[路线图](roadmap.zh-CN.md)。
 
 <a id="emulated-media"></a>
