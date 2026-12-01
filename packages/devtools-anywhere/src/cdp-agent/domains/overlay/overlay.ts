@@ -97,7 +97,37 @@ class Highlighter {
    * turn is its command's, so that a later command, of the same kind or not, stands.
    */
   claim(): number {
-    return ++this.drawn;
+    this.claimed = { generation: ++this.drawn, passedOver: false };
+    return this.drawn;
+  }
+
+  /** The last {@link claim}, while nothing came after it, and whether a hide passed it over. */
+  private claimed: { generation: number; passedOver: boolean } | null = null;
+
+  /**
+   * Hides the highlight of generation `since`, as a command sent after it does in Chrome: also when
+   * only a {@link claim} came after it, still awaited (its outcome then takes the place of nothing).
+   */
+  hideSince(since: number) {
+    if (this.drawn === since) return this.hide();
+    const claimed = this.claimed;
+    if (claimed?.generation !== this.drawn || claimed.generation !== since + 1) return;
+    claimed.passedOver = true;
+    this.untrack();
+    this.layer.remove();
+    this.grid(null, {});
+  }
+
+  /**
+   * A {@link claim} that drew nothing (its command failed): like Chrome's failed command, it leaves
+   * what was drawn before it, unless a hide came meanwhile ({@link hideSince}).
+   */
+  unclaim(generation: number) {
+    const claimed = this.claimed;
+    if (claimed?.generation !== generation || this.drawn !== generation) return;
+    this.claimed = null;
+    this.drawn = generation - 1;
+    if (claimed.passedOver) this.hide();
   }
 
   /** Clips the highlight's boxes to `path` (a CSS clip-path, '' for none): isolation's holes. */
@@ -622,15 +652,24 @@ export function registerOverlay(
     // Its turn taken now, as the command arrives: a later one, sent before this one's answers, stands.
     const generation = highlighter.claim();
     const request: MergedRequest = { hover: { ...ids, config: params.highlightConfig } };
-    // An agent not answering in time fails the command, so that it does not wait for good.
-    const [box, described, parts] = await Promise.all([
-      client.ask(ns, 'DOM.getBoxModel', ids, FAN_OUT_TIMEOUT),
-      client.ask(ns, 'DOM.describeNode', ids, FAN_OUT_TIMEOUT),
-      // The grid, flex and container parts, in the iframe's viewport; none from an agent without them.
-      client.ask(ns, MERGED_HIGHLIGHTS, request, FAN_OUT_TIMEOUT).catch(() => undefined),
-    ]);
-    const model = typeof box === 'object' && box !== null ? Reflect.get(box, 'model') : undefined;
-    if (!isBoxModel(model)) throw new CdpError('Could not compute box model.');
+    let model: Protocol.DOM.BoxModel, described: unknown, parts: unknown;
+    try {
+      let box: unknown;
+      // An agent not answering in time fails the command, so that it does not wait for good.
+      [box, described, parts] = await Promise.all([
+        client.ask(ns, 'DOM.getBoxModel', ids, FAN_OUT_TIMEOUT),
+        client.ask(ns, 'DOM.describeNode', ids, FAN_OUT_TIMEOUT),
+        // The grid, flex and container parts, in the iframe's viewport; none from an agent without them.
+        client.ask(ns, MERGED_HIGHLIGHTS, request, FAN_OUT_TIMEOUT).catch(() => undefined),
+      ]);
+      const reported: unknown = typeof box === 'object' && box !== null ? Reflect.get(box, 'model') : undefined;
+      if (!isBoxModel(reported)) throw new CdpError('Could not compute box model.');
+      model = reported;
+    } catch (error) {
+      // Failed, it draws nothing and gives its turn back to what was there before it.
+      highlighter.unclaim(generation);
+      throw error;
+    }
     // Hidden or highlighted again while asking: that later command stands, as in Chrome.
     if (highlighter.generation !== generation) return;
     const m = ownerContentToTop(link.owner);
@@ -645,7 +684,7 @@ export function registerOverlay(
   // for a command naming its nodes, and only if they are.
   // A highlight or a title bar shown after the command, while it waited, stays: in Chrome it came after.
   const picked = (highlight: number, generation: number) => {
-    if (highlighter.generation === highlight) highlighter.hide();
+    highlighter.hideSince(highlight);
     if (toolGeneration === generation) pickTool();
   };
   const thenEnd =

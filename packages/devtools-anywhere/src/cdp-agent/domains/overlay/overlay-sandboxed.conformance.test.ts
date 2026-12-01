@@ -855,3 +855,45 @@ test('the title bar is drawn once, on the page, not in a sandboxed iframe, as in
   const all = { x: 0, y: 0, width: chrome.width, height: chrome.height };
   assert.equal(mismatches(chrome, ours, all, 64), 0);
 });
+
+test("a highlight of a sandboxed iframe's node that fails leaves no highlight a persistent overlay sent before it took away, as in Chrome", async () => {
+  // Chrome applies the commands in order: the persistent overlay's takes the page's highlight away,
+  // then the highlight of an id of no node of the iframe fails and draws nothing. Ours checks the
+  // iframe's ids with its agent first: the failed highlight must not keep the old one.
+  const error = await run(chromeOverlays, async side => {
+    await side.send('Overlay.enable');
+    const { grid } = await childNodeIds(side, 'grid');
+    return side.send('Overlay.highlightNode', { nodeId: Number(grid) + 100000, highlightConfig: {} });
+  });
+  const { replies, layers } = await run(oursOverlays, async side => {
+    await side.send('Overlay.enable');
+    const { grid } = await childNodeIds(side, 'grid');
+    const object = await side.send('Runtime.evaluate', { expression: "document.getElementById('child')" });
+    const owner = get(
+      await side.send('DOM.requestNode', { objectId: get(get(object, 'result'), 'objectId') }),
+      'nodeId'
+    );
+    await side.send('Overlay.highlightNode', { nodeId: owner, highlightConfig: { contentColor: BLUE } });
+    const grids = { gridNodeHighlightConfigs: [{ nodeId: grid, gridHighlightConfig: { gridBorderColor: RED } }] };
+    const none = { nodeId: Number(grid) + 100000, highlightConfig: {} };
+    // Both dispatched in the same task, so that the second comes before the iframe's agent answers.
+    const sent = await side.send('Runtime.evaluate', {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `Promise.all([
+        window.__client.send('Overlay.setShowGridOverlays', ${JSON.stringify(grids)}),
+        window.__client.send('Overlay.highlightNode', ${JSON.stringify(none)}),
+      ]).then(replies => replies.map(r => r.error?.message ?? null))`,
+    });
+    const drawn = await side.send('Runtime.evaluate', {
+      returnByValue: true,
+      awaitPromise: true,
+      expression: `${DRAWN}.then(() => document.querySelectorAll('[data-devtools-anywhere="overlay"]').length)`,
+    });
+    await side.send('Overlay.disable');
+    return { replies: get(get(sent, 'result'), 'value'), layers: get(get(drawn, 'result'), 'value') };
+  });
+  assert.equal(typeof error, 'string');
+  assert.ok(Array.isArray(replies) && replies[0] === null && typeof replies[1] === 'string', JSON.stringify(replies));
+  assert.equal(layers, 0);
+});
