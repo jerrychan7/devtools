@@ -26,8 +26,12 @@ import {
   refuseOpaqueOrigin,
 } from './protocol';
 
-/** How long the page's documents are left to settle after a change before untold windows are looked at again. */
-const UNTOLD_RETRY = 300;
+/** How long the page is left quiet after a change before untold windows are looked at again (ms). */
+const UNTOLD_SETTLE = 300;
+/** How many looks that tell no window apart are made before the watch stops till the next hello. */
+const UNTOLD_LOOKS = 6;
+/** The attributes that may make an embed loadable, shown or hidden (on it or an ancestor). */
+const UNTOLD_ATTRIBUTES = ['src', 'type', 'style', 'class', 'hidden'];
 
 /** A linked iframe: its link's port, and the hello's id it answered. */
 interface Linked {
@@ -169,27 +173,42 @@ export function linkChildren(patterns: readonly OriginPattern[]): () => void {
 
   /**
    * The windows of trusted hellos no element was found for: cross-origin <embed>s' that could be
-   * any of several (recognizeEmbed). While there are some, a change to the page's documents is
-   * followed, after it settles, by a look at each: one now told apart is pinged, to say hello
-   * again and link; one closed is dropped.
+   * any of several (recognizeEmbed). Their hello came to this window, so they are child windows
+   * of this page's top document, the only document watched. While there are some, each change
+   * that may make an embed loadable, shown or gone restarts a wait of UNTOLD_SETTLE (debounced);
+   * once the page is quiet, each window is looked at, which lays the page out: one now told apart
+   * is pinged, to say hello again and link; one closed is dropped. Each look that tells none
+   * apart doubles the wait, and after UNTOLD_LOOKS such looks the watch stops till the next hello.
    */
   const untoldWindows = new Set<Window>();
   let observer: MutationObserver | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let fruitless = 0;
   const untold = (source: MessageEventSource | null) => {
     if (!source || !unclaimedFrameWindows().includes(source as Window)) return;
     untoldWindows.add(source as Window);
+    fruitless = 0;
     if (observer) return;
-    observer = new MutationObserver(() => (retry ??= setTimeout(retell, UNTOLD_RETRY)));
-    for (const frame of frames) observer.observe(frame.document, { childList: true, subtree: true, attributes: true });
+    observer = new MutationObserver(() => {
+      clearTimeout(retry);
+      retry = setTimeout(retell, UNTOLD_SETTLE * 2 ** fruitless);
+    });
+    observer.observe(frames.top.document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: UNTOLD_ATTRIBUTES,
+    });
   };
   const retell = () => {
     retry = undefined;
+    const before = untoldWindows.size;
     for (const win of untoldWindows) {
       if (!win.closed && !ownerOfWindow(win)) continue;
       untoldWindows.delete(win);
       if (!win.closed) postToTrusted(win, { type: FRAME_PING }, patterns);
     }
+    if (untoldWindows.size === before && ++fruitless >= UNTOLD_LOOKS) untoldWindows.clear();
     if (untoldWindows.size === 0) stopUntold();
   };
   const stopUntold = () => {

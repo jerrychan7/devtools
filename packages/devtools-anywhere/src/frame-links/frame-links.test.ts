@@ -892,3 +892,53 @@ test("an opaque origin's hello the list does not trust leaves its embed's window
     await page.close();
   }
 });
+
+// Telling embeds apart lays the page out (getClientRects on each embed): while two stay untold,
+// it is done once the page's changes settle, not on every change, nor on changes that cannot
+// make an embed loadable or shown.
+test('untold embed windows are looked at again only once relevant changes settle', async () => {
+  const page = await embedParent();
+  try {
+    for (const id of ['a', 'b']) await addEmbed(page, id, linkableChild());
+    await page.waitForFunction(() => window.length === 2, { timeout: 5000, polling: 50 });
+    for (const frame of page.frames().filter(f => f !== page.mainFrame()))
+      await frame.waitForFunction(() => 'DevtoolsAnywhere' in window, { timeout: 5000 });
+    await settle();
+    assert.deepEqual(await links(page), []);
+    // Counts the layouts asked of embeds from now on.
+    await page.evaluate(() => {
+      const own = Element.prototype.getClientRects;
+      window.__rects = 0;
+      Element.prototype.getClientRects = function (this: Element) {
+        if (this.localName === 'embed') window.__rects = (window.__rects ?? 0) + 1;
+        return own.call(this);
+      };
+    });
+    const churn = (change: () => void) =>
+      page.evaluate(
+        change =>
+          new Promise<void>(resolve => {
+            let n = 0;
+            const timer = setInterval(() => {
+              new Function(change)();
+              if (++n === 15) {
+                clearInterval(timer);
+                resolve();
+              }
+            }, 100);
+          }),
+        `(${String(change)})()`
+      );
+    // An attribute that changes nothing of the embeds, for 1.5 s.
+    await churn(() => document.body.toggleAttribute('data-x'));
+    await settle();
+    assert.equal(await page.evaluate(() => window.__rects), 0, 'an irrelevant attribute');
+    // A class, which may hide an embed, every 100 ms for 1.5 s: looked at once it settles.
+    await churn(() => document.body.classList.toggle('x'));
+    assert.equal(await page.evaluate(() => window.__rects), 0, 'while the page keeps changing');
+    await settle();
+    assert.ok(Number(await page.evaluate(() => window.__rects)) > 0, 'once it settled');
+  } finally {
+    await page.close();
+  }
+});
