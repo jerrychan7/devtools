@@ -40,7 +40,7 @@
    - 处理：已修。`session.onReset` 断开 observer，清空悬停、按下、触摸与触摸模拟
 10. 按下所在 iframe 被移除再插入后仍捕获。
    - Chrome：仍捕获，进入 iframe 的新文档；放回后紧接的第一次事件有时先按命中处理（新文档未布局时）（实测 159）
-   - 处理：判定不改，现有行为与 Chrome 一致；加对照用例（「a drag goes on into an iframe removed and put back」，放回后先强制布局）
+   - 处理：判定不改，现有行为与 Chrome 布局后的行为一致；放回后第一次事件的时机差异归入 `work/input-hover-after-layout.md` 一类的时机问题，接受；加对照用例（「a drag goes on into an iframe removed and put back」，放回后先强制布局）
 11. `removals` 每个被移除节点 × 目标都重算 `ancestry`。
    - 处理：已修。先用各悬停链节点的集合过滤，命中才在链上查找
 12. `work/final-review/input-pointer-leave.md` 过时。
