@@ -2,7 +2,7 @@
 
 - 目标：`Input.dispatchMouseEvent` 把指针移出视口（及相关的边界事件、视口外输入、拖动捕获）时，页面收到的事件与 Chrome 159 一致
 - 验收：`packages/devtools-anywhere/src/cdp-agent/domains/input/input-boundary.conformance.test.ts` 全绿；`input*.conformance.test.ts`、`overlay/overlay-isolation.conformance.test.ts` 不回归（出窗口用例改为连事件一起比）
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：input-pointer-leave
 - 基准版本：159.0.8154.13
 - 开始：2026-12-01　最后更新：2026-12-01
@@ -76,6 +76,7 @@
 
 ## 进度
 
-- 下一步：复审 → 返工 → 收尾
+- 下一步：用户最终审查；主会话合入 dev/0.6.0
 - 卡住：无
-- 已完成：认领（35cde948）；实测（对照测试 bab8dd20）；limitations（59b59807）；实现（5a104d5f）；隔离出窗口用例改比事件（3932cf0a）；CHANGELOG（505da5ef）
+- 已完成：认领（35cde948）；实测与对照测试（bab8dd20）；limitations（59b59807）；实现（5a104d5f）；隔离出窗口用例改比事件（3932cf0a）；CHANGELOG（505da5ef）；复审（正确性与生命周期、文档与提交信息）及返工（51c9d581、59594fbd），复审到无问题
+- 内容去处：limitations（enter/leave 不看监听器）；CHANGELOG 一条；各差异的决定在 5a104d5f 正文；未实测的悬停与按下生命周期问题见新卡 input-hover-lifecycle（f344272d）
