@@ -114,6 +114,12 @@ class Highlighter {
    */
   private failed: { generation: number; before: number } | null = null;
 
+  /**
+   * The generation each failed {@link claim} left shown, by its own: a command that came after the
+   * failed one hides the same highlight as one that came before it, whatever was claimed since.
+   */
+  private stands = new Map<number, number>();
+
   /** The generation of the highlight shown: the current one, or the one a failed claim left. */
   private shown(): number {
     return this.failed?.generation === this.drawn ? this.failed.before : this.drawn;
@@ -124,9 +130,10 @@ class Highlighter {
    * only a {@link claim} came after it, still awaited (its outcome then takes the place of nothing).
    */
   hideSince(since: number) {
-    if (this.drawn === since || this.shown() === since) return this.hide();
+    const shownSince = this.stands.get(since) ?? since;
+    if (this.drawn === since || this.shown() === shownSince) return this.hide();
     const claimed = this.claimed;
-    if (claimed?.generation !== this.drawn || claimed.before !== since) return;
+    if (claimed?.generation !== this.drawn || claimed.before !== shownSince) return;
     claimed.passedOver = true;
     this.untrack();
     this.layer.remove();
@@ -143,6 +150,9 @@ class Highlighter {
     this.claimed = null;
     if (claimed.passedOver) return this.hide();
     this.failed = { generation, before: claimed.before };
+    // Few at a time: those of highlights long gone go.
+    if (this.stands.size > 16) this.stands.clear();
+    this.stands.set(generation, claimed.before);
   }
 
   /** Clips the highlight's boxes to `path` (a CSS clip-path, '' for none): isolation's holes. */
