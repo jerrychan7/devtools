@@ -71,6 +71,9 @@ test('every domain the agent carries out has an entry', async () => {
         /^\(\)=>\{throw new [\w$]+\(`Not supported in the page: \$\{[\w$]+\}`\)\}$/.test(String(handler)));
     const working: string[] = [];
     for (const [domain, handlers] of registered) {
+      // Our own commands between agents (a merged iframe's highlights, its scroll parent), which no
+      // frontend sends: no part of the UI to reach.
+      if (domain === 'DevtoolsAnywhere') continue;
       if (typeof domain === 'string' && Object.values(Object(handlers)).some(handler => !stub(handler)))
         working.push(domain);
     }
