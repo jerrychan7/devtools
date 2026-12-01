@@ -49,6 +49,37 @@ export function microtask(fn: () => void): void {
   else queueMicrotask(fn);
 }
 
+/**
+ * Calls `fn` at the next animation frame of the top window, by the browser's own
+ * requestAnimationFrame, which a page's wrapper (zone.js's) does not see; returns what cancels it.
+ */
+export function nextFrame(fn: () => void): () => void {
+  let live = true;
+  Reflect.apply(windowOf().raf, globalThis, [() => live && fn()]);
+  return () => {
+    live = false;
+  };
+}
+
+/**
+ * Adds `listener` to `target` by the browser's own addEventListener, past the page's wrappers;
+ * `options.signal` takes it back, or `unlistenNative`.
+ */
+export const listenNative = (
+  target: EventTarget,
+  type: string,
+  listener: (e: Event) => void,
+  options?: AddEventListenerOptions | boolean
+): void => void Reflect.apply(windowOf().listen, target, [type, listener, options]);
+
+/** Removes a listener added by `listenNative`, by the browser's own removeEventListener. */
+export const unlistenNative = (
+  target: EventTarget,
+  type: string,
+  listener: (e: Event) => void,
+  options?: EventListenerOptions | boolean
+): void => void Reflect.apply(windowOf().unlisten, target, [type, listener, options]);
+
 /** A mutation observer made by the browser's own constructor, whatever the page has put over `MutationObserver`. */
 export const newObserver = (callback: MutationCallback): MutationObserver => new (windowOf().MO)(callback);
 

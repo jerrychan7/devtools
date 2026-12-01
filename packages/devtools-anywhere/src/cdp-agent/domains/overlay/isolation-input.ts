@@ -9,6 +9,7 @@
 import type { PathCommands } from './highlights/common';
 import type { IsolatedHighlight } from './highlights/isolated';
 import { realmOf } from '../../core/realm';
+import { listenNative } from '../../core/natives';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
 
 /** A mouse event of Input.dispatchMouseEvent's, as far as the resizers go. */
@@ -213,7 +214,11 @@ export class IsolationInput {
     if (on && !this.listening) {
       this.listening = new AbortController();
       for (const type of POINTER_EVENTS)
-        addEventListener(type, e => this.onEvent(e as MouseEvent), { capture: true, signal: this.listening.signal });
+        // By the browser's own addEventListener: the page's wrappers (zone.js) do not see ours.
+        listenNative(globalThis, type, e => this.onEvent(e as MouseEvent), {
+          capture: true,
+          signal: this.listening.signal,
+        });
     } else if (!on && this.listening) {
       this.listening.abort();
       this.listening = null;

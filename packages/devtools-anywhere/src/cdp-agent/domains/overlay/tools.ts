@@ -5,6 +5,7 @@ import { ownerContentToTop } from '../../core/frames/geometry';
 import { mergedFrames, ownerOfId } from '../../core/frames/merged-frames';
 import { isElement } from '../../core/realm';
 import { CdpError } from '../../core/session';
+import { nextFrame } from '../../core/natives';
 import { resolveNode } from '../dom/dom';
 import { RANK } from '../../core/top-layer';
 import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
@@ -184,7 +185,8 @@ export function registerOverlayTools(
   const isolation = new IsolationInput(() => drawing.overlayWindow, zIndex);
   // The hinge and the cutout, in the highlight's overlay as Chrome draws them, over the rest.
   const device = new OverlayDrawing(load, zIndex, 'overlay-device', RANK.device, 'highlight');
-  let frame = 0;
+  /** Cancels the next frame's draw, when one is asked for. */
+  let cancelFrame: (() => void) | null = null;
   const client = () => mergedFrames.forSession(ctx.session);
 
   const hasLists = () => KINDS.some(kind => tools.lists[kind].length > 0);
@@ -294,7 +296,7 @@ export function registerOverlayTools(
   }
 
   function draw() {
-    frame = 0;
+    cancelFrame = null;
     syncRemotes();
     if (!active()) {
       isolation.show([]);
@@ -341,7 +343,8 @@ export function registerOverlayTools(
   }
 
   function schedule() {
-    if (!frame) frame = requestAnimationFrame(draw);
+    // By the browser's own requestAnimationFrame: the page's wrappers (zone.js) do not see the loop.
+    cancelFrame ??= nextFrame(draw);
   }
 
   /** Bumped by clear(): a set* command still checking a merged frame's ids then changes nothing. */
@@ -409,7 +412,7 @@ export function registerOverlayTools(
     for (const kind of KINDS) tools.lists[kind] = [];
     remotes.clear();
     tools.hinge = tools.cutout = undefined;
-    cancelAnimationFrame(frame);
+    cancelFrame?.();
     draw();
   }
   ctx.session.onReset(clear);

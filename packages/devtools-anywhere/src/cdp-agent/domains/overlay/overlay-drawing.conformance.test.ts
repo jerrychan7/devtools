@@ -448,3 +448,59 @@ test('a hover drawing the page takes out is drawn again at once, not at the next
   await t.ours.send('Overlay.hideHighlight');
   await frames();
 });
+
+test("the overlays' frame loops and window listeners go past the page's wrappers", async () => {
+  // As zone.js does: the page wraps the functions after the agent took the browser's.
+  await t.page.evaluate(() => {
+    window.__violations = [];
+    const seen = window.__violations;
+    const raf = window.requestAnimationFrame;
+    window.requestAnimationFrame = function (cb) {
+      seen.push('requestAnimationFrame');
+      return raf.call(this, cb);
+    };
+    const add = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = function (this: EventTarget, type: string, ...rest: never[]) {
+      if (this === window || this === window.visualViewport) seen.push(`addEventListener ${type}`);
+      return Reflect.apply(add, this, [type, ...rest]);
+    } as typeof add;
+    window.__restore = () => {
+      window.requestAnimationFrame = raf;
+      EventTarget.prototype.addEventListener = add;
+    };
+  });
+  try {
+    const [grid, iso] = await nodeIds(t.ours, ['g', 'c']);
+    await t.ours.send('Overlay.setShowGridOverlays', {
+      gridNodeHighlightConfigs: [{ nodeId: grid ?? 0, gridHighlightConfig: GRID }],
+    });
+    await t.ours.send('Overlay.setShowIsolatedElements', {
+      isolatedElementHighlightConfigs: [{ nodeId: iso ?? 0, isolationModeHighlightConfig: { maskColor: red(0.2) } }],
+    });
+    await t.ours.send('Overlay.highlightNode', { nodeId: grid ?? 0, highlightConfig: { contentColor: red(0.2) } });
+    await t.ours.send('Overlay.setShowViewportSizeOnResize', { show: true });
+    await t.ours.send('Overlay.setShowWindowControlsOverlay', {
+      windowControlsOverlayConfig: { showCSS: false, selectedPlatform: 'Linux', themeColor: '#000' },
+    });
+    await t.ours.send('Overlay.setInspectMode', { mode: 'searchForNode', highlightConfig: { contentColor: red(0.2) } });
+    await t.page.mouse.move(100, 100);
+    await frames();
+    await frames();
+    // The page's own wrappers are called by the test's frames() only.
+    assert.deepEqual(
+      (await t.page.evaluate(() => window.__violations)).filter(call => call !== 'requestAnimationFrame'),
+      []
+    );
+    const rafs = await t.page.evaluate(() => window.__violations.length);
+    await frames();
+    assert.equal(await t.page.evaluate(() => window.__violations.length), rafs + 2);
+  } finally {
+    await t.ours.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} });
+    await t.ours.send('Overlay.setShowWindowControlsOverlay', {});
+    await t.ours.send('Overlay.setShowViewportSizeOnResize', { show: false });
+    await t.ours.send('Overlay.hideHighlight');
+    await t.ours.send('Overlay.setShowIsolatedElements', { isolatedElementHighlightConfigs: [] });
+    await showOurs([], []);
+    await t.page.evaluate(() => window.__restore());
+  }
+});

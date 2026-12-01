@@ -8,6 +8,7 @@ import { mergedFrames, ownerOfId } from '../../core/frames/merged-frames';
 import { documentOf, isElement, isFrameOwner, isNode, realmOf } from '../../core/realm';
 import { boxModel, resolveNode } from '../dom/dom';
 import { CdpError } from '../../core/session';
+import { listenNative, nextFrame, unlistenNative } from '../../core/natives';
 import { walkFrameOwners } from '../../core/frames/frames';
 import { overlayData, registerOverlayTools } from './tools';
 import {
@@ -76,7 +77,7 @@ class Highlighter {
   /** The highlighted element, redrawn when the page scrolls or the viewport changes, like Chrome. */
   private current: { el: Element; config: Config } | null = null;
   private tracking: AbortController | null = null;
-  private frame = 0;
+  private cancelFrame: (() => void) | null = null;
   private drawn = 0;
 
   /**
@@ -118,9 +119,9 @@ class Highlighter {
 
   /** Redraws at most once per frame. */
   private redraw = () => {
-    if (this.frame) return;
-    this.frame = requestAnimationFrame(() => {
-      this.frame = 0;
+    if (this.cancelFrame) return;
+    this.cancelFrame = nextFrame(() => {
+      this.cancelFrame = null;
       if (this.current?.el.isConnected) this.draw(this.current.el, this.current.config);
     });
   };
@@ -139,20 +140,23 @@ class Highlighter {
       parent;
       doc = parent, parent = parentFrameDocument(doc)
     )
-      realmOf(doc).addEventListener('scroll', this.redraw, options);
-    addEventListener('scroll', this.redraw, options);
-    addEventListener('resize', this.redraw, options);
+      listenNative(realmOf(doc), 'scroll', this.redraw, options);
+    // By the browser's own addEventListener: the page's wrappers (zone.js) do not see ours.
+    listenNative(globalThis, 'scroll', this.redraw, options);
+    listenNative(globalThis, 'resize', this.redraw, options);
     // Pinch zoom and the on-screen keyboard move the visual viewport only.
-    visualViewport?.addEventListener('scroll', this.redraw, options);
-    visualViewport?.addEventListener('resize', this.redraw, options);
+    if (visualViewport) {
+      listenNative(visualViewport, 'scroll', this.redraw, options);
+      listenNative(visualViewport, 'resize', this.redraw, options);
+    }
   }
 
   private untrack() {
     this.tracking?.abort();
     this.tracking = null;
     this.current = null;
-    cancelAnimationFrame(this.frame);
-    this.frame = 0;
+    this.cancelFrame?.();
+    this.cancelFrame = null;
   }
 
   private draw(el: Element, config: Config) {
@@ -312,9 +316,9 @@ function viewportSizeOnResize(onShow: () => void) {
     timer = setTimeout(() => label.remove(), 1000);
   };
   return (show: boolean) => {
-    if (show) addEventListener('resize', onResize);
+    if (show) listenNative(globalThis, 'resize', onResize);
     else {
-      removeEventListener('resize', onResize);
+      unlistenNative(globalThis, 'resize', onResize);
       clearTimeout(timer);
       label.remove();
     }
@@ -420,8 +424,8 @@ export function registerOverlay(
       overlayPage === 'windowControls' && (tool === 'windowControls' || overlayTools.hasDevice())
         ? windowControlsCalls
         : [];
-    if (titleBar.length) addEventListener('resize', redrawWindowControls);
-    else removeEventListener('resize', redrawWindowControls);
+    if (titleBar.length) listenNative(globalThis, 'resize', redrawWindowControls);
+    else unlistenNative(globalThis, 'resize', redrawWindowControls);
     windowControls.draw(titleBar);
   };
   /** Installs a tool (SetInspectTool), none until Overlay.enable. */
@@ -498,10 +502,14 @@ export function registerOverlay(
     stopInspect?.();
     let hovered: Element | null = null;
     let next: Element | null = null;
-    let frame = 0;
+    let cancelFrame: (() => void) | null = null;
+    const cancel = () => {
+      cancelFrame?.();
+      cancelFrame = null;
+    };
     // Pointer events can come faster than frames: handle the latest one once per frame.
     const onFrame = () => {
-      frame = 0;
+      cancelFrame = null;
       const el = next;
       if (!el || (el === hovered && highlighter.showing(el))) return;
       // Over a merged sandboxed iframe's content (its border at most reaches this page): its agent,
@@ -531,14 +539,13 @@ export function registerOverlay(
       if (!el) return;
       swallow(event);
       next = el;
-      if (!frame) frame = requestAnimationFrame(onFrame);
+      cancelFrame ??= nextFrame(onFrame);
     };
     const onClick = (event: Event) => {
       const el = targetOf(event);
       if (!el) return;
       swallow(event);
-      cancelAnimationFrame(frame);
-      frame = 0;
+      cancel();
       highlighter.hide();
       session.emit('Overlay.inspectNodeRequested', {
         backendNodeId: nodes.backendIdOf(el),
@@ -549,29 +556,29 @@ export function registerOverlay(
     // Like Chrome, the nodes of same-origin iframes are inspected too: their input goes to their
     // own windows, each listened to (again once it loads another document).
     const listen = ({ window: win }: Frame) => {
-      win.addEventListener('pointermove', onMove, options);
+      listenNative(win, 'pointermove', onMove, options);
       // Chrome consumes the whole input event, so the page sees nothing derived from it either:
       // no enter/leave/over/out, nor dblclick, contextmenu or auxclick from the eaten presses.
       for (const type of 'mousemove mouseover mouseout mouseenter mouseleave pointerover pointerout pointerenter pointerleave pointerdown mousedown pointerup mouseup dblclick contextmenu auxclick'.split(
         ' '
       ))
-        win.addEventListener(type, swallow, options);
-      win.addEventListener('click', onClick, options);
+        listenNative(win, type, swallow, options);
+      listenNative(win, 'click', onClick, options);
       // The page gets no touch input either, like in Chrome's inspect mode.
       const touchOptions = { ...options, passive: false };
-      win.addEventListener('touchstart', swallow, touchOptions);
-      win.addEventListener('touchmove', swallow, touchOptions);
-      win.addEventListener('touchend', swallow, touchOptions);
+      listenNative(win, 'touchstart', swallow, touchOptions);
+      listenNative(win, 'touchmove', swallow, touchOptions);
+      listenNative(win, 'touchend', swallow, touchOptions);
     };
     // A merged sandboxed iframe's agent hears nothing once the pointer leaves the iframe for the
     // page, whose agent highlights from then on: this one's highlight goes.
     if (childTargets.parentMerged)
-      ctx.frames.top.window.addEventListener(
+      listenNative(
+        ctx.frames.top.window,
         'mouseout',
         event => {
-          if (event.relatedTarget !== null) return;
-          cancelAnimationFrame(frame);
-          frame = 0;
+          if ((event as MouseEvent).relatedTarget !== null) return;
+          cancel();
           next = hovered = null;
           highlighter.hide();
         },
@@ -584,7 +591,7 @@ export function registerOverlay(
     stopInspect = () => {
       unwatch();
       listening.abort();
-      cancelAnimationFrame(frame);
+      cancel();
       highlighter.hide();
       stopInspect = null;
     };

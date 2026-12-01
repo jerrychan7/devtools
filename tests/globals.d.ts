@@ -37,6 +37,8 @@ declare global {
     __violations: string[];
     /** A root the page took out, to put back. */
     __root: Element;
+    /** Puts back the browser's functions a test wrapped. */
+    __restore: () => void;
     /** Fixture elements whose aria-owns setBody puts back one at a time (test-support/accessibility.ts). */
     __axOwners?: (readonly [Element, string])[];
     /** The page's agent with stand-in cross-origin iframe agents (target.test.ts). */
