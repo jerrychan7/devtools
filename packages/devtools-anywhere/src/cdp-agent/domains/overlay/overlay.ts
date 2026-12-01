@@ -790,6 +790,9 @@ export function registerOverlay(
       if (config !== undefined) deserialize(config, WINDOW_CONTROLS, 'windowControlsOverlayConfig');
       stopInspect?.();
       highlighter.hide();
+      // A merged sandboxed iframe's agent gets it to end its inspect mode and highlight: the title
+      // bar is the page's, drawn there once.
+      if (childTargets.parentMerged) return;
       // Hidden, it stays on its page while the hinge or the cutout keeps the overlay up.
       if (!config || !enabled) setTool('none');
       if (!config) return;

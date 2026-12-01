@@ -620,3 +620,19 @@ test("the iframe's agent draws the persistent overlays its own clients ask for, 
   assert.ok(Number(get(shown, 'nodeId')) >= 2 ** 32, JSON.stringify(shown));
   assert.equal(get(shown, 'masked'), true);
 });
+// The title bar is the page's: Chrome draws one, over the page. The iframe's agent, which gets the
+// command too (to end its inspect mode and highlight), draws none in the iframe.
+test('the title bar is drawn once, on the page, not in a sandboxed iframe, as in Chrome', async () => {
+  const config = { showCSS: false, selectedPlatform: 'Windows', themeColor: '#1a73e8' };
+  const titleBar = (open: (env: Env) => Promise<MergedSide>) =>
+    run(open, async side => {
+      await side.send('Overlay.enable');
+      await side.send('Overlay.setShowWindowControlsOverlay', { windowControlsOverlayConfig: config });
+      for (let i = 0; i < 10; i++) await settle(side);
+      return shot(side);
+    });
+  const chrome = await titleBar(chromeOverlays);
+  const ours = await titleBar(oursOverlays);
+  const all = { x: 0, y: 0, width: chrome.width, height: chrome.height };
+  assert.equal(mismatches(chrome, ours, all, 64), 0);
+});
