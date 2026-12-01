@@ -2,7 +2,7 @@
 // inspector_overlay's drawScrollSnapHighlight): BuildSnapContainerInfo in inspector_highlight.cc,
 // from the container's snap data as SnapCoordinator computes it (snap_coordinator.cc).
 import type { Protocol } from 'devtools-protocol';
-import { frameToTop } from '../../../core/frames/geometry';
+import { frameToTop, zoomOf } from '../../../core/frames/geometry';
 import { isElement, isHtml, isShadowRoot, realmOf, styleOf } from '../../../core/realm';
 import { borderBoxToTop } from '../../dom/dom';
 import { rectPath, rgba, type PathCommands } from './common';
@@ -13,9 +13,10 @@ type Rect = { left: number; top: number; right: number; bottom: number };
 /**
  * A computed length of scroll-padding in px, never negative: px, a percentage of `size`, or a math
  * function of them (calc(), min(), max(), clamp(), as computed values serialize them); 0 for auto
- * or what is not understood.
+ * or what is not understood. Its px are times `zoom`, from the element's unzoomed lengths to those
+ * `size` is in.
  */
-function length(value: string, size: number): number {
+function length(value: string, size: number, zoom: number): number {
   const tokens = value.match(/[a-z-]+\(|-?(?:\d*\.)?\d+(?:e[+-]?\d+)?(?:px|%)?|[-+*/(),]/gi) ?? [];
   let i = 0;
   const sum = (): number => {
@@ -45,7 +46,7 @@ function length(value: string, size: number): number {
       return (name === '' || name === 'calc') && args.length === 1 ? first : NaN;
     }
     const n = parseFloat(token);
-    return token.endsWith('%') ? (n * size) / 100 : n;
+    return token.endsWith('%') ? (n * size) / 100 : token.endsWith('px') ? n * zoom : n;
   };
   const v = sum();
   return i === tokens.length && v > 0 ? v : 0;
@@ -213,16 +214,58 @@ const showsScrollbar = (overflow: string, overflows: boolean) =>
   overflow === 'scroll' || ((overflow === 'auto' || overflow === 'visible') && overflows);
 
 /**
- * The room the scrollbars and their gutters take across and down: the padding box's size less the
- * client box's, rounded as the client box's size is (scrollbars are whole pixels), so that a
- * fractional size with no scrollbar takes none.
+ * The thickness of the scrollbars and gutters along a side, in the container's lengths unzoomed by
+ * `zoom`: whole pixels of the viewport (a classic scrollbar is 15 at any zoom, a styled one its
+ * width times the zoom; measured in Chrome 159), which the client box's size, rounded after the
+ * zoom is taken out (Element::clientWidth), only narrows down to the whole numbers within half a
+ * pixel of it times the zoom. A fractional size with no scrollbar thus takes none. Where the zoom
+ * leaves two, the one nearest a multiple of `hint` is taken.
  */
-function scrollbarSpace(el: Element, padding: Rect) {
+function thickness(padding: number, client: number, zoom: number, hint: number): number {
+  const d = padding - client;
+  const lo = Math.max(0, Math.ceil((d - 0.5) * zoom - 1e-3));
+  const hi = Math.floor((d + 0.5) * zoom + 1e-3);
+  if (hi < lo) return Math.max(0, Math.round(d * zoom)) / zoom;
+  if (hi === lo) return lo / zoom;
+  const near = hint > 0 ? Math.round((d * zoom) / hint) * hint : d * zoom;
+  return Math.min(hi, Math.max(lo, Math.round(near))) / zoom;
+}
+
+/** A `::-webkit-scrollbar` width or height in px, NaN for auto (no styled scrollbar). */
+const styledScrollbar = (el: Element, side: 'width' | 'height') => parseFloat(styleOf(el, '::-webkit-scrollbar')[side]);
+
+/**
+ * The room the scrollbars and their gutters take across and down, in the container's local
+ * lengths (the viewport's pixels for the root): see {@link thickness}. Its hint along each side: a
+ * styled scrollbar's thickness, unless scrollbar-width or scrollbar-color, which Chrome prefers,
+ * are set; else a classic scrollbar's: 11 for a thin one, the viewport's where it shows an
+ * unstyled one, or 15 (Chrome 159's on macOS, at any zoom).
+ */
+function scrollbarSpace(el: Element, padding: Rect, isRoot: boolean) {
+  const zoom = isRoot ? 1 : zoomOf(el);
+  const s = styleOf(el);
+  const standard = s.scrollbarWidth !== 'auto' || s.scrollbarColor !== 'auto';
+  const root = el.ownerDocument.documentElement;
+  const viewport = realmOf(el).innerWidth - root.clientWidth;
+  const classic =
+    s.scrollbarWidth === 'thin'
+      ? 11
+      : viewport > 0 && zoomOf(root) === 1 && isNaN(styledScrollbar(root, 'width'))
+        ? viewport
+        : 15;
+  const hint = (side: 'width' | 'height') => {
+    const styled = standard ? NaN : styledScrollbar(el, side);
+    return isNaN(styled) ? classic : styled * zoomOf(el);
+  };
   return {
-    across: Math.round(padding.right - padding.left - el.clientWidth),
-    down: Math.round(padding.bottom - padding.top - el.clientHeight),
+    across: thickness(padding.right - padding.left, el.clientWidth, zoom, hint('width')),
+    down: thickness(padding.bottom - padding.top, el.clientHeight, zoom, hint('height')),
   };
 }
+
+/** Of the gutters across a side `space` wide, the one at its start: none, half (both edges) or all. */
+const startGutter = (space: number, past: number) =>
+  [0, space / 2, space].reduce((a, b) => (Math.abs(b - past) < Math.abs(a - past) ? b : a));
 
 /**
  * Blink's PhysicalPaddingBoxRect: the padding box inside the scrollbars and the gutters kept for
@@ -231,15 +274,10 @@ function scrollbarSpace(el: Element, padding: Rect) {
  * past the border.
  */
 function insideScrollbars(el: Element, s: CSSStyleDeclaration, padding: Rect, isRoot: boolean): Rect {
-  const { across, down } = scrollbarSpace(el, padding);
+  const { across, down } = scrollbarSpace(el, padding, isRoot);
   const onLeft = isRoot ? viewportScrollbarOnLeft(el) : null;
-  const left =
-    onLeft === null
-      ? Math.min(across, Math.max(0, Math.round(el.clientLeft - px(s.borderLeftWidth))))
-      : onLeft
-        ? across
-        : 0;
-  const top = Math.min(down, Math.max(0, Math.round(el.clientTop - px(s.borderTopWidth))));
+  const left = onLeft === null ? startGutter(across, el.clientLeft - px(s.borderLeftWidth)) : onLeft ? across : 0;
+  const top = startGutter(down, el.clientTop - px(s.borderTopWidth));
   return {
     left: padding.left + left,
     top: padding.top + top,
@@ -269,7 +307,7 @@ function viewportScrollbarOnLeft(root: Element): boolean {
  * padding box is the viewport, its scrollbar where {@link viewportScrollbarOnLeft} says.
  */
 function scrollport(el: Element, s: CSSStyleDeclaration, padding: Rect, isRoot: boolean): Rect {
-  const { across, down } = scrollbarSpace(el, padding);
+  const { across, down } = scrollbarSpace(el, padding, isRoot);
   const bothEdges = /both-edges/.test(s.scrollbarGutter);
   // scrollbar-gutter is about the scrollbar across the inline axis: the vertical one in horizontal writing.
   const h = horizontal(s);
@@ -345,13 +383,17 @@ export function scrollSnapHighlight(el: Element, config: Protocol.Overlay.Scroll
     clip = scrollport(el, style, padding, false);
     scroll = { x: el.scrollLeft, y: el.scrollTop };
   }
+  // The local lengths are the container's unzoomed by its zoom, or the viewport's pixels for the
+  // root: computed lengths, unzoomed by their element's zoom, are scaled from that to these.
+  const zoom = isRoot ? 1 : zoomOf(el);
+  const paddingZoom = zoomOf(el) / zoom;
   const width = clip.right - clip.left;
   const height = clip.bottom - clip.top;
   const snapport = {
-    left: clip.left + length(style.scrollPaddingLeft, width),
-    top: clip.top + length(style.scrollPaddingTop, height),
-    right: clip.right - length(style.scrollPaddingRight, width),
-    bottom: clip.bottom - length(style.scrollPaddingBottom, height),
+    left: clip.left + length(style.scrollPaddingLeft, width, paddingZoom),
+    top: clip.top + length(style.scrollPaddingTop, height, paddingZoom),
+    right: clip.right - length(style.scrollPaddingRight, width, paddingZoom),
+    bottom: clip.bottom - length(style.scrollPaddingBottom, height, paddingZoom),
   };
   const toLocal = m.inverse();
   const borderBox = isRoot
@@ -365,6 +407,7 @@ export function scrollSnapHighlight(el: Element, config: Protocol.Overlay.Scroll
   const snapAreas = areas
     .map(area => {
       const a = styleOf(area);
+      const marginZoom = zoomOf(area) / zoom;
       const own = borderBoxToTop(area);
       const toContainer = toLocal.multiply(own.m);
       const corners = (
@@ -378,13 +421,13 @@ export function scrollSnapHighlight(el: Element, config: Protocol.Overlay.Scroll
       // In the container's content coordinates (not scrolled), rounded out to LayoutUnits (1/64 px), not
       // to whole pixels, by PhysicalRect::EnclosingRect; the scroll origin, a whole number, keeps any
       // fraction. Rounded to the nearest LayoutUnit here, so that a float error is not one more.
-      const xs = corners.map(p => layoutUnit(p.x + scroll.x));
-      const ys = corners.map(p => layoutUnit(p.y + scroll.y));
+      const xs = corners.map(p => layoutUnit((p.x + scroll.x) * zoom) / zoom);
+      const ys = corners.map(p => layoutUnit((p.y + scroll.y) * zoom) / zoom);
       const rect = {
-        left: Math.min(...xs) - px(a.scrollMarginLeft) - scroll.x,
-        top: Math.min(...ys) - px(a.scrollMarginTop) - scroll.y,
-        right: Math.max(...xs) + px(a.scrollMarginRight) - scroll.x,
-        bottom: Math.max(...ys) + px(a.scrollMarginBottom) - scroll.y,
+        left: Math.min(...xs) - px(a.scrollMarginLeft) * marginZoom - scroll.x,
+        top: Math.min(...ys) - px(a.scrollMarginTop) * marginZoom - scroll.y,
+        right: Math.max(...xs) + px(a.scrollMarginRight) * marginZoom - scroll.x,
+        bottom: Math.max(...ys) + px(a.scrollMarginBottom) * marginZoom - scroll.y,
       };
       const align = physicalAlign(a, style, {
         x: rect.right - rect.left > borderBox.right - borderBox.left,
