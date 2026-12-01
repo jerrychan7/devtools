@@ -499,6 +499,16 @@ test('the tool commands need Overlay.enable, as in Chrome', async () => {
               contentColor: red,
             }),
         ],
+        // The top frame's only picks the tool again, which needs no Overlay.enable
+        // (InspectorOverlayAgent::highlightFrame).
+        [
+          'highlightFrame of the top frame',
+          () =>
+            side.send('Overlay.highlightFrame', {
+              frameId: frameTree.frame.id,
+              contentColor: red,
+            }),
+        ],
         [
           'setInspectMode',
           () =>
