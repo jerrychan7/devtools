@@ -3,7 +3,8 @@
 // are, then the mandatory fields missing, by name.
 import { CdpError } from '../../core/session';
 
-type Type = 'int32' | 'double' | 'string' | 'boolean' | Shape | [Shape];
+/** `nodeId`: an int32, or one past it of a merged frame's nodes (core/frames/merged-frames.ts). */
+type Type = 'int32' | 'nodeId' | 'double' | 'string' | 'boolean' | Shape | [Shape];
 /** An object's fields: their types (`[Shape]` an array of such objects), and whether each may be left out. */
 export type Shape = { [field: string]: [Type, 'optional'?] };
 
@@ -23,8 +24,9 @@ export function deserialize(value: unknown, shape: Shape, path: string): void {
     const type = shape[name]?.[0];
     if (type === undefined) continue;
     const at = path ? `${path}.${name}` : name;
-    if (type === 'int32') {
-      if (!isInt32(field)) bad(at, 'BINDINGS: int32 value expected');
+    if (type === 'int32' || type === 'nodeId') {
+      const ok = type === 'int32' ? isInt32(field) : Number.isSafeInteger(field) && Number(field) >= -(2 ** 31);
+      if (!ok) bad(at, 'BINDINGS: int32 value expected');
     } else if (type === 'double') {
       if (typeof field !== 'number') bad(at, 'BINDINGS: double value expected');
     } else if (type === 'string') {
@@ -77,4 +79,42 @@ export function mandatory(params: object, name: string): void {
       -32602,
       `Failed to deserialize params.${name} - BINDINGS: mandatory field missing`
     );
+}
+
+/** Overlay.LineStyle. */
+const LINE_STYLE: Shape = { color: [RGBA, 'optional'], pattern: ['string', 'optional'] };
+/** Overlay.BoxStyle. */
+const BOX_STYLE: Shape = { fillColor: [RGBA, 'optional'], hatchColor: [RGBA, 'optional'] };
+
+/** Fields of `type`, all optional. */
+const optional = (type: Type, ...names: string[]): Shape =>
+  Object.fromEntries(names.map(name => [name, [type, 'optional']]));
+
+/** Each persistent overlay's config, as its set* command's list gives it (Overlay.*HighlightConfig). */
+export const OVERLAY_CONFIGS = {
+  grid: {
+    ...optional('boolean', 'showGridExtensionLines', 'showPositiveLineNumbers', 'showNegativeLineNumbers'),
+    ...optional('boolean', 'showAreaNames', 'showLineNames', 'showTrackSizes'),
+    ...optional('boolean', 'gridBorderDash', 'cellBorderDash', 'rowLineDash', 'columnLineDash'),
+    ...optional(RGBA, 'gridBorderColor', 'cellBorderColor', 'rowLineColor', 'columnLineColor', 'rowGapColor'),
+    ...optional(RGBA, 'rowHatchColor', 'columnGapColor', 'columnHatchColor', 'areaBorderColor', 'gridBackgroundColor'),
+  },
+  flex: {
+    ...optional(LINE_STYLE, 'containerBorder', 'lineSeparator', 'itemSeparator', 'crossAlignment'),
+    ...optional(BOX_STYLE, 'mainDistributedSpace', 'crossDistributedSpace', 'rowGapSpace', 'columnGapSpace'),
+  },
+  container: optional(LINE_STYLE, 'containerBorder', 'descendantBorder'),
+  snap: {
+    ...optional(LINE_STYLE, 'snapportBorder', 'snapAreaBorder'),
+    ...optional(RGBA, 'scrollMarginColor', 'scrollPaddingColor'),
+  },
+  isolated: optional(RGBA, 'resizerColor', 'resizerHandleColor', 'maskColor'),
+} satisfies Record<string, Shape>;
+
+/**
+ * Checks a persistent overlay's set* command as Chrome deserializes it: its list (`list`), each
+ * item's nodeId and config (`config`, of `shape`).
+ */
+export function checkOverlayList(params: object, list: string, config: string, shape: Shape): void {
+  deserialize(params, { [list]: [[{ nodeId: ['nodeId'], [config]: [shape] }]] }, '');
 }

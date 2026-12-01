@@ -131,6 +131,53 @@ test('errors match Chrome', async () => {
       s => s.send('Overlay.setShowHinge', JSON.parse('{"hingeConfig":{"rect":{"x":0,"y":0,"height":5}}}')),
     ],
     ['hinge off again', s => s.send('Overlay.setShowHinge', {})],
+    // The persistent overlays' lists, checked as Chrome deserializes them before any node is looked
+    // up: the list, each item's nodeId and config, and the config's fields (each item named by
+    // the list's path). Node 1 is the document.
+    ...(
+      [
+        ['setShowGridOverlays', 'gridNodeHighlightConfigs', 'gridHighlightConfig', '{"rowLineColor":{"r":1}}'],
+        [
+          'setShowFlexOverlays',
+          'flexNodeHighlightConfigs',
+          'flexContainerHighlightConfig',
+          '{"containerBorder":{"pattern":5}}',
+        ],
+        [
+          'setShowContainerQueryOverlays',
+          'containerQueryHighlightConfigs',
+          'containerQueryContainerHighlightConfig',
+          '{"containerBorder":{"color":"red"}}',
+        ],
+        [
+          'setShowScrollSnapOverlays',
+          'scrollSnapHighlightConfigs',
+          'scrollSnapContainerHighlightConfig',
+          '{"snapAreaBorder":5}',
+        ],
+        [
+          'setShowIsolatedElements',
+          'isolatedElementHighlightConfigs',
+          'isolationModeHighlightConfig',
+          '{"maskColor":"x"}',
+        ],
+      ] as const
+    ).flatMap(([command, list, config, badConfig]) =>
+      [
+        '{}',
+        `{"${list}":"x"}`,
+        `{"${list}":[5]}`,
+        `{"${list}":[{}]}`,
+        `{"${list}":[{"nodeId":"a","${config}":{}}]}`,
+        `{"${list}":[{"nodeId":1}]}`,
+        `{"${list}":[{"${config}":5,"nodeId":"a"}]}`,
+        `{"${list}":[{"nodeId":99999,"${config}":{}},{"nodeId":1,"${config}":[]}]}`,
+        `{"${list}":[{"nodeId":1,"${config}":${badConfig}}]}`,
+      ].map((params): [string, (side: Side) => Promise<unknown>] => [
+        `${command} ${params}`,
+        s => s.send(`Overlay.${command}` as 'Overlay.setShowGridOverlays', JSON.parse(params)),
+      ])
+    ),
     [
       'window controls on',
       s =>
@@ -613,5 +660,61 @@ test('highlightFrame and highlightNode draw as Chrome draws them', async () => {
     assert.equal(empty.missed, 0, `an empty config: ${empty.missed} pixels differ`);
   } finally {
     await p.page.close();
+  }
+});
+
+// An overlay whose data cannot be computed (here a page that broke getClientRects on its element)
+// is left out of the frame: the others are drawn, and still follow the page on the next frames.
+test('a persistent overlay that fails to compute leaves the others drawn, frame after frame', async () => {
+  assert.ok(env);
+  const page = await openPage(env, [], undefined, { testBundle: true });
+  try {
+    await page.page.evaluate(() => {
+      document.body.insertAdjacentHTML(
+        'beforeend',
+        `<div id=bad style="container-type:size;width:50px;height:50px"></div>
+        <div id=good style="container-type:size;width:60px;height:60px"></div>`
+      );
+      const bad = document.getElementById('bad');
+      if (bad)
+        bad.getClientRects = () => {
+          throw new Error('broken');
+        };
+    });
+    await page.ours.send('Overlay.enable');
+    const { root } = await page.ours.send('DOM.getDocument', { depth: -1 });
+    const id = async (selector: string) =>
+      (await page.ours.send('DOM.querySelector', { nodeId: root.nodeId, selector })).nodeId;
+    const config = { containerBorder: { color: { r: 255, g: 0, b: 0 } } };
+    await page.ours.send('Overlay.setShowContainerQueryOverlays', {
+      containerQueryHighlightConfigs: [
+        { nodeId: await id('#bad'), containerQueryContainerHighlightConfig: config },
+        { nodeId: await id('#good'), containerQueryContainerHighlightConfig: config },
+      ],
+    });
+    /** The width of the container drawn, once drawn. */
+    const drawnWidth = async () => {
+      for (let i = 0; i < 100; i++) {
+        const width = await page.page.evaluate(
+          () =>
+            new Promise<number | undefined>(r =>
+              requestAnimationFrame(() => {
+                const calls = window.__devtoolsAnywhereTest.overlay.drawnCalls() as [string, unknown][];
+                const data = calls[0]?.[1] as { containerBorder?: number[] } | undefined;
+                const path = data?.containerBorder;
+                r(calls.length === 1 && path ? Number(path[4]) - Number(path[1]) : undefined);
+              })
+            )
+        );
+        if (width !== undefined) return width;
+      }
+      throw new Error('nothing drawn');
+    };
+    assert.equal(await drawnWidth(), 60);
+    await page.page.evaluate(() => document.getElementById('good')?.style.setProperty('width', '90px'));
+    for (let i = 0; i < 100 && (await drawnWidth()) !== 90; i++);
+    assert.equal(await drawnWidth(), 90);
+  } finally {
+    await page.page.close();
   }
 });

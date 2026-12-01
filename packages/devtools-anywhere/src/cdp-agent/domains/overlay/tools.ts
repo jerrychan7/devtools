@@ -13,7 +13,7 @@ import { flexHighlight } from './highlights/flex';
 import { gridHighlight } from './highlights/grid';
 import { isolatedHighlight, resizeIsolated, type IsolatedHighlight, type ResizerType } from './highlights/isolated';
 import { scrollSnapHighlight } from './highlights/scroll-snap';
-import { deserialize, RECT, RGBA as RGBA_SHAPE, type Shape } from './params';
+import { checkOverlayList, deserialize, OVERLAY_CONFIGS, RECT, RGBA as RGBA_SHAPE, type Shape } from './params';
 import { cutoutHighlight, hingeHighlight } from './highlights/device';
 import { IsolationInput } from './isolation-input';
 import {
@@ -248,29 +248,42 @@ export function registerOverlayTools(
     }
   }
 
-  /** Each entry's data in the top viewport, null where there is none (yet). */
+  /**
+   * Each entry's data in the top viewport, null where there is none (yet), or where computing it
+   * failed: that entry is left out of this frame, the others and the next frames still drawn.
+   */
   function dataOf(kind: Kind, entries: Entry[], matrices: Map<number, DOMMatrixReadOnly | null>) {
     return entries.map((entry, i) => {
-      if ('el' in entry) {
-        if (!entry.el.isConnected) return null;
-        return kind === 'isolated'
-          ? isolatedHighlight(entry.el, entry.config as Protocol.Overlay.IsolationModeHighlightConfig, i)
-          : overlayData(ctx, kind, entry.el, entry.config);
+      try {
+        return entryData(kind, entry, i, matrices);
+      } catch {
+        // Not reported: the page's console, which DevTools shows, would get it on every frame.
+        return null;
       }
-      const remote = remotes.get(entry.ns);
-      const index = remote?.asked?.[kind].indexOf(entry) ?? -1;
-      const data = index < 0 ? null : remote?.reply?.[kind]?.[index];
-      if (!remote || data === null || data === undefined) return null;
-      let m = matrices.get(entry.ns);
-      if (m === undefined) {
-        m = remote.link.owner.isConnected ? ownerContentToTop(remote.link.owner) : null;
-        matrices.set(entry.ns, m);
-      }
-      if (!m) return null;
-      return kind === 'isolated'
-        ? { ...mapIsolated(data as IsolatedHighlight, m), highlightIndex: i }
-        : mapHighlight(data, m);
     });
+  }
+
+  /** An entry's data in the top viewport (its index `i` in its list), null where there is none (yet). */
+  function entryData(kind: Kind, entry: Entry, i: number, matrices: Map<number, DOMMatrixReadOnly | null>) {
+    if ('el' in entry) {
+      if (!entry.el.isConnected) return null;
+      return kind === 'isolated'
+        ? isolatedHighlight(entry.el, entry.config as Protocol.Overlay.IsolationModeHighlightConfig, i)
+        : overlayData(ctx, kind, entry.el, entry.config);
+    }
+    const remote = remotes.get(entry.ns);
+    const index = remote?.asked?.[kind].indexOf(entry) ?? -1;
+    const data = index < 0 ? null : remote?.reply?.[kind]?.[index];
+    if (!remote || data === null || data === undefined) return null;
+    let m = matrices.get(entry.ns);
+    if (m === undefined) {
+      m = remote.link.owner.isConnected ? ownerContentToTop(remote.link.owner) : null;
+      matrices.set(entry.ns, m);
+    }
+    if (!m) return null;
+    return kind === 'isolated'
+      ? { ...mapIsolated(data as IsolatedHighlight, m), highlightIndex: i }
+      : mapHighlight(data, m);
   }
 
   function draw() {
@@ -285,6 +298,8 @@ export function registerOverlayTools(
       device.draw([]);
       return;
     }
+    // The next frame first: whatever fails below, the overlays are still redrawn.
+    schedule();
     const calls: DrawCall[] = [];
     const matrices = new Map<number, DOMMatrixReadOnly | null>();
     // Grid, flex, scroll snap, then containers, as in Chrome: scroll snap's clearing of the paddings and border boxes clears
@@ -314,7 +329,6 @@ export function registerOverlayTools(
     if (hinge) deviceCalls.push(['drawHighlight', hingeHighlight(hinge)]);
     if (cutout) deviceCalls.push(['drawHighlight', cutoutHighlight(cutout)]);
     device.draw(deviceCalls);
-    schedule();
   }
 
   function schedule() {
@@ -391,37 +405,34 @@ export function registerOverlayTools(
   }
   ctx.session.onReset(clear);
 
-  const configs = <C extends { nodeId: number }>(list: C[], pick: (c: C) => object): NodeConfig[] =>
-    list.map(c => ({ nodeId: c.nodeId, config: pick(c) }));
+  /**
+   * A set* command's list, checked first as Chrome deserializes it: a config kept unchecked would
+   * throw on each redraw.
+   */
+  function configs(params: object, kind: Kind, list: string, config: string): NodeConfig[] {
+    checkOverlayList(params, list, config, OVERLAY_CONFIGS[kind]);
+    return (Reflect.get(params, list) as Record<string, unknown>[]).map(c => ({
+      nodeId: c['nodeId'] as number,
+      config: c[config] as object,
+    }));
+  }
 
   return {
     clear,
     commands: {
       setShowGridOverlays: (p: Protocol.Overlay.SetShowGridOverlaysRequest) =>
-        set(
-          'grid',
-          configs(p.gridNodeHighlightConfigs, c => c.gridHighlightConfig)
-        ),
+        set('grid', configs(p, 'grid', 'gridNodeHighlightConfigs', 'gridHighlightConfig')),
       setShowFlexOverlays: (p: Protocol.Overlay.SetShowFlexOverlaysRequest) =>
-        set(
-          'flex',
-          configs(p.flexNodeHighlightConfigs, c => c.flexContainerHighlightConfig)
-        ),
+        set('flex', configs(p, 'flex', 'flexNodeHighlightConfigs', 'flexContainerHighlightConfig')),
       setShowContainerQueryOverlays: (p: Protocol.Overlay.SetShowContainerQueryOverlaysRequest) =>
         set(
           'container',
-          configs(p.containerQueryHighlightConfigs, c => c.containerQueryContainerHighlightConfig)
+          configs(p, 'container', 'containerQueryHighlightConfigs', 'containerQueryContainerHighlightConfig')
         ),
       setShowScrollSnapOverlays: (p: Protocol.Overlay.SetShowScrollSnapOverlaysRequest) =>
-        set(
-          'snap',
-          configs(p.scrollSnapHighlightConfigs, c => c.scrollSnapContainerHighlightConfig)
-        ),
+        set('snap', configs(p, 'snap', 'scrollSnapHighlightConfigs', 'scrollSnapContainerHighlightConfig')),
       setShowIsolatedElements: (p: Protocol.Overlay.SetShowIsolatedElementsRequest) =>
-        set(
-          'isolated',
-          configs(p.isolatedElementHighlightConfigs, c => c.isolationModeHighlightConfig)
-        ),
+        set('isolated', configs(p, 'isolated', 'isolatedElementHighlightConfigs', 'isolationModeHighlightConfig')),
       setShowHinge(p: Protocol.Overlay.SetShowHingeRequest) {
         tools.hinge = p.hingeConfig && checkHinge(p.hingeConfig);
         schedule();
