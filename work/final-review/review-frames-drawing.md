@@ -2,7 +2,7 @@
 
 - 目标：修掉 2026-12-01 多角度审查在叠加层绘制层（overlay-drawing、overlay-top-layer、overlay-others）与 frames/embed（overlay-merged-frames、embed-cross-origin）代码里发现的问题
 - 验收：下列各条按实测处理完（修复配对照测试，或写进 limitations/roadmap，或判定不改并写明依据）；相关测试、lint、typecheck 通过
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：review-frames-drawing（worktree review-frames-drawing-b0d503）
 - 基准版本：Chrome 159.0.8154.13
 - 开始：2026-12-01　最后更新：2026-12-01
@@ -46,8 +46,34 @@ D12. `work/final-review/overlay-drawing.md`「进度」停在实现前；补实�
 
 另：各相关卡片（drawing、top-layer、others、merged-frames、embed-cross-origin）里的提交号换成 dev/0.6.0 上的哈希。
 
+## 处理结果
+
+提交号为本卡分支 claude/review-frames-drawing-b0d503 上的，合入 dev/0.6.0 后以合入后的为准（按标题对应）。
+
+- E1 修：链接后重发 embed 节点（Chrome 实测先 childNodeRemoved 再带 frameId 的 childNodeInserted）。4a334925
+- E2 修代码：未认出窗口防抖补发 ping（只观察顶层文档、退避、6 次不中停）；残余边界进 limitations。6377452a、6f1b73b5、13dac621
+- E3 修：命令到达时占号；失败还回且代号不复用，连续失败时按失败留下的代号隐藏。9faa4118、a7a79f47、f9875386、aebfb905
+- E4 修：并入 iframe 请求用 FAN_OUT_TIMEOUT；校验超时 set* 报错（Chrome 无此情形，写进 limitations）。87c1c8aa、85cece6d
+- E5 修：校验答复预填；预填后在途旧答复丢弃。44d383bf、49627a95
+- E6 修：实测 Chrome 的 baseSize、baseline 随 zoom 缩放，mainGap/crossGap 不缩放；原只缺 baseSize。3af3670b
+- E7 修：`image/svg+xml` embed 建 frame 计入候选；已有 frame 的 embed 改成不可加载后仍计入（Chrome 保留 frame，有 chrome: 钉测）；移除后插回同一父节点仍计入写进 limitations。66140bf1、56ba3ba3、94aa8804、7961a707
+- E8 修：不透明源 hello 先做信任检查；取舍（不受信的不改认定，同文档其他 embed 因此不链接）写进 limitations。37e7a2bb、13dac621
+- D1 修：渲染失败清 loading；keepOnTop 无根元素不抛。cce34b30
+- D2 修：实测触摸拖动不产生 mouse 事件、笔会；Chrome 把触摸 pointer 事件转给只听 mouse 的叠加层包，触摸不缩放。只有 mouse/pen 开始拖动。558bd25d
+- D3 修：TopLayer.onBack，放回后当场重画。c7c9302f
+- D4 修：顶层 frame 不查 enable（inspector_overlay_agent.cc:1206-1209）；CHANGELOG 同步。72520a44
+- D5 修：读绘制 iframe 自己的 navigator（Chrome 按编译平台，:1607-1615）。1adcdf17
+- D6 不改：实测 Chrome 159 不缓存失败的动态 import，重试有效；加锁定测试。d492a165
+- D7 修：悬停保留 iframe 画空；并入悬停同。11248037、2b858c45、a0e866d0
+- D8 修：帧循环与监听器改走 natives（nextFrame、listenNative），HUD 一并。f82fffe1、eec9ca72
+- D9 修：按作用域解析自由标识符，当前名单不变。参数默认值与函数体同作用域、import/export 不处理：打包后的 main.js 无此写法，判定不改。445d007d
+- D10 修：ba2730ab、5ceb6a5e。D11、D12 修：5ceb6a5e。
+- G2 不改：实测并入沙箱 frame 内的 iframe 继承沙箱、对子页跨源，场景不可达；缺的嵌套并入进 roadmap。dffc6969
+- 卡片哈希：五张 final-review 卡已换成 dev/0.6.0 上的哈希（5ceb6a5e、2d6c2fcf）。
+- 范围外：同源 frame 里的跨域 iframe/embed 推断链接不上、不透明源 embed 不并入 → embed-cross-origin 卡；页面自己 flex 的 zoom baseSize → review-geometry-grid-flex（已在 60f14240 修）；test-support/assets 超 20 文件 → f576e552。
+
 ## 进度
 
-- 下一步：逐条实测、写会失败的对照测试、修复
+- 下一步：用户最终审查
 - 卡住：无
-- 已完成：无
+- 已完成：E1–E8、D1–D12、G2 全部处理（见「处理结果」）；多角度复审至无问题；五张相关卡已同步
