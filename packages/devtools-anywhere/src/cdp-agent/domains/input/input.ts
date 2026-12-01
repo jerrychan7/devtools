@@ -113,8 +113,39 @@ export function registerInput({ session, frames }: Context) {
    * and the mouse's, which a tap's compatibility mouse events move alone.
    */
   const hovered: Record<Kind, Target[]> = { pointer: [], mouse: [] };
-  /** Each hovered target's ancestors when it was hovered, for when it is removed (see `boundary`). */
-  const ancestors = new WeakMap<Target, Node[]>();
+  /**
+   * What takes the place of a hovered target removed from its document since it was hovered (it
+   * or an ancestor, moves and putting it back included), measured in Chrome: the parent the
+   * outermost removed node had then. Kept from the hovered documents' mutations (see `watch`).
+   */
+  const replaced: Record<Kind, Map<Target, Target>> = { pointer: new Map(), mouse: new Map() };
+  const watchers = new Map<Document, MutationObserver>();
+
+  function removals(records: MutationRecord[]) {
+    for (const record of records)
+      for (const node of record.removedNodes)
+        for (const kind of ['pointer', 'mouse'] as const)
+          for (const target of hovered[kind]) {
+            const now = replaced[kind].get(target) ?? target;
+            if (node === now || node.contains(now)) replaced[kind].set(target, record.target as Target);
+          }
+  }
+
+  /** Watches the documents hovered now for removals, and only them. */
+  function watch() {
+    const docs = new Set([...hovered.pointer, ...hovered.mouse].map(documentOf));
+    for (const [doc, watcher] of watchers)
+      if (!docs.has(doc)) {
+        watcher.disconnect();
+        watchers.delete(doc);
+      }
+    for (const doc of docs) {
+      if (watchers.has(doc) || !doc.defaultView) continue;
+      const watcher = new doc.defaultView.MutationObserver(removals);
+      watcher.observe(doc, { childList: true, subtree: true });
+      watchers.set(doc, watcher);
+    }
+  }
   let pressed: Target | null = null;
   /** The iframe holding the document of the press, which a drag is captured to; null at the top. */
   let pressedFrame: Element | null = null;
@@ -281,25 +312,18 @@ export function registerInput({ session, frames }: Context) {
    * One kind's boundary events (the pointer's or the mouse's) in one document as its hovered
    * target goes from `before` to `now` (either missing where the mouse is out of that document):
    * out, leaves (from `before` out to what holds both, the document included when `now` is
-   * missing), over and enters (from there in to `now`). As measured in Chrome, a `before` removed
-   * from its document or moved elsewhere gets no out and is replaced by its nearest former ancestor
-   * still there, which the over then names as its related target, even when that is `now`.
+   * missing), over and enters (from there in to `now`). As measured in Chrome, a hovered target
+   * removed (`removed`: `before` is what took its place, see `replaced`) gets no out, and the over
+   * names what took its place as its related target, even when that is `now`.
    */
   function boundary(
     kind: Kind,
     before: Target | undefined,
     now: Target | undefined,
     p: MouseEventRequest,
-    buttons: number
+    buttons: number,
+    removed: boolean
   ) {
-    // Moved elsewhere counts as removed, as measured; what takes its place is an ancestor it had,
-    // still in the document it was in.
-    const was = before ? ancestors.get(before) : undefined;
-    const removed = !!before && !!was && (!before.isConnected || ancestry(before)[1] !== was[0]);
-    if (removed) {
-      const doc = was?.[was.length - 1];
-      before = was?.find(n => n.isConnected && documentOf(n) === doc) as Target | undefined;
-    }
     const from = before ? ancestry(before) : [];
     const to = now ? ancestry(now) : [];
     const shared = new Set(from.filter(n => to.includes(n)));
@@ -335,24 +359,35 @@ export function registerInput({ session, frames }: Context) {
     const sameDocument = (a: Target | undefined, b: Target | undefined) =>
       !!a && !!b && documentOf(a) === documentOf(b);
     /** Left documents first, the innermost first (`order` below 0), then from the top one in. */
-    const steps: { order: number; kind: Kind; before: Target | undefined; now: Target | undefined }[] = [];
+    const steps: {
+      order: number;
+      kind: Kind;
+      before: Target | undefined;
+      now: Target | undefined;
+      removed?: boolean;
+    }[] = [];
+    for (const watcher of watchers.values()) removals(watcher.takeRecords());
     for (const kind of pointer ? (['pointer', 'mouse'] as const) : (['mouse'] as const)) {
-      const was = hovered[kind];
+      const was = hovered[kind].map(target => replaced[kind].get(target) ?? target);
+      const removed = (d: number) => replaced[kind].has(hovered[kind][d] as Target);
       for (let d = was.length - 1; d >= 0; d--) {
         const left = was[d];
         if (!left || sameDocument(left, next[d])) break;
-        if (shown(documentOf(left))) steps.push({ order: -1 - d, kind, before: left, now: undefined });
+        if (shown(documentOf(left)))
+          steps.push({ order: -1 - d, kind, before: left, now: undefined, removed: removed(d) });
       }
       next.forEach((now, d) => {
         const before = sameDocument(was[d], now) ? was[d] : undefined;
-        if (before !== now) steps.push({ order: d, kind, before, now });
+        const gone = !!before && removed(d);
+        if (before !== now || gone) steps.push({ order: d, kind, before, now, removed: gone });
       });
       hovered[kind] = next;
+      replaced[kind].clear();
     }
     // Stable: in each document the pointer's before the mouse's.
     steps.sort((a, b) => a.order - b.order);
-    for (const step of steps) boundary(step.kind, step.before, step.now, p, buttons);
-    for (const target of next) ancestors.set(target, ancestry(target).slice(1));
+    for (const step of steps) boundary(step.kind, step.before, step.now, p, buttons, !!step.removed);
+    watch();
   }
 
   /** A wheel event, and the scroll unless cancelled; see {@link scrolled} for the answer. */
@@ -477,6 +512,7 @@ export function registerInput({ session, frames }: Context) {
       setPressed(target);
       // Measured: a touch starts the mouse's hover over, without events.
       hovered.mouse = [];
+      replaced.mouse.clear();
     } else if (touchStart && Math.hypot(p.x - touchStart.x, p.y - touchStart.y) > 10) {
       touchStart.moved = true;
     }
