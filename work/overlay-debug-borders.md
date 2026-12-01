@@ -2,7 +2,7 @@
 
 - 目标：`Overlay.setShowDebugBorders` 等 Rendering 面板用的 Overlay 命令与 Chrome 159 一致（至少不报「wasn't found」）
 - 验收：`overlay/overlay-rendering.conformance.test.ts` 对照 Chrome 159 全绿：前端 Rendering 面板发的 6 条 Overlay 命令都有应答，不再报「wasn't found」
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：overlay-debug-borders（overlay-debug-borders-9e5565）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
 - 开始：2026-12-01　最后更新：2026-12-01
@@ -29,7 +29,7 @@
 - 做错的代价：低
 - 推荐：A 实现（Chromium 内近似，其他浏览器开启时报不支持）；B 返回成功、记 roadmap 以后做；C 当作做不到报错
 - 实测与源码（159.0.8154.13）：区域是本帧所有偏移节点新旧可见矩形的并集，蓝色 alpha 60/255、无边框，50 个 HUD 帧内按整数步长淡出（`LayoutShiftTracker::SendLayoutShiftRectsToHud`、`DebugColors::LayoutShiftRectFillColor`、`kFadeSteps`）；输入后紧接着的偏移不画；Overlay.disable 恢复原调试状态（`InspectorOverlayAgent::disable`）；实测同源 iframe 里的偏移不画
-- 处理：已做（eb157b1c、8ff86b78）：顶层文档的 `layout-shift` 条目 sources 画成一条路径（重叠处只填一次），逐帧按 Chrome 的步长淡出；截图对照 Chrome 一致；没有该条目的浏览器开启时报不支持；sources 至多 5 个写进 limitations
+- 处理：已做（eb157b1c、8ff86b78、e69b3980、bc44bc6c）：顶层文档的 `layout-shift` 条目 sources 画成一条路径（重叠处只填一次），逐帧按 Chrome 的步长淡出；截图对照 Chrome 一致；没有该条目的浏览器开启时报不支持；sources 至多 5 个写进 limitations
 - 决定：A 实现近似绘制（用户 2026-12-01）
 
 ### setShowFPSCounter 未注册
@@ -39,7 +39,7 @@
 - 做错的代价：低
 - 推荐：C 当作做不到报错（核心是合成器的帧统计）；备选 A 用 rAF 画一个简化的帧率面板
 - 源码（159.0.8154.13）：`HeadsUpDisplayLayerImpl::DrawFrameThroughputDisplay`（196×91，背景 rgba(0,0,0,217/255)，标题 13px、数值 12px 绿、180 格帧图）、`FrameSorter::GetAverageThroughput`（fps = 正常帧占 180 格比例取整 ÷ 帧间隔），文字每 0.25s 更新；之后是 GPU raster、GPU memory 段
-- 处理：已做（5c093d0b、faf0e300）：只画 Frame Rate 段，帧来自 rAF（回调算呈现、错过的刷新间隔算丢弃），布局、颜色、公式照 Chrome；Overlay.disable 和重置时关闭；GPU 段与空闲页读数差异写进 limitations
+- 处理：已做（5c093d0b、faf0e300、3e2e3144）：只画 Frame Rate 段，帧来自 rAF（回调算呈现、错过的刷新间隔算丢弃），布局、颜色、公式照 Chrome；Overlay.disable 和重置时关闭；GPU 段与空闲页读数差异写进 limitations
 - 决定：A 用 rAF 画简化面板（用户 2026-12-01）
 
 ### 范围外：ui-entries 冒烟测试把内部域当成缺条目（2026-12-01 发现）
@@ -50,3 +50,9 @@
 - 推荐：由主会话在合入后单独修
 - 处理：待主会话决定
 - 决定：
+
+## 进度（2026-12-01）
+- 6 条命令全部有应答：4 条做不到（开启报错、关闭成功），布局偏移区域近似绘制，帧率面板简化绘制；对照测试 `overlay/overlay-rendering.conformance.test.ts` 6 项全绿
+- 去处：做不到与近似的差异 → `docs/limitations*.md`（rendering-emulation 节）；做了什么 → `CHANGELOG*.md`；决定与原因 → 各提交正文；没有推迟项，roadmap 不变
+- 复审：两轮多角度（正确性、生命周期、性能、文档、测试），返工后复审干净
+- 相关测试：overlay、overlay-tools、overlay-top-layer、overlay-device、dispatch 通过；ui-entries 冒烟一条失败，基线已有，见上「范围外」，交主会话
