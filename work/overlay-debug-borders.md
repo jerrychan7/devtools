@@ -1,8 +1,8 @@
 # overlay-debug-borders
 
 - 目标：`Overlay.setShowDebugBorders` 等 Rendering 面板用的 Overlay 命令与 Chrome 159 一致（至少不报「wasn't found」）
-- 验收：<待定>
-- 状态：进行中
+- 验收：`overlay/overlay-rendering.conformance.test.ts` 对照 Chrome 159 全绿：前端 Rendering 面板发的 6 条 Overlay 命令都有应答，不再报「wasn't found」
+- 状态：待拍板
 - 负责会话：overlay-debug-borders（overlay-debug-borders-9e5565）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
 - 开始：2026-12-01　最后更新：2026-12-01
@@ -18,5 +18,24 @@
 - 能否做、成本：能返回成功（页面画不出合成层边框，按「做不到、没做、部分能做」判断）；同类命令（setShowFPSCounter、setShowPaintRects、setShowLayoutShiftRegions、setShowScrollBottleneckRects、setShowWebVitals）一并核对
 - 做错的代价：低
 - 推荐：先列出 Rendering 面板发的全部命令，逐条实测
-- 处理：<待定>
+- 实测（Chrome 159.0.8154.13，无头）：前端只在 `OverlayModel#wireAgentToSettings` 发这 6 条：setShowPaintRects、setShowLayoutShiftRegions（参数 `result`），setShowAdHighlights、setShowDebugBorders、setShowFPSCounter、setShowScrollBottleneckRects（参数 `show`）。Chrome 在 Overlay.enable 之前也都返回成功；缺参数报 -32602「Failed to deserialize params.<名> - BINDINGS: mandatory field missing」，非布尔报「bool value expected」。setShowWebVitals 前端不再发送，不处理。
+- 处理：已做（55a77212、dc63be1c）：PaintRects、DebugBorders、AdHighlights、ScrollBottleneckRects 依据的是合成器才有的信息（重绘区域、合成层、广告标记、主线程滚动区域），做不到：开启报 -32000，关闭成功，参数错误与 Chrome 相同；写进 limitations
+- 决定：按推荐（可逆低成本）
+
+### setShowLayoutShiftRegions 未注册
+- Chrome：开启后，每次布局偏移在偏移区域闪一下蓝色（合成器 HUD 绘制）
+- 我们：报「wasn't found」
+- 能否做、成本：Chromium 系浏览器里 `PerformanceObserver({type: 'layout-shift'})` 能拿到每次偏移的 sources（最多 5 个节点的 previousRect/currentRect），可以在叠加层上画；路线 B 的 inspector_overlay 包不画这个，要自己画（约 100 行，含颜色与持续时间的实测）。sources 只有前 5 个、Firefox/Safari 没有这个条目，所以只是近似。
+- 做错的代价：低
+- 推荐：A 实现（Chromium 内近似，其他浏览器开启时报不支持）；B 返回成功、记 roadmap 以后做；C 当作做不到报错
+- 处理：待拍板
+- 决定：
+
+### setShowFPSCounter 未注册
+- Chrome：开启后在左上角显示「Frame Rendering Stats」面板：已呈现/丢弃/部分呈现帧的时间轴、帧率、GPU 光栅化状态、GPU 内存
+- 我们：报「wasn't found」
+- 能否做、成本：只能做一部分：用 requestAnimationFrame 能估主线程帧率，但呈现/丢弃帧来自合成器，GPU 状态和内存页面拿不到。按「核心效果做不到就算做不到」判断有争议：帧率能估，「帧渲染统计」本身拿不到
+- 做错的代价：低
+- 推荐：C 当作做不到报错（核心是合成器的帧统计）；备选 A 用 rAF 画一个简化的帧率面板
+- 处理：待拍板
 - 决定：
