@@ -3,13 +3,15 @@
 // drawLayoutFlexItemHighlight in a highlight).
 import type { Protocol } from 'devtools-protocol';
 import type { Box } from '../../../core/frames/geometry';
+import { zoomOf } from '../../../core/frames/geometry';
 import { styleOf } from '../../../core/realm';
 import { borderBoxToTop } from '../../dom/dom';
-import { convert, rectPath, type PathCommands } from './common';
+import { convert, laysOutItems, rectPath, type PathCommands } from './common';
 import {
+  columnBaseline,
   elementBaseline,
-  flatParent,
   flexChildren,
+  layoutParent,
   pseudoBaseline,
   textItem,
   toFrame,
@@ -18,13 +20,8 @@ import {
 
 const px = (value: string) => parseFloat(value) || 0;
 
-/**
- * Whether an element is a flex container to Chrome's overlay: not with `-webkit-box`, nor a replaced
- * element or a fieldset (whose anonymous content box would be the one) however it is displayed.
- */
-const isFlex = (el: Element, style: CSSStyleDeclaration) =>
-  /\bflex$/.test(style.display) &&
-  !/^(img|input|textarea|video|canvas|iframe|embed|object|fieldset)$/.test(el.localName);
+/** Whether an element is a flex container to Chrome's overlay: not with `-webkit-box`, nor one Blink lays out otherwise. */
+const isFlex = (el: Element, style: CSSStyleDeclaration) => /\bflex$/.test(style.display) && laysOutItems(el, 'flex');
 
 /** Whether a flex container's main axis is horizontal on the screen (before transforms). */
 const horizontalFlow = (style: CSSStyleDeclaration) =>
@@ -90,8 +87,16 @@ function layoutMatrix(
   return layout;
 }
 
-/** An HTML element's border box size from its used width and height, or null if unknown. */
-function exactSize(el: Element, s: CSSStyleDeclaration): { width: number; height: number } | null {
+/**
+ * An HTML element's border box size from its used width and height, finer than the whole pixels
+ * it is `measured` in; null if unknown, or if they tell another size (a content box's resolved
+ * width leaves out a scrollbar, say).
+ */
+function exactSize(
+  el: Element,
+  s: CSSStyleDeclaration,
+  measured: { width: number; height: number }
+): { width: number; height: number } | null {
   if (
     s.display === 'inline' ||
     !s.width.endsWith('px') ||
@@ -101,10 +106,11 @@ function exactSize(el: Element, s: CSSStyleDeclaration): { width: number; height
     return null;
   const border = s.boxSizing === 'border-box';
   const extra = (a: string, b: string, c: string, d: string) => (border ? 0 : px(a) + px(b) + px(c) + px(d));
-  return {
+  const size = {
     width: px(s.width) + extra(s.paddingLeft, s.paddingRight, s.borderLeftWidth, s.borderRightWidth),
     height: px(s.height) + extra(s.paddingTop, s.paddingBottom, s.borderTopWidth, s.borderBottomWidth),
   };
+  return Math.abs(size.width - measured.width) > 1 || Math.abs(size.height - measured.height) > 1 ? null : size;
 }
 
 /** The bounds of a path's points, mapped through `m`. */
@@ -152,8 +158,10 @@ export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContaine
   const sign = forward === reverse ? -1 : 1;
   // The cross axis likewise: the block direction for a row, the inline one for a column.
   const crossSign =
-    (row ? (wm === 'vertical-rl' || wm === 'sideways-rl' ? -1 : 1) : rtl === (wm === 'sideways-lr') ? -1 : 1) *
+    (row ? (wm === 'vertical-rl' || wm === 'sideways-rl' ? -1 : 1) : rtl !== (wm === 'sideways-lr') ? -1 : 1) *
     (style.flexWrap === 'wrap-reverse' ? -1 : 1);
+  // Baselines only for the overlay's cross alignment, the one part that draws them.
+  const baselines = !!config.crossAlignment?.color;
   // Blink's content box leaves out classic scrollbars: on the left for a right-to-left scroller
   // (clientLeft past the border), the rest on the right; at the bottom. Whole pixels both.
   const html = 'offsetWidth' in el && 'clientLeft' in el ? (el as HTMLElement) : null;
@@ -190,22 +198,26 @@ export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContaine
       const placed = borderBoxToTop(child.el);
       const placedAt = placed.m;
       // The exact border box: a transformed item's is measured in whole pixels (offsetWidth).
-      const { width, height } = exactSize(child.el, child.style) ?? placed;
+      const { width, height } = exactSize(child.el, child.style, placed) ?? placed;
       const m = layoutMatrix(placedAt, child.style, width, height, style.direction === 'rtl');
       const b = marginBox(child.style, width, height);
       const itemBorder = rectPath(m, b.left, b.top, b.right, b.bottom);
-      const baseline = row
-        ? elementBaseline(child.el, child.style, placedAt, width, height, alignmentOf(child.style, style))
-        : 0;
+      // In the layout's pixels, as Blink gives them: the item's unzoomed lengths times its zoom.
+      const z = zoomOf(child.el);
+      const baseline = !baselines
+        ? 0
+        : row
+          ? elementBaseline(child.el, child.style, placedAt, width, height, alignmentOf(child.style, style), z)
+          : columnBaseline(child.style, wm, rtl !== (style.flexWrap === 'wrap-reverse'), width, height) * z;
       return { child, itemBorder, local: boundsOf(itemBorder, toLocal), baseline };
     }
     if (child.kind === 'text') {
-      const item = textItem(style, child.rects, inFrame);
+      const item = textItem(style, el, child.rects, inFrame);
       if (!item) return { child, itemBorder: null, local: null, baseline: 0 };
       // Stretched across the line, as anonymous items are unless the container aligns them.
       const stretch = /^(normal|stretch)$/.test(style.alignItems.replace(/^(un)?safe /, ''));
       const local = single && stretch ? box(main(item.box), cross(content)) : item.box;
-      return { child, itemBorder: null, local, baseline: row ? item.baseline : 0 };
+      return { child, itemBorder: null, local, baseline: row && baselines ? item.baseline : 0 };
     }
     return { child, itemBorder: null, local: null, baseline: 0 };
   });
@@ -285,13 +297,14 @@ export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContaine
     const neighbor = prev?.local ?? next?.local;
     const line = single || !neighbor ? cross(content) : cross(neighbor);
     const alignment = alignmentOf(s, style);
-    const end = /^(flex-end|end|self-end)$/.test(alignment);
+    // A pseudo-element's flex-end reads as flow-end (Chrome 159, measured).
+    const end = /^(flex-end|flow-end|end|self-end)$/.test(alignment);
     const middle = alignment === 'center';
     const lineStart = crossSign > 0 ? line[0] : line[1] - breadth;
     const lineEnd = crossSign > 0 ? line[1] - breadth : line[0];
     const c0 = middle ? (line[0] + line[1] - breadth) / 2 : end ? lineEnd : lineStart;
     p.local = box(m, [c0, c0 + breadth]);
-    p.baseline = row ? pseudoBaseline(s, px(s.width), px(s.height)) : 0;
+    p.baseline = row && baselines ? pseudoBaseline(s, el, px(s.width), px(s.height)) : 0;
   });
 
   const lines: { itemBorder: PathCommands; baseline: number }[][] = [];
@@ -323,13 +336,6 @@ export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContaine
   };
 }
 
-/** The parent an element is laid out in: past `display: contents` ancestors. */
-function layoutParent(el: Element): Element | null {
-  let parent = flatParent(el);
-  while (parent && styleOf(parent).display === 'contents') parent = flatParent(parent);
-  return parent;
-}
-
 /**
  * A flex item's data, as Blink gives it to a highlight, or null for an element that is none: its
  * flex base size when the styles determine it (a length for `flex-basis`, or for the main size
@@ -351,7 +357,8 @@ export function flexItemHighlight(el: Element, config: Protocol.Overlay.FlexItem
   const baseSize = auto ? length(horizontal ? 'width' : 'height') : length('flex-basis');
   if (baseSize === null) return {};
   return {
-    baseSize,
+    // In the layout's pixels: the computed length times the item's zoom.
+    baseSize: baseSize * zoomOf(el),
     isHorizontalFlow: horizontal,
     flexItemHighlightConfig: convert(config),
     boxSizing: style.boxSizing === 'border-box' ? 'border' : 'content',

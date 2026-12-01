@@ -2,7 +2,7 @@
 // children, those of `display: contents` children included, runs of text (anonymous items) and the
 // ::before and ::after boxes; and each item's baseline, which Blink gives the overlay.
 import { type Box, frameToTop, unmapRects } from '../../../core/frames/geometry';
-import { isElement, isText, styleOf } from '../../../core/realm';
+import { isElement, isText, realmOf, styleOf } from '../../../core/realm';
 
 const px = (value: string) => parseFloat(value) || 0;
 
@@ -84,32 +84,51 @@ export function flatParent(el: Element): Element | null {
   return parent && 'host' in parent && isElement(parent.host as Node) ? (parent.host as Element) : null;
 }
 
-let context: OffscreenCanvasRenderingContext2D | null | undefined;
-/** Metrics by font: measured once each. */
-const fonts = new Map<string, { ascent: number; descent: number }>();
+/** The parent an element is laid out in: its flat tree parent, past `display: contents` ones. */
+export function layoutParent(el: Element): Element | null {
+  let parent = flatParent(el);
+  while (parent && styleOf(parent).display === 'contents') parent = flatParent(parent);
+  return parent;
+}
 
-/** A font's ascent and descent, rounded to whole pixels as Blink rounds them. */
-export function fontMetrics(style: CSSStyleDeclaration): { ascent: number; descent: number } {
-  context ??= typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1).getContext('2d') : null;
-  const size = px(style.fontSize);
+/** By realm: a canvas to measure fonts with, and the metrics by font, measured once each. */
+const measures = new WeakMap<
+  Window,
+  { context: OffscreenCanvasRenderingContext2D | null; fonts: Map<string, { ascent: number; descent: number }> }
+>();
+
+/**
+ * A font's ascent and descent, rounded to whole pixels as Blink rounds them; at `zoom` times its
+ * size. Measured in the realm of the node `of`, with its document's fonts.
+ */
+export function fontMetrics(style: CSSStyleDeclaration, of: Node, zoom = 1): { ascent: number; descent: number } {
+  const realm = realmOf(of);
+  let measure = measures.get(realm);
+  if (!measure) {
+    const Canvas = realm.OffscreenCanvas;
+    measure = { context: typeof Canvas === 'function' ? new Canvas(1, 1).getContext('2d') : null, fonts: new Map() };
+    measures.set(realm, measure);
+  }
+  const { context, fonts } = measure;
+  const size = px(style.fontSize) * zoom;
   if (!context) return { ascent: Math.round(size * 0.8), descent: Math.round(size * 0.2) };
-  const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const font = `${style.fontStyle} ${style.fontWeight} ${size}px ${style.fontFamily}`;
   let metrics = fonts.get(font);
   if (!metrics) {
     context.font = font;
     const m = context.measureText('');
     metrics = { ascent: Math.round(m.fontBoundingBoxAscent), descent: Math.round(m.fontBoundingBoxDescent) };
     if (fonts.size > 100) fonts.clear();
-    // Not kept while web fonts load: what is measured then may be a fallback's. The top page's
-    // fonts are meant: the OffscreenCanvas above measures in its realm, with its fonts.
-    if (document.fonts.status === 'loaded' && document.fonts.check(font)) fonts.set(font, metrics);
+    // Not kept while web fonts load: what is measured then may be a fallback's.
+    const loaded = realm.document.fonts;
+    if (loaded.status === 'loaded' && loaded.check(font)) fonts.set(font, metrics);
   }
   return metrics;
 }
 
 /** The height of a line of a block: its line-height, or the font's for `normal`. */
-export function lineHeight(style: CSSStyleDeclaration): number {
-  const { ascent, descent } = fontMetrics(style);
+export function lineHeight(style: CSSStyleDeclaration, of: Node): number {
+  const { ascent, descent } = fontMetrics(style, of);
   return style.lineHeight === 'normal' ? ascent + descent : px(style.lineHeight);
 }
 
@@ -127,7 +146,7 @@ export function toFrame(el: Element, m: DOMMatrix): DOMMatrix {
  * of its first text, the central one in vertical writing; at the bottom of an image or the like;
  * centered in a form control's content box; else synthesized from its border box.
  */
-function baselineIn(el: Element, m: DOMMatrix, width: number, height: number, last: boolean): number {
+function baselineIn(el: Element, m: DOMMatrix, width: number, height: number, last: boolean, z: number): number {
   const upright = !vertical(styleOf(el));
   const unmap = (rect: DOMRect): Box | undefined => unmapRects(m, [rect])?.[0];
   const find = (parent: Node): number | null => {
@@ -138,7 +157,7 @@ function baselineIn(el: Element, m: DOMMatrix, width: number, height: number, la
         const box = unmap((last ? rects[rects.length - 1] : rects[0]) ?? new DOMRect());
         if (!rects.length || !box || !node.parentElement) continue;
         if (!upright) return (box.left + box.right) / 2;
-        return box.top + fontMetrics(styleOf(node.parentElement)).ascent;
+        return box.top + fontMetrics(styleOf(node.parentElement), node, z).ascent;
       }
       if (!isElement(node)) continue;
       const style = styleOf(node);
@@ -153,44 +172,54 @@ function baselineIn(el: Element, m: DOMMatrix, width: number, height: number, la
       const box = unmap(node.getBoundingClientRect());
       if (!box) continue;
       if (!upright) return (box.left + box.right) / 2;
-      return replaced ? box.bottom + px(style.marginBottom) : controlBaseline(style, box.top, box.bottom - box.top);
+      return replaced
+        ? box.bottom + px(style.marginBottom) * z
+        : controlBaseline(style, node, box.top, box.bottom - box.top, z);
     }
     return null;
   };
   const style = styleOf(el);
-  const own = /^(input|textarea|select|button)$/.test(el.localName) ? controlBaseline(style, 0, height) : null;
+  const own = /^(input|textarea|select|button)$/.test(el.localName) ? controlBaseline(style, el, 0, height, z) : null;
   return own ?? find(el) ?? (upright ? height : width / 2);
 }
 
-/** A form control's baseline: its text's, centered in its content box. */
-function controlBaseline(style: CSSStyleDeclaration, top: number, height: number): number {
-  const before = px(style.borderTopWidth) + px(style.paddingTop);
-  const content = height - before - px(style.borderBottomWidth) - px(style.paddingBottom);
-  const { ascent, descent } = fontMetrics(style);
+/** A form control's baseline: its text's, centered in its content box (lengths `z` times the computed ones). */
+function controlBaseline(style: CSSStyleDeclaration, of: Node, top: number, height: number, z: number): number {
+  const before = (px(style.borderTopWidth) + px(style.paddingTop)) * z;
+  const content = height - before - (px(style.borderBottomWidth) + px(style.paddingBottom)) * z;
+  const { ascent, descent } = fontMetrics(style, of, z);
   return top + before + (content - ascent - descent) / 2 + ascent;
 }
 
 /**
  * An element item's baseline as Blink gives the overlay: from the block-start edge of its margin
- * box, rounded; for `last baseline` alignment, from its block-end edge.
+ * box, rounded; for `last baseline` alignment, from its block-end edge. In the layout's pixels:
+ * `m`, `width` and `height` are in its unzoomed lengths, which its zoom `z` scales.
  */
 export function elementBaseline(
   el: Element,
   style: CSSStyleDeclaration,
-  m: DOMMatrix,
-  width: number,
-  height: number,
-  alignment: string
+  unzoomed: DOMMatrix,
+  unzoomedWidth: number,
+  unzoomedHeight: number,
+  alignment: string,
+  z: number
 ): number {
+  const m = z === 1 ? unzoomed : unzoomed.scale(1 / z, 1 / z);
+  const [width, height] = [unzoomedWidth * z, unzoomedHeight * z];
+  const margin = (value: string) => px(value) * z;
   const last = alignment.includes('last');
-  const at = baselineIn(el, toFrame(el, m), width, height, last);
+  const at = baselineIn(el, toFrame(el, m), width, height, last, z);
   const rl = style.writingMode === 'vertical-rl' || style.writingMode === 'sideways-rl';
-  const fromStart = Math.round(
-    !vertical(style) ? at + px(style.marginTop) : rl ? width + px(style.marginRight) - at : at + px(style.marginLeft)
-  );
+  // Blink rounds the baseline in the content box, then adds the border and padding, which a zoom
+  // can leave fractional (measured).
+  const inset = (px(style.borderTopWidth) + px(style.paddingTop)) * z;
+  const fromStart = !vertical(style)
+    ? Math.round(at - inset) + inset + margin(style.marginTop)
+    : Math.round(rl ? width + margin(style.marginRight) - at : at + margin(style.marginLeft));
   const size = !vertical(style)
-    ? height + px(style.marginTop) + px(style.marginBottom)
-    : width + px(style.marginLeft) + px(style.marginRight);
+    ? height + margin(style.marginTop) + margin(style.marginBottom)
+    : width + margin(style.marginLeft) + margin(style.marginRight);
   return last ? size - fromStart : fromStart;
 }
 
@@ -201,14 +230,15 @@ export function elementBaseline(
  */
 export function textItem(
   style: CSSStyleDeclaration,
+  of: Node,
   rects: DOMRect[],
   m: DOMMatrix
 ): { box: Box; baseline: number } | null {
   const boxes = unmapRects(m, rects);
   const first = boxes?.[0];
   if (!boxes || !first) return null;
-  const { ascent, descent } = fontMetrics(style);
-  const leading = (lineHeight(style) - ascent - descent) / 2;
+  const { ascent, descent } = fontMetrics(style, of);
+  const leading = (lineHeight(style, of) - ascent - descent) / 2;
   const upright = !vertical(style);
   const box = {
     left: Math.min(...boxes.map(b => b.left)) - (upright ? 0 : leading),
@@ -229,13 +259,34 @@ export function textItem(
  * A ::before or ::after item's baseline: its first line's, as text of its font would sit in it,
  * synthesized from its border box when it has no content to show.
  */
-export function pseudoBaseline(style: CSSStyleDeclaration, width: number, height: number): number {
+export function pseudoBaseline(style: CSSStyleDeclaration, of: Node, width: number, height: number): number {
   const upright = !vertical(style);
   const empty = /^["']{2}$/.test(style.content);
   if (empty) return Math.round(upright ? px(style.marginTop) + height : px(style.marginLeft) + width / 2);
-  const { ascent, descent } = fontMetrics(style);
-  const line = lineHeight(style);
+  const { ascent, descent } = fontMetrics(style, of);
+  const line = lineHeight(style, of);
   if (!upright) return Math.round(px(style.marginLeft) + px(style.borderLeftWidth) + px(style.paddingLeft) + line / 2);
   const before = px(style.marginTop) + px(style.borderTopWidth) + px(style.paddingTop);
   return Math.round(before + (line - ascent - descent) / 2 + ascent);
+}
+
+/**
+ * An item's baseline in a column, as Blink gives the overlay (measured; it aligns none by it): from
+ * its margin box's cross-start edge, to its border box's left edge in horizontal writing (`fromEnd`
+ * when the cross axis runs right to left), to its middle in vertical writing, to its top or bottom
+ * edge in sideways writing. In its unzoomed lengths.
+ */
+export function columnBaseline(
+  style: CSSStyleDeclaration,
+  writingMode: string,
+  fromEnd: boolean,
+  width: number,
+  height: number
+): number {
+  // In Blink's LayoutUnits, of 1/64 px.
+  const units = (v: number) => Math.round(v * 64) / 64;
+  if (writingMode === 'sideways-lr') return units(px(style.marginBottom) + height);
+  if (writingMode === 'sideways-rl') return units(px(style.marginTop) + height);
+  if (writingMode !== 'horizontal-tb') return units(px(style.marginTop) + height / 2);
+  return units(fromEnd ? px(style.marginRight) + width : px(style.marginLeft));
 }

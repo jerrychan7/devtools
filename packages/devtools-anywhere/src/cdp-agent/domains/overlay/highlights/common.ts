@@ -6,6 +6,17 @@ import type { Protocol } from 'devtools-protocol';
 /** A path as Blink gives it: `['M', x, y, 'L', x, y, …, 'Z']`. */
 export type PathCommands = (string | number)[];
 
+/**
+ * Whether Blink can lay an element out as a flex or grid container to the overlay, whatever its
+ * `display` (measured): not a replaced element, an SVG element or a frameset; a fieldset (whose
+ * anonymous content box is laid out) only for the persistent grid overlay; a select for flex only.
+ */
+export const laysOutItems = (el: Element, kind: 'flex' | 'grid' | 'hovered grid') =>
+  el.namespaceURI !== 'http://www.w3.org/2000/svg' &&
+  !/^(img|input|textarea|video|audio|canvas|iframe|embed|object|progress|frameset)$/.test(el.localName) &&
+  !(kind !== 'grid' && el.localName === 'fieldset') &&
+  !(kind !== 'flex' && el.localName === 'select');
+
 /** A point mapped through a matrix, as `[x, y]`. */
 function map(m: DOMMatrixReadOnly, x: number, y: number): [number, number] {
   const p = m.transformPoint({ x, y });

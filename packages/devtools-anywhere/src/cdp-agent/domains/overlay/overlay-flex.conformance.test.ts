@@ -19,6 +19,9 @@ const PAGE = `<style>
   #pseudo::before { content: 'before'; margin-left: 4px } #pseudo::after { content: 'aft'; flex: 1 }
   #pseudo2::before { content: ''; width: 20px; height: 10px; align-self: center }
   #pseudo3::after { content: 'z'; width: 30px; order: -1 }
+  #col::before { content: ''; width: 20px; height: 10px; align-self: flex-start }
+  #col::after { content: ''; width: 30px; height: 10px; align-self: flex-end }
+  .c { flex-direction: column; align-items: baseline; height: 90px } .c > b { margin: 2px 7px 4px 3px; padding: 1px 2px 3px 5px; border: 1px solid }
 </style>
 <div id=base class=x style="align-items:baseline"><b style="font-size:30px;padding-top:7px">A</b><b
   style="margin-top:9px">b</b><b style="width:30px;height:30px"></b><b style="font:30px/normal serif">C</b><b
@@ -54,7 +57,20 @@ const PAGE = `<style>
 <div id=items class=x style="height:60px"><b id=basis style="flex:1 1 50px">1</b><b id=width
   style="width:70px;padding:5px;border:2px solid">2</b><b id=border style="box-sizing:border-box;flex:0 0 80px;padding:6px">3</b><b
   id=content>c</b><b id=percent style="flex:1">p</b><b id=em style="width:calc(10px + 2em)">e</b><div id=gridItem style="display:grid;grid-template-columns:20px 20px;gap:4px;flex:0 0 60px;border:2px solid"><i>a</i><i>b</i></div><div id=both class=x
-  style="flex:0 0 60px">n</div></div>`;
+  style="flex:0 0 60px">n</div></div>
+<div class=x style="zoom:2;height:50px"><b id=zbasis style="flex:0 0 30px">a</b><b id=zwidth style="width:20px;padding:2px">b</b></div>
+<div id=gaps class=x style="flex-wrap:wrap;column-gap:10%;row-gap:calc(5px + 2%);height:100px"><b style="width:100px">a</b><b style="width:100px">b</b><b style="width:100px">c</b></div>
+<div id=gaps2 class=x style="flex-wrap:wrap;column-gap:2em;row-gap:12%"><b style="width:100px">a</b><b style="width:100px">b</b><b style="width:100px">c</b></div>
+<div id=zoomed class=x style="zoom:1.5;gap:4px 6px;align-items:baseline;flex-wrap:wrap;width:100px"><b>a</b><b style="font-size:30px;padding-top:3px">b</b><b style="width:60px">c</b></div>
+<div id=col class=x style="flex-direction:column;height:80px"><b>m</b></div>
+<div id=colrtl class=x style="flex-direction:column;height:80px;direction:rtl"><b>m</b></div>
+<div id=colb class="x c"><b>m</b><b style="font-size:30px">n</b></div>
+<div id=colbr class="x c" style="direction:rtl"><b>m</b></div>
+<div id=colbw class="x c" style="flex-wrap:wrap-reverse"><b>m</b></div>
+<div id=colv class="x c" style="writing-mode:vertical-rl;width:200px;height:auto"><b>m</b></div>
+<div id=colvr class="x c" style="writing-mode:vertical-lr;direction:rtl;width:200px;height:auto"><b>m</b></div>
+<svg id=svg style="display:flex;width:50px;height:20px"><rect width=10 height=10 /></svg><progress id=progress style="display:flex"></progress><audio id=audio controls style="display:flex"></audio><meter id=meter style="display:flex"></meter>
+<details id=details open style="display:flex"><summary>s</summary><b>x</b></details>`;
 
 setUpAndTearDown(
   async () => {
@@ -90,7 +106,11 @@ async function nodeId(side: Side, id: string): Promise<number> {
 }
 
 const red = { r: 255, g: 0, b: 0, a: 1 };
-const FLEX: Protocol.Overlay.FlexContainerHighlightConfig = { containerBorder: { color: red, pattern: 'dashed' } };
+// With the cross alignment drawn: the baselines are worked out only for it.
+const FLEX: Protocol.Overlay.FlexContainerHighlightConfig = {
+  containerBorder: { color: red, pattern: 'dashed' },
+  crossAlignment: { color: red },
+};
 
 /** Chrome's highlight data for a node: its flexInfo and flexItemInfo. */
 async function chromeData(id: string) {
@@ -188,6 +208,14 @@ for (const [id, what, step] of [
   // A transformed item is placed from whole-pixel offsets: within half a pixel.
   ['moved', 'baselines and lines of moved items: percentages, 3D, rotations', 0.5],
   ['host', "a shadow tree's children and a slot's assigned ones", 0.1],
+  ['zoomed', 'baselines under zoom', 0.1],
+  ['col', '::before and ::after aligned to either side of a column', 1],
+  ['colrtl', '::before aligned to the start of a right-to-left column', 1],
+  ['colb', "a column's baselines: the left border edge's", 0.1],
+  ['colbr', "a column's baselines right to left: from the right", 0.1],
+  ['colbw', "a column's baselines over wrap-reverse lines: from the right", 0.1],
+  ['colv', "a vertical column's baselines: the border box's middle", 1],
+  ['colvr', "a vertical column's baselines right to left: still from the top", 1],
 ] as const) {
   test(`the flex data is Blink's: ${what} (#${id})`, async () => {
     const chrome = await chromeData(id);
@@ -203,18 +231,44 @@ test('-webkit-box is no flex container, as in Chrome', async () => {
   assert.equal((await ourData('webkit')).flex, undefined);
 });
 
-for (const id of ['img', 'input', 'textarea', 'video', 'canvas', 'fieldset', 'scroll'])
+test("the gaps are Blink's: a percentage's number, 0 for calc() with one, unzoomed", async () => {
+  for (const id of ['gaps', 'gaps2', 'zoomed']) {
+    const chrome = await chromeData(id);
+    const ours = await ourData(id);
+    assert.deepEqual(
+      [ours.flex?.['mainGap'], ours.flex?.['crossGap']],
+      [chrome.flex?.['mainGap'], chrome.flex?.['crossGap']],
+      id
+    );
+  }
+});
+
+for (const id of [
+  'img',
+  'input',
+  'textarea',
+  'video',
+  'canvas',
+  'fieldset',
+  'scroll',
+  'svg',
+  'progress',
+  'audio',
+  'meter',
+  'details',
+])
   test(`a flex container is one as in Chrome (#${id})`, async () => {
     const chrome = await chromeData(id);
     const ours = await ourData(id);
     assert.equal(!!ours.flex, !!chrome.flex, 'whether it is one');
-    if (!chrome.flex || !ours.flex) return;
+    // Their items are in a user agent shadow tree, out of the page's reach (limitations).
+    if (!chrome.flex || !ours.flex || id === 'meter' || id === 'details') return;
     assert.deepEqual(round(ours.flex['containerBorder'], 0.1), round(chrome.flex['containerBorder'], 0.1));
     assert.deepEqual(lines(ours.flex, 0.1), lines(chrome.flex, 0.1));
   });
 
 test("a flex item's base size is Blink's: given by the styles, or {} when its content gives it", async () => {
-  for (const id of ['basis', 'width', 'border', 'content', 'percent', 'em', 'both', 'slotted']) {
+  for (const id of ['basis', 'width', 'border', 'content', 'percent', 'em', 'both', 'slotted', 'zbasis', 'zwidth']) {
     const chrome = await chromeData(id);
     const ours = await ourData(id);
     const pick = (item: Record<string, unknown> | undefined) => {
@@ -303,13 +357,15 @@ test("a scroller's flex container box leaves out its classic scrollbars, as in C
             (extra, i) =>
               `<div id=s${i} style="display:flex;overflow:scroll;width:200px;height:60px;margin:8px;border:3px solid;padding:4px;${extra}"><b style="flex:none;width:300px;height:100px">x</b><b style="flex:none;width:20px">y</b></div>`
           )
-          .join('')
+          .join('') +
+          // Scrolling items: a content box's computed width leaves out the scrollbar.
+          '<div id=s3 style="display:flex;width:300px"><b style="width:100px;height:40px;padding:3px;border:2px solid;overflow:scroll">x</b><b style="box-sizing:border-box;width:100px;height:40px;padding:3px;overflow:scroll">y</b></div>'
       )
     );
     await page.chrome.send('DOM.enable');
     await page.chrome.send('Overlay.enable');
     await page.ours.send('Overlay.enable');
-    for (const id of ['s0', 's1', 's2']) {
+    for (const id of ['s0', 's1', 's2', 's3']) {
       const { root: chromeRoot } = await page.chrome.send('DOM.getDocument', { depth: -1 });
       const { root: ourRoot } = await page.ours.send('DOM.getDocument', { depth: -1 });
       const find = (n: Protocol.DOM.Node): number | undefined => {
