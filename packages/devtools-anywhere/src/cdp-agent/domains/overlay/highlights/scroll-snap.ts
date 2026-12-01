@@ -10,12 +10,45 @@ import { hasBox } from './container-query';
 
 type Rect = { left: number; top: number; right: number; bottom: number };
 
-/** A length of scroll-padding in px: a percentage of `size`, a calc() of px and %, 0 for auto. */
+/**
+ * A computed length of scroll-padding in px, never negative: px, a percentage of `size`, or a math
+ * function of them (calc(), min(), max(), clamp(), as computed values serialize them); 0 for auto
+ * or what is not understood.
+ */
 function length(value: string, size: number): number {
-  let sum = 0;
-  for (const [, sign, n, unit] of value.matchAll(/([+-]?)\s*(\d*\.?\d+(?:e[+-]?\d+)?)(px|%)/gi))
-    sum += (sign === '-' ? -1 : 1) * Number(n) * (unit === '%' ? size / 100 : 1);
-  return sum;
+  const tokens = value.match(/[a-z-]+\(|-?(?:\d*\.)?\d+(?:e[+-]?\d+)?(?:px|%)?|[-+*/(),]/gi) ?? [];
+  let i = 0;
+  const sum = (): number => {
+    let v = product();
+    while (tokens[i] === '+' || tokens[i] === '-') v += tokens[i++] === '+' ? product() : -product();
+    return v;
+  };
+  const product = (): number => {
+    let v = operand();
+    while (tokens[i] === '*' || tokens[i] === '/') v = tokens[i++] === '*' ? v * operand() : v / operand();
+    return v;
+  };
+  const operand = (): number => {
+    const token = tokens[i++] ?? '';
+    if (token === '(' || token.endsWith('(')) {
+      const name = token.slice(0, -1).toLowerCase();
+      const args = [sum()];
+      while (tokens[i] === ',') {
+        i++;
+        args.push(sum());
+      }
+      if (tokens[i++] !== ')') return NaN;
+      const [first = NaN, middle = NaN, last = NaN] = args;
+      if (name === 'min') return Math.min(...args);
+      if (name === 'max') return Math.max(...args);
+      if (name === 'clamp' && args.length === 3) return Math.max(first, Math.min(middle, last));
+      return (name === '' || name === 'calc') && args.length === 1 ? first : NaN;
+    }
+    const n = parseFloat(token);
+    return token.endsWith('%') ? (n * size) / 100 : n;
+  };
+  const v = sum();
+  return i === tokens.length && v > 0 ? v : 0;
 }
 
 const px = (value: string) => parseFloat(value) || 0;
