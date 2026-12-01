@@ -18,7 +18,8 @@ import {
   registerMergedHighlights,
 } from './merged';
 import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
-import { mandatory } from './params';
+import { bool, mandatory } from './params';
+import { layoutShiftRegions, layoutShiftsObservable } from './layout-shifts';
 import { frameAccessibility, frameHighlightCall, type FrameHighlight } from './highlights/frame';
 import type { AccessibilityLoader } from '../accessibility/accessibility';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
@@ -429,6 +430,8 @@ export function registerOverlay(
   });
   let stopInspect: (() => void) | null = null;
   const showViewportSize = viewportSizeOnResize(() => endWindowControls());
+  const showLayoutShifts = layoutShiftRegions(Z_INDEX);
+  session.onReset(() => showLayoutShifts(false));
   // Isolation's holes clear the highlight under them, which Chrome draws on the same canvas first.
   const overlayTools = registerOverlayTools(ctx, Z_INDEX, loadInspectorOverlay, holes => {
     highlighter.clip(holes);
@@ -640,6 +643,8 @@ export function registerOverlay(
       stopInspect?.();
       highlighter.hide();
       showViewportSize(false);
+      // Chrome puts the layer tree's debug state back as it was before the agent.
+      showLayoutShifts(false);
       overlayTools.clear();
       endWindowControls();
     },
@@ -673,6 +678,14 @@ export function registerOverlay(
           false
         );
       });
+    },
+
+    /** Flashes where layout shifted, as Chrome's compositor does; before Overlay.enable too. */
+    setShowLayoutShiftRegions(params: Protocol.Overlay.SetShowLayoutShiftRegionsRequest) {
+      const show = bool(params, 'result');
+      if (show && !layoutShiftsObservable())
+        throw new CdpError('Not supported in the page: the browser does not report layout shifts');
+      showLayoutShifts(show);
     },
 
     setShowViewportSizeOnResize: (params: Protocol.Overlay.SetShowViewportSizeOnResizeRequest) =>

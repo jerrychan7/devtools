@@ -2,6 +2,7 @@ import type { Protocol } from 'devtools-protocol';
 import type { ProtocolMapping } from 'devtools-protocol/types/protocol-mapping';
 import { mergedFrames } from '../core/frames/merged-frames';
 import { CdpError, type CdpSession } from '../core/session';
+import { bool } from './overlay/params';
 
 type Command = keyof ProtocolMapping.Commands;
 type DomainOf<C> = C extends `${infer D}.${string}` ? D : never;
@@ -65,18 +66,6 @@ const BROWSER_DRAWN: Record<string, [string, string]> = {
   setShowScrollBottleneckRects: ['show', 'what scrolls on the main thread is known to the browser only'],
 };
 
-/** A mandatory boolean parameter, checked with the errors of Chrome's bindings. */
-function bool(params: Record<string, unknown>, name: string): boolean {
-  const value = params[name];
-  if (value === undefined || typeof value !== 'boolean')
-    throw new CdpError(
-      'Invalid parameters',
-      -32602,
-      `Failed to deserialize params.${name} - BINDINGS: ${value === undefined ? 'mandatory field missing' : 'bool value expected'}`
-    );
-  return value;
-}
-
 // What emulation applies to the page's documents applies to its merged sandboxed iframes' too, as
 // in Chrome, where they are in the page's target: their agents get it as well. The device metrics
 // are the page's alone (its viewport), as the shell's size is.
@@ -108,7 +97,7 @@ export function registerStubs(session: CdpSession) {
     Object.fromEntries(
       Object.entries(BROWSER_DRAWN).map(([method, [name, why]]) => [
         method,
-        (params: Record<string, unknown>) => {
+        (params: object) => {
           if (bool(params, name)) throw new CdpError(`Not supported in the page: ${why}`);
         },
       ])

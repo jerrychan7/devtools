@@ -48,6 +48,18 @@ export const RGBA: Shape = {
   a: ['double', 'optional'],
 };
 
+/** A command's mandatory boolean parameter, checked with the errors of Chrome's bindings. */
+export function bool(params: object, name: string): boolean {
+  const value: unknown = Reflect.get(params, name);
+  if (typeof value !== 'boolean')
+    throw new CdpError(
+      'Invalid parameters',
+      -32602,
+      `Failed to deserialize params.${name} - BINDINGS: ${value === undefined ? 'mandatory field missing' : 'bool value expected'}`
+    );
+  return value;
+}
+
 /** Throws Chrome's -32602 for a command's mandatory parameter left out. */
 export function mandatory(params: object, name: string): void {
   if (Reflect.get(params, name) === undefined)

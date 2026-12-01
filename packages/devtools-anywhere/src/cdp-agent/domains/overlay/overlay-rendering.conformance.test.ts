@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { decodePng, type Pixels } from '../../../../test-support/png-pixels.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -48,10 +49,11 @@ async function answer(run: () => Promise<unknown>): Promise<unknown> {
   }
 }
 
-// The Rendering panel's switches (OverlayModel#wireAgentToSettings): paint flashing, ad
-// highlights, layer borders and scrolling performance issues.
+// The Rendering panel's switches (OverlayModel#wireAgentToSettings): paint flashing, layout shift
+// regions, ad highlights, layer borders and scrolling performance issues.
 const COMMANDS = [
   ['Overlay.setShowPaintRects', 'result'],
+  ['Overlay.setShowLayoutShiftRegions', 'result'],
   ['Overlay.setShowAdHighlights', 'show'],
   ['Overlay.setShowDebugBorders', 'show'],
   ['Overlay.setShowScrollBottleneckRects', 'show'],
@@ -98,3 +100,99 @@ test('the Rendering panel commands answer as in Chrome, those the page cannot dr
     expected[`${method} on`] = { error: `Not supported in the page: ${why}` };
   assert.deepEqual(await answers(oursWithData()), expected);
 });
+
+const shot = async (): Promise<Pixels> => decodePng(new Uint8Array(await t.page.screenshot({ type: 'png' })));
+const pixel = (p: Pixels, [x = 0, y = 0]: number[]) => {
+  const at = (y * p.width + x) * 4;
+  return [...p.data.subarray(at, at + 3)];
+};
+
+/** A grey box 100x50 at the top left of `doc`, under an empty div that grows by 40px to shift it. */
+const BOX = '<div id=gap></div><div id=box style="width:100px;height:50px;background:#ccc"></div>';
+
+/**
+ * Shifts the box down (in the top document, or in an iframe 200px to the right), then screenshots
+ * the points given, three times in a row and once the flash is over (Chrome fades it over 50 frames).
+ */
+async function shift(side: Side, inFrame: boolean, points: number[][]) {
+  await t.page.evaluate(
+    (box, inFrame) => {
+      document.body.style.cssText = 'margin:0;background:white';
+      if (!inFrame) {
+        document.body.innerHTML = box;
+        return;
+      }
+      document.body.innerHTML =
+        '<iframe style="position:absolute;left:200px;top:0;border:0;width:200px;height:150px"></iframe>';
+      const frame = document.querySelector('iframe') as HTMLIFrameElement;
+      const loaded = new Promise(r => frame.addEventListener('load', r, { once: true }));
+      frame.srcdoc = `<body style="margin:0;background:white">${box}`;
+      return loaded;
+    },
+    BOX,
+    inFrame
+  );
+  await new Promise(r => setTimeout(r, 300));
+  await side.send('Overlay.setShowLayoutShiftRegions', { result: true });
+  await t.page.evaluate(inFrame => {
+    const doc = inFrame ? (document.querySelector('iframe')?.contentDocument ?? document) : document;
+    (doc.getElementById('gap') as HTMLElement).style.height = '40px';
+  }, inFrame);
+  const shots: number[][][] = [];
+  for (let i = 0; i < 3; i++) {
+    const p = await shot();
+    shots.push(points.map(point => pixel(p, point)));
+  }
+  await new Promise(r => setTimeout(r, 2000));
+  const p = await shot();
+  shots.push(points.map(point => pixel(p, point)));
+  await side.send('Overlay.setShowLayoutShiftRegions', { result: false });
+  return shots;
+}
+
+/** Whether two shots' pixels are within `tolerance` of each other in every channel. */
+const close = (a: number[][][], b: number[][][], tolerance: number) =>
+  a.every((shot, i) => shot.every((px, j) => px.every((c, k) => Math.abs(c - (b[i]?.[j]?.[k] ?? -999)) <= tolerance)));
+
+for (const inFrame of [false, true])
+  test(`layout shift regions flash blue where the layout shifted, as in Chrome${inFrame ? ", not an iframe's" : ''}`, async () => {
+    const dx = inFrame ? 200 : 0;
+    // In the old rect only, in the new rect (the box now), and beside both.
+    const points = [
+      [dx + 50, 10],
+      [dx + 50, 80],
+      [dx + 150, 10],
+    ];
+    const chrome = await shift(t.chrome, inFrame, points);
+    // Gone after: the box is in its new place only.
+    const after = [
+      [255, 255, 255],
+      [204, 204, 204],
+      [255, 255, 255],
+    ];
+    assert.deepEqual(chrome[3], after);
+    if (inFrame) {
+      // Chrome does not show an iframe's shifts.
+      assert.deepEqual(chrome, [after, after, after, after]);
+    } else {
+      // Chrome's blue, alpha 60/255 at first (a frame or so of fading later when screenshot), over
+      // white and the grey box; none beside.
+      assert.ok(
+        close(
+          [chrome[0] ?? []],
+          [
+            [
+              [198, 198, 255],
+              [158, 158, 215],
+              [255, 255, 255],
+            ],
+          ],
+          8
+        ),
+        JSON.stringify(chrome)
+      );
+    }
+    const ours = await shift(t.ours, inFrame, points);
+    // The fade is counted in frames, which our screenshots and Chrome's catch a frame or so apart.
+    assert.ok(close(ours, chrome, 8), JSON.stringify({ ours, chrome }));
+  });
