@@ -128,7 +128,8 @@ export function registerInput({ session, frames }: Context) {
         for (const kind of ['pointer', 'mouse'] as const)
           for (const target of hovered[kind]) {
             const now = replaced[kind].get(target) ?? target;
-            if (node === now || node.contains(now))
+            // Out of shadow trees too: a host removed takes the hovered element in its tree.
+            if (ancestry(now).includes(node))
               replaced[kind].set(
                 target,
                 // Out of a shadow root: its host takes the place, as in Chrome.
@@ -646,11 +647,14 @@ export function registerInput({ session, frames }: Context) {
   }
 
   function focus(target: Target) {
-    const focusable =
-      isElement(target) &&
-      target.closest<HTMLElement>(
-        'a[href], button, input, select, textarea, summary, [tabindex], [contenteditable=""], [contenteditable="true"]'
-      );
+    // Up out of shadow trees to their hosts, as Chrome focuses a focusable host (measured).
+    const focusable = ancestry(target).find(
+      (n): n is HTMLElement =>
+        isHtmlElement(n) &&
+        n.matches(
+          'a[href], button, input, select, textarea, summary, [tabindex], [contenteditable=""], [contenteditable="true"]'
+        )
+    );
     if (focusable) focusable.focus();
     else {
       const active = documentOf(target).activeElement;
