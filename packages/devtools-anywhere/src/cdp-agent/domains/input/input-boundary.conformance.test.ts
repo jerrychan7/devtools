@@ -28,54 +28,63 @@ const RECORDED = [
   'auxclick',
   'contextmenu',
   'wheel',
+  'touchstart',
+  'touchend',
 ];
+
+/**
+ * Puts #box, #inner and the same-origin #frame (with #frame-box and #frame-inner) at the top of
+ * the page, in place of any earlier ones, recording the events of the page and of the iframe's.
+ */
+const build = () =>
+  t.page.evaluate(RECORDED => {
+    document.getElementById('box')?.remove();
+    document.body.insertAdjacentHTML(
+      'afterbegin',
+      `<div id="box" style="position: fixed; inset: 0; z-index: 1">
+        <div id="inner" style="position: absolute; left: 100px; top: 100px; width: 100px; height: 100px"></div>
+        <iframe id="frame" style="position: absolute; left: 250px; top: 250px; width: 200px; height: 200px; border: 0"></iframe>
+      </div>`
+    );
+    const events = (window.__inputEvents ??= []);
+    /** `#id`, the tag name, `document` or `null`; `frame:` before what is in the iframe. */
+    const name = (node: EventTarget | null) => {
+      if (!node || !('nodeType' in node)) return String(node);
+      const n = node as Node;
+      const own = n.nodeType === 9 ? 'document' : (n as Element).id || n.nodeName.toLowerCase();
+      return (n.ownerDocument ?? n) === document ? own : `frame:${own}`;
+    };
+    // Enter and leave on the document: Chrome sends them only to a document with listeners for
+    // them, which listeners on its window are not.
+    const record = (win: Window) => {
+      for (const type of RECORDED)
+        (/enter|leave/.test(type) ? win.document : win).addEventListener(
+          type,
+          e => {
+            const m = e as MouseEvent;
+            events.push(`${type} ${name(e.target)} < ${name(m.relatedTarget)} ${m.clientX},${m.clientY} ${m.buttons}`);
+          },
+          true
+        );
+    };
+    const top = window as Window & { __recording?: boolean };
+    if (!top.__recording) record(window);
+    top.__recording = true;
+    const frame = document.getElementById('frame') as HTMLIFrameElement;
+    const inner = frame.contentDocument;
+    if (inner?.defaultView) {
+      inner.body.innerHTML =
+        '<div id="frame-box" style="height: 300px"><div id="frame-inner" style="margin: 40px; height: 50px"></div></div>';
+      record(inner.defaultView);
+    }
+  }, RECORDED);
 
 setUpAndTearDown(
   async () => {
     env = await launch();
     t = await openPage(env, []);
     await t.page.setViewport({ width: 800, height: 600 });
-    await t.page.evaluate(RECORDED => {
-      document.body.insertAdjacentHTML(
-        'afterbegin',
-        `<div id="box" style="position: fixed; inset: 0; z-index: 1">
-          <div id="inner" style="position: absolute; left: 100px; top: 100px; width: 100px; height: 100px"></div>
-          <iframe id="frame" style="position: absolute; left: 250px; top: 250px; width: 200px; height: 200px; border: 0"></iframe>
-        </div>`
-      );
-      const events: string[] = [];
-      /** `#id`, the tag name, `document` or `null`; `frame:` before what is in the iframe. */
-      const name = (node: EventTarget | null) => {
-        if (!node || !('nodeType' in node)) return String(node);
-        const n = node as Node;
-        const own = n.nodeType === 9 ? 'document' : (n as Element).id || n.nodeName.toLowerCase();
-        return (n.ownerDocument ?? n) === document ? own : `frame:${own}`;
-      };
-      // Enter and leave on the document: Chrome sends them only to a document with listeners for
-      // them, which listeners on its window are not.
-      const record = (win: Window) => {
-        for (const type of RECORDED)
-          (/enter|leave/.test(type) ? win.document : win).addEventListener(
-            type,
-            e => {
-              const m = e as MouseEvent;
-              events.push(
-                `${type} ${name(e.target)} < ${name(m.relatedTarget)} ${m.clientX},${m.clientY} ${m.buttons}`
-              );
-            },
-            true
-          );
-      };
-      record(window);
-      const frame = document.getElementById('frame') as HTMLIFrameElement;
-      const inner = frame.contentDocument;
-      if (inner?.defaultView) {
-        inner.body.innerHTML =
-          '<div id="frame-box" style="height: 300px"><div id="frame-inner" style="margin: 40px; height: 50px"></div></div>';
-        record(inner.defaultView);
-      }
-      window.__inputEvents = events;
-    }, RECORDED);
+    await build();
   },
   () => env?.close()
 );
@@ -100,20 +109,38 @@ const release = (x: number, y: number, button = 'left'): Step => ({
   clickCount: 1,
 });
 
-/** Starts each case with the mouse on #box, then returns what the page saw of the steps. */
-async function run(side: Side, steps: Step[]) {
+/** A step that is not a mouse command: run on the side, such as a change to the page. */
+type Action = (side: Side) => Promise<unknown>;
+/** Runs a function in the page. */
+const inPage =
+  (fn: () => void): Action =>
+  () =>
+    t.page.evaluate(fn);
+
+/**
+ * Starts each case with the mouse on #box (a page changed by the last case built again), then
+ * returns what the page saw of the steps.
+ */
+async function run(side: Side, steps: (Step | Action)[]) {
+  if (changed) await build();
+  changed = steps.some(step => typeof step === 'function');
   await side.send('Input.dispatchMouseEvent', move(50, 50) as never);
   await t.page.evaluate(() => {
     if (window.__inputEvents) window.__inputEvents.length = 0;
   });
-  for (const step of steps) await side.send('Input.dispatchMouseEvent', step as never);
+  for (const step of steps)
+    await (typeof step === 'function' ? step(side) : side.send('Input.dispatchMouseEvent', step as never));
   // Give an asynchronous wheel time to arrive.
   await new Promise(r => setTimeout(r, 200));
   return t.page.evaluate(() => window.__inputEvents?.slice() ?? []);
 }
 
-async function same(steps: Step[]) {
+let changed = false;
+
+async function same(steps: (Step | Action)[]) {
   const chrome = await run(t.chrome, steps);
+  // Chrome's own hover would follow the page's changes on our side: park it off the page.
+  await t.chrome.send('Input.dispatchMouseEvent', move(-1, -1) as never);
   const ours = await run(t.ours, steps);
   assert.deepEqual(ours, chrome);
   return ours;
@@ -203,4 +230,99 @@ test('a drag inside a same-origin iframe, out of it and back', async () => {
     move(300, 300, { button: 'left', buttons: 1 }),
     release(300, 300),
   ]);
+});
+
+const removeInner = inPage(() => document.getElementById('inner')?.remove());
+const removeFrame = inPage(() => document.getElementById('frame')?.remove());
+
+test('a hovered element removed gives way to its ancestor still there', async () => {
+  const events = await same([move(150, 150), removeInner, move(160, 160), move(50, 50)]);
+  assert.ok(events.includes('mouseover box < box 160,160 0'));
+  await same([move(150, 150), removeInner, move(300, 300)]);
+  await same([
+    move(300, 300),
+    inPage(() =>
+      (document.getElementById('frame') as HTMLIFrameElement).contentDocument?.getElementById('frame-inner')?.remove()
+    ),
+    move(305, 305),
+  ]);
+});
+
+test('a hovered iframe removed takes its document out silently', async () => {
+  await same([move(300, 300), removeFrame, move(305, 305), move(50, 50)]);
+});
+
+test('a drag goes on to its frame once the pressed element is removed or the frame navigated', async () => {
+  await same([
+    move(150, 150),
+    press(150, 150),
+    removeInner,
+    move(-10, 50, { button: 'left', buttons: 1 }),
+    release(-10, 50),
+  ]);
+  // Neither the old document nor the top one gets the drag: the new document, which records nothing.
+  const events = await same([
+    move(300, 300),
+    press(300, 300),
+    inPage(
+      () =>
+        new Promise<void>(resolve => {
+          const frame = document.getElementById('frame') as HTMLIFrameElement;
+          frame.onload = () => resolve();
+          frame.srcdoc = '<p>new</p>';
+        }) as unknown as void
+    ),
+    move(50, 50, { button: 'left', buttons: 1 }),
+    release(50, 50),
+  ]);
+  assert.ok(events[events.length - 1]?.startsWith('mousedown frame:frame-inner'));
+});
+
+test('a drag ends with its frame removed', async () => {
+  await same([
+    move(300, 300),
+    press(300, 300),
+    removeFrame,
+    move(50, 50, { button: 'left', buttons: 1 }),
+    release(50, 50),
+  ]);
+});
+
+/** A tap at a point: a real one in Chrome, an emulated one from the mouse in ours, as in the screencast. */
+const tap =
+  (x: number, y: number): Action =>
+  async side => {
+    if (side === t.chrome) {
+      await side.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+      await side.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      await side.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await side.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    } else {
+      await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
+      await side.send('Input.dispatchMouseEvent', press(x, y) as never);
+      await side.send('Input.dispatchMouseEvent', release(x, y) as never);
+      await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+    }
+  };
+
+test("a tap's mouse events move the mouse's hover, not the pointer's", async () => {
+  await same([tap(300, 300)]);
+  await same([press(50, 50), tap(150, 150), move(60, 60, { button: 'left', buttons: 1 }), release(60, 60)]);
+});
+
+// Touch emulation switched off mid-touch: the mouse's hover starts over, and the release clicks
+// nothing, as the touch's press is no mouse press.
+test('a mouse drag after a touch left held', async () => {
+  const start: Action = async side => {
+    if (side === t.chrome) {
+      await side.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+      await side.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 150, y: 150 }] });
+      await side.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    } else {
+      await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
+      await side.send('Input.dispatchMouseEvent', press(150, 150) as never);
+      await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+    }
+  };
+  await same([start, move(-10, 50, { button: 'left', buttons: 1 }), release(-10, 50), move(50, 50)]);
 });
