@@ -67,42 +67,83 @@ function bindings(pattern: AnyNode, out: Set<string>) {
   }
 }
 
-/** The identifiers the code reads that nothing in it declares: the globals it uses. */
+/** A scope: the names declared in it, and whether it is a function's (where `var` goes). */
+interface Scope {
+  names: Set<string>;
+  parent: Scope | null;
+  fn: boolean;
+}
+
+const FUNCTIONS = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
+const BLOCKS = new Set([
+  'BlockStatement',
+  'ForStatement',
+  'ForInStatement',
+  'ForOfStatement',
+  'SwitchStatement',
+  'StaticBlock',
+]);
+
+/** Whether the identifier `key` of `parent` is a reference (or a binding), not a property name or label. */
+function isReference(parent: AnyNode, key: string): boolean {
+  const t = parent.type;
+  if (t === 'MemberExpression' && key === 'property' && !parent['computed']) return false;
+  if ((t === 'Property' || t === 'MethodDefinition' || t === 'PropertyDefinition') && key === 'key')
+    if (!parent['computed'] && !(t === 'Property' && parent['shorthand'])) return false;
+  if (t === 'LabeledStatement' || t === 'BreakStatement' || t === 'ContinueStatement') return false;
+  return t !== 'MetaProperty';
+}
+
+/**
+ * The identifiers the code reads where nothing in scope declares them: the globals it uses. By
+ * scope, so that a global the code also declares elsewhere (a local `document`) is still one.
+ * Function declarations are taken as hoisted to their function, as in sloppy code.
+ */
 function freeIdentifiers(program: AnyNode): string[] {
-  const bound = new Set<string>();
-  const used = new Set<string>();
-  walk(program, (n, parent, key) => {
-    switch (n.type) {
-      case 'VariableDeclarator':
-        if (isNode(n['id'])) bindings(n['id'], bound);
-        break;
-      case 'FunctionDeclaration':
-      case 'FunctionExpression':
-      case 'ArrowFunctionExpression':
-        if (isNode(n['id'])) bound.add(String(n['id']['name']));
-        for (const p of Array.isArray(n['params']) ? n['params'] : []) if (isNode(p)) bindings(p, bound);
-        break;
-      case 'ClassDeclaration':
-      case 'ClassExpression':
-        if (isNode(n['id'])) bound.add(String(n['id']['name']));
-        break;
-      case 'CatchClause':
-        if (isNode(n['param'])) bindings(n['param'], bound);
-        break;
-      case 'Identifier': {
-        if (!parent) break;
-        const t = parent.type;
-        if (t === 'MemberExpression' && key === 'property' && !parent['computed']) break;
-        if ((t === 'Property' || t === 'MethodDefinition' || t === 'PropertyDefinition') && key === 'key')
-          if (!parent['computed'] && !(t === 'Property' && parent['shorthand'])) break;
-        if (t === 'LabeledStatement' || t === 'BreakStatement' || t === 'ContinueStatement') break;
-        if (t === 'MetaProperty') break;
-        used.add(String(n['name']));
-        break;
-      }
+  const root: Scope = { names: new Set(), parent: null, fn: true };
+  const refs: [string, Scope][] = [];
+  const fnOf = (scope: Scope) => {
+    let s = scope;
+    while (!s.fn && s.parent) s = s.parent;
+    return s;
+  };
+  const stack: [AnyNode, AnyNode | null, string, Scope][] = [[program, null, '', root]];
+  for (let next; (next = stack.pop());) {
+    const [n, parent, key, scope] = next;
+    let inner = scope;
+    const id = isNode(n['id']) ? n['id'] : null;
+    if (FUNCTIONS.has(n.type)) {
+      if (n.type === 'FunctionDeclaration' && id) fnOf(scope).names.add(String(id['name']));
+      inner = { names: new Set(), parent: scope, fn: true };
+      if (n.type === 'FunctionExpression' && id) inner.names.add(String(id['name']));
+      for (const p of Array.isArray(n['params']) ? n['params'] : []) if (isNode(p)) bindings(p, inner.names);
+    } else if (n.type === 'ClassDeclaration' || n.type === 'ClassExpression') {
+      if (n.type === 'ClassDeclaration' && id) scope.names.add(String(id['name']));
+      // The class's name is in scope inside it.
+      inner = { names: new Set(id ? [String(id['name'])] : []), parent: scope, fn: false };
+    } else if (n.type === 'VariableDeclaration') {
+      const target = n['kind'] === 'var' ? fnOf(scope) : scope;
+      for (const d of Array.isArray(n['declarations']) ? n['declarations'] : [])
+        if (isNode(d) && isNode(d['id'])) bindings(d['id'], target.names);
+    } else if (n.type === 'CatchClause') {
+      inner = { names: new Set(), parent: scope, fn: false };
+      if (isNode(n['param'])) bindings(n['param'], inner.names);
+    } else if (BLOCKS.has(n.type) && !(parent && FUNCTIONS.has(parent.type) && key === 'body')) {
+      // A function's body shares its parameters' scope.
+      inner = { names: new Set(), parent: scope, fn: false };
+    } else if (n.type === 'Identifier' && parent && isReference(parent, key)) {
+      refs.push([String(n['name']), scope]);
     }
-  });
-  return [...used].filter(name => !bound.has(name) && !NOT_PARAMETERS.has(name)).sort();
+    for (const [k, value] of Object.entries(n))
+      for (const v of Array.isArray(value) ? value : [value]) if (isNode(v)) stack.push([v, n, k, inner]);
+  }
+  const free = new Set<string>();
+  for (const [name, scope] of refs) {
+    let s: Scope | null = scope;
+    while (s && !s.names.has(name)) s = s.parent;
+    if (!s && !NOT_PARAMETERS.has(name)) free.add(name);
+  }
+  return [...free].sort();
 }
 
 /** The name of a non-computed member's property, or of a computed one given as a string. */
