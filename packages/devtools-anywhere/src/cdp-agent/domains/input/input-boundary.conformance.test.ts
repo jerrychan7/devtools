@@ -305,9 +305,57 @@ const tap =
     }
   };
 
+test('the fields of pointer events of a tap and its mouse events', async () => {
+  // Only the fields, each once. Before any other tap: Chrome's touch pointer starts from where the
+  // last touch was (see work/input-touch-pointer-memory.md).
+  const only = (events: string[]) => [...new Set(events.filter(e => e.startsWith('fields ')))].sort();
+  const steps: Action[] = [
+    inPage(() => {
+      const stop = new AbortController();
+      (window as unknown as { __stopFields: AbortController }).__stopFields = stop;
+      for (const type of [
+        'pointerdown',
+        'pointerup',
+        'pointerover',
+        'pointerout',
+        'pointerenter',
+        'pointerleave',
+        'mouseover',
+        'mousemove',
+        'mousedown',
+        'mouseup',
+        'click',
+      ])
+        window.addEventListener(
+          type,
+          e => {
+            const m = e as PointerEvent;
+            window.__inputEvents?.push(
+              `fields ${type} ${m.button} ${'pressure' in m ? `${m.pressure} ${m.pointerType}` : '-'} ${m.detail}`
+            );
+          },
+          { capture: true, signal: stop.signal }
+        );
+    }),
+    tap(150, 150),
+    inPage(() => (window as unknown as { __stopFields: AbortController }).__stopFields.abort()),
+  ];
+  const chrome = only(await run(t.chrome, steps));
+  await t.chrome.send('Input.dispatchMouseEvent', move(-1, -1) as never);
+  assert.deepEqual(only(await run(t.ours, steps)), chrome);
+  assert.ok(chrome.length);
+});
+
 test("a tap's mouse events move the mouse's hover, not the pointer's", async () => {
   await same([tap(300, 300)]);
   await same([press(50, 50), tap(150, 150), move(60, 60, { button: 'left', buttons: 1 }), release(60, 60)]);
+});
+
+// The mouse's hover a tap's mouse events gave an iframe's document gets no leave unless a move went
+// in after.
+test('the mouse leaving an iframe a tap went into', async () => {
+  await same([tap(300, 300), move(50, 50)]);
+  await same([tap(300, 300), move(305, 305), move(50, 50)]);
 });
 
 // Touch emulation switched off mid-touch: the mouse's hover starts over, and the release clicks
@@ -430,5 +478,212 @@ test('a shadow host removed while its shadow tree is hovered', async () => {
     move(550, 100),
     inPage(() => document.getElementById('host')?.remove()),
     move(555, 105),
+  ]);
+});
+
+// Found by the review of 2026-12-01.
+
+test('a hovered element removed by the over of a first entry into an iframe or a shadow tree', async () => {
+  await same([
+    inPage(() => {
+      const inner = (document.getElementById('frame') as HTMLIFrameElement).contentDocument;
+      inner?.addEventListener(
+        'pointerover',
+        e => (e.target as Element).id === 'frame-inner' && (e.target as Element).remove()
+      );
+    }),
+    move(300, 300),
+    move(305, 305),
+  ]);
+  await same([
+    shadowHost('open'),
+    inPage(() => {
+      const shadowed = (window as unknown as { __shadowed: Element }).__shadowed;
+      shadowed.addEventListener('pointerover', () => shadowed.remove());
+    }),
+    move(550, 100),
+    // At the same point: Chrome may already have updated the hover at the last one after the change.
+    move(550, 100),
+  ]);
+});
+
+test('a hovered element and its ancestor removed in one task', async () => {
+  // Its ancestor removed, then it moved out of it: what took its place is where the ancestor was.
+  await same([
+    move(150, 150),
+    inPage(() => {
+      document.getElementById('box')?.remove();
+      document.body.append(document.getElementById('inner') ?? '');
+    }),
+    // At the same point: Chrome may already have updated the hover at the last one after the change.
+    move(150, 150),
+  ]);
+  // Removed from its shadow tree, then the tree's host removed.
+  await same([
+    shadowHost('open'),
+    move(550, 100),
+    inPage(() => {
+      (window as unknown as { __shadowed: Element }).__shadowed.remove();
+      document.getElementById('host')?.remove();
+    }),
+    move(550, 100),
+  ]);
+});
+
+test('a hovered element removed by the listener of an earlier boundary event', async () => {
+  await same([
+    move(150, 150),
+    inPage(() => document.getElementById('inner')?.addEventListener('pointerout', e => (e.target as Element).remove())),
+    move(50, 50),
+    move(60, 60),
+  ]);
+  await same([
+    move(150, 150),
+    inPage(() =>
+      document.getElementById('inner')?.addEventListener('pointerleave', () => document.getElementById('box')?.remove())
+    ),
+    move(50, 50),
+    move(60, 60),
+  ]);
+  await same([
+    inPage(() =>
+      document.getElementById('inner')?.addEventListener('pointerover', e => (e.target as Element).remove())
+    ),
+    move(150, 150),
+    move(160, 160),
+  ]);
+});
+
+/**
+ * Puts #flat-host at 500,200 whose shadow tree has #wrap (focusable, 20px of padding below) slotting
+ * #light, then #span; the shadow root records its events as `shadow:`.
+ */
+const flatHost = inPage(() => {
+  const host = document.createElement('div');
+  host.id = 'flat-host';
+  host.style.cssText = 'position: absolute; left: 500px; top: 200px; width: 100px; height: 100px';
+  host.innerHTML = '<div id="light" style="height: 50px"></div>';
+  const root = host.attachShadow({ mode: 'open' });
+  root.innerHTML =
+    '<div id="wrap" tabindex="0" style="padding-bottom: 20px"><slot id="slot"></slot></div><span id="span">span</span>';
+  const name = (n: EventTarget | null) =>
+    n && 'nodeType' in n ? (n as Element).id || (n as Node).nodeName : String(n);
+  for (const type of ['pointerenter', 'pointerleave', 'mouseenter', 'mouseleave', 'click'])
+    root.addEventListener(type, e => window.__inputEvents?.push(`shadow:${type} ${name(e.target)}`), true);
+  document.getElementById('box')?.append(host);
+});
+
+test('enter, leave and click along the flat tree of a slotted element', async () => {
+  await same([flatHost, move(510, 210), move(510, 260), move(510, 290), move(50, 50)]);
+  await same([flatHost, focused, press(510, 210), release(510, 260), focused]);
+});
+
+test('the button, pressure and detail of pointer and mouse events', async () => {
+  const types = [
+    'contextmenu',
+    'auxclick',
+    'pointerover',
+    'pointerenter',
+    'pointermove',
+    'pointerdown',
+    'pointerup',
+    'pointerout',
+    'pointerleave',
+    'mouseover',
+    'mouseenter',
+    'mousemove',
+    'mousedown',
+    'mouseup',
+    'mouseout',
+    'mouseleave',
+    'click',
+  ];
+  await same([
+    () =>
+      t.page.evaluate(types => {
+        const stop = new AbortController();
+        (window as unknown as { __stopFields: AbortController }).__stopFields = stop;
+        for (const type of types)
+          window.addEventListener(
+            type,
+            e => {
+              const m = e as PointerEvent;
+              window.__inputEvents?.push(
+                `fields ${type} ${m.button} ${'pressure' in m ? `${m.pressure} ${m.pointerId} ${m.pointerType}` : '-'} ${m.detail}`
+              );
+            },
+            { capture: true, signal: stop.signal }
+          );
+      }, types),
+    move(150, 150),
+    press(150, 150),
+    move(160, 160, { button: 'left', buttons: 1 }),
+    release(160, 160),
+    move(50, 50),
+    press(150, 150, 'right'),
+    release(150, 150, 'right'),
+    inPage(() => (window as unknown as { __stopFields: AbortController }).__stopFields.abort()),
+  ]);
+});
+
+// Chrome does not always take a touch lifted out of the viewport for a tap (measured: 2 runs in 3).
+// When it does, its mouse events go to what is under a point in the viewport (3 lifted at -5 taps at
+// 2, 8 at -1 at 4), through the documents holding it, the iframe's left as the mouse moves on with
+// no events in it: checked on our side alone, with the x left out.
+test('a tap in an iframe at the edge lifted out of the viewport', async () => {
+  await build();
+  changed = true;
+  await t.page.evaluate(() => ((document.getElementById('frame') as HTMLElement).style.left = '0px'));
+  await t.ours.send('Input.dispatchMouseEvent', move(60, 60) as never);
+  await t.page.evaluate(() => {
+    if (window.__inputEvents) window.__inputEvents.length = 0;
+  });
+  await t.ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
+  await t.ours.send('Input.dispatchMouseEvent', press(3, 300) as never);
+  await t.ours.send('Input.dispatchMouseEvent', move(-5, 300, { button: 'left', buttons: 1 }) as never);
+  await t.ours.send('Input.dispatchMouseEvent', release(-5, 300) as never);
+  await t.ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+  await t.ours.send('Input.dispatchMouseEvent', move(50, 50) as never);
+  const events = (await t.page.evaluate(() => window.__inputEvents?.slice() ?? []))
+    .filter(e => !/^(pointer|touch)/.test(e))
+    .map(e => e.replace(/ -?\d+,(-?\d+) /, ' x,$1 '));
+  assert.deepEqual(events, [
+    // A touch starts the mouse's hover over (see "a mouse drag after a touch left held").
+    'mouseover frame < null x,300 0',
+    'mouseenter document < null x,300 0',
+    'mouseenter html < null x,300 0',
+    'mouseenter body < null x,300 0',
+    'mouseenter box < null x,300 0',
+    'mouseenter frame < null x,300 0',
+    'mouseover frame:html < null x,50 0',
+    'mouseenter frame:document < null x,50 0',
+    'mouseenter frame:html < null x,50 0',
+    'mousemove frame:html < null x,50 0',
+    'mousedown frame:html < null x,50 1',
+    'mouseup frame:html < null x,50 0',
+    'click frame:html < null x,50 0',
+    'mouseout frame < box x,50 0',
+    'mouseleave frame < box x,50 0',
+    'mouseover box < frame x,50 0',
+    'mousemove box < null x,50 0',
+  ]);
+});
+
+// Last: Chrome's touch emulation takes no tap after it.
+// Chrome keeps capturing to the iframe, into its new document; the first event right after the
+// change may go to what is under the mouse instead, before the new document is laid out.
+test('a drag goes on into an iframe removed and put back', async () => {
+  await same([
+    move(300, 300),
+    press(300, 300),
+    inPage(() => {
+      const frame = document.getElementById('frame') as HTMLIFrameElement;
+      frame.parentNode?.append(frame);
+      void frame.contentDocument?.documentElement.offsetWidth;
+    }),
+    move(300, 300, { button: 'left', buttons: 1 }),
+    move(50, 50, { button: 'left', buttons: 1 }),
+    move(60, 60, { button: 'left', buttons: 1 }),
+    release(60, 60),
   ]);
 });
