@@ -95,13 +95,27 @@
 - 处理：已按推荐（20a52579）
 - 决定：按实测实现
 
-### 跨 frame 输入的两个未实测情形，与 shadow 树里的移除
-- Chrome：未实测（第二轮复审提出）：触摸转发进跨源 iframe 时父页面的鼠标悬停是否重新开始；shadow 树里同源 `<embed>` 内按下的拖动是否被捕获
-- 我们：前者不清空父页面的鼠标悬停；后者 agent 拿不到这种 embed 的文档，不捕获。另外 shadow 树里的移除 MutationObserver 观察不到，悬停照旧跟着元素（开放的 shadow root 可以补观察）
-- 能否做、成本：要用跨源与 embed 夹具实测，改动小
-- 推荐：推迟到 roadmap，理由：都要专门夹具，用户极少遇到
-- 处理：已按推荐（roadmap）
-- 决定：推迟
+### shadow 树里的输入
+- Chrome：鼠标输入发给 shadow 树（开放或封闭）里鼠标下的元素，页面的 window 看到的是宿主；那里被移除的悬停元素由宿主接替（实测 159）
+- 我们：原来命中测试不进 shadow 树，输入一律发给宿主，shadow 树里的监听器收不到；移除也观察不到
+- 推荐：做
+- 处理：已按推荐（4af5ff56）
+- 决定：按实测实现；`hitPath` 加 `intoShadows`，只有 Input 用
+
+### shadow 树里的同源 `<embed>`
+- Chrome：鼠标输入送进 embed 的文档（实测 159）
+- 我们：页面拿不到 shadow 树里 embed 的窗口（不在 `window[i]`，没有 `contentWindow`，`getSVGDocument()` 为 null，实测），输入只能发给 embed 元素
+- 能否做：做不到
+- 推荐：写进 limitations
+- 处理：已按推荐（limitations 的「`<embed>` in a shadow tree」一条）
+- 决定：写进 limitations
+
+### 触摸转发进跨源 iframe
+- Chrome：在跨源 iframe 里的触摸也让父页面的鼠标悬停重新开始，之后父页面的移动收到 `mouseover parent < null`（实测 159）
+- 我们：原来不清空父页面的鼠标悬停
+- 推荐：做
+- 处理：已按推荐（b48050be）
+- 决定：按实测实现
 
 ## 进度
 

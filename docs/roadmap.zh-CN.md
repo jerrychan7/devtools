@@ -25,7 +25,6 @@
 
 | 项目 | 现状 | 页面内的做法 |
 |---|---|---|
-| 未实测的跨 frame 输入 | `Input` 的鼠标与触摸输入有两种情形还没和 Chrome 比对：触摸转发进跨源 iframe 时，父页面的鼠标悬停不像页面内的触摸那样重新开始；在 shadow 树里的同源 `<embed>` 中按下的拖动不会被捕获到它，因为 agent 拿不到这种 embed 的文档。shadow 树里被移除的悬停元素不会被识别为移除，悬停照旧跟着它，而 Chrome 会交给被移除节点的父节点 | 用跨源与 embed 夹具（`test-support/oopif/`）在 Chrome 实测两者，再照着改 `domains/input/input.ts`；也观察悬停元素所在的开放 shadow root |
 | 常驻叠加层的剩余差距 | Grid 和 Flex 由 Chrome 的叠加层代码绘制，但数据不全：grid 同一条线有多个名字时按我们的顺序列出，不是 Blink 的（它哈希表的顺序），一个标签里的多个线名可能排得不一样；容器查询叠加层标出的后代、scroll-snap 叠加层画的 snap area 每秒重找一次，是哪些有变化时最多晚一秒才画出来（它们的框每帧都跟） | Grid、Flex：补算 Chrome 叠加层代码要的字段；容器查询、scroll-snap：在布局变化时重找，而不是每秒一次 |
 | `::backdrop` 伪元素 | 模态 dialog、打开的 popover、全屏元素下，DOM 里没有 `::backdrop` 节点，它上面的动画指向宿主元素；Chrome 会显示该伪元素（`DOM.pseudoElementAdded`，并列在宿主的 `pseudoElements` 里），动画也指向它 | 把 `backdrop` 加入伪元素节点，宿主位于顶层（`:modal`、`:popover-open`、`:fullscreen`）时存在。难点：伪元素类型表与 CSS 域共用（匹配样式、层叠、计算样式更新、浏览器默认样式），加入后 CSS 域的输出会变，需另行与 Chrome 对照；`showPopover()` 和全屏不改任何属性，要监听 `toggle` 与 `fullscreenchange` 事件 |
 | Firefox、Safari 的浏览器默认样式 | 只附带 Chromium 的 `html.css`：页面在 Firefox 或 Safari 里时，Styles 显示的 user agent stylesheet 规则是 Chrome 的，与实际生效的不同 | 按内核加载对应的样式表，匹配逻辑不用改：Firefox 的在 `layout/style/res/`（`html.css`、`forms.css`、`ua.css` 等，MPL-2.0），Safari 用 WebKit 的 `html.css`（LGPL，与 Chromium 同源）。难点：大量 `-moz-` 私有语法会被页面的解析器丢掉，先实测能保留多少规则；没有 CDP 可以逐条对照，只能和各家 DevTools 人工比对或用 `getComputedStyle` 间接校验；只能钉住一个版本作为近似 |
