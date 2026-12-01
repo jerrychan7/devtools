@@ -446,8 +446,11 @@ export function registerOverlay(
     windowControlsCalls = [];
     applyTool();
   });
+  // Kept while an element is highlighted, drawn empty for one with no grid or flex parts.
   const highlighter = new Highlighter((el, config) =>
-    gridDrawing.draw(!el ? [] : config.frame ? [frameHighlightCall(el, config.frame)] : hoverCalls(ctx, el, config))
+    el
+      ? gridDrawing.draw(config.frame ? [frameHighlightCall(el, config.frame)] : hoverCalls(ctx, el, config), true)
+      : gridDrawing.draw([])
   );
   const accessibility = frameAccessibility(ctx, loadAccessibility);
   registerMergedHighlights(ctx, {

@@ -398,3 +398,30 @@ test("the labels' platform is the browser's, not an emulated user agent's", asyn
     await drawn(0);
   }
 });
+
+test('hovering from a grid to another element and back keeps the drawing iframe', async () => {
+  const [grid, plain] = await nodeIds(t.ours, ['g', 'f']);
+  const config = { gridHighlightConfig: GRID, contentColor: red(0.2) };
+  const iframe = () =>
+    t.page.evaluate(() => {
+      const el = document.querySelector('[data-devtools-anywhere="overlay-highlight-drawing"]')?.shadowRoot
+        ?.firstElementChild as (HTMLIFrameElement & { __mark?: number }) | null | undefined;
+      if (el && !el.__mark) el.__mark = Math.random();
+      return el?.__mark ?? 0;
+    });
+  await t.ours.send('Overlay.highlightNode', { nodeId: grid, highlightConfig: config });
+  await drawn(1);
+  const first = await iframe();
+  assert.ok(first);
+  // Chrome's overlay page stays the same; ours is not rebuilt either, but drawn empty.
+  await t.ours.send('Overlay.highlightNode', { nodeId: plain, highlightConfig: config });
+  await drawn(0);
+  assert.equal(await iframe(), first);
+  await t.ours.send('Overlay.highlightNode', { nodeId: grid, highlightConfig: config });
+  await drawn(1);
+  assert.equal(await iframe(), first);
+  // Hidden: the iframe goes.
+  await t.ours.send('Overlay.hideHighlight');
+  await frames();
+  assert.equal(await iframe(), 0);
+});

@@ -165,10 +165,14 @@ export class OverlayDrawing {
     drawnBy.delete(this);
   }
 
-  /** Draws `calls` in place of what was drawn; none removes the iframe. */
-  draw(calls: DrawCall[]) {
+  /**
+   * Draws `calls` in place of what was drawn; none removes the iframe, unless `keep`: then an
+   * iframe there is kept and drawn empty, for the next calls not to load the page anew (a hover
+   * going from a grid to another element and back).
+   */
+  draw(calls: DrawCall[], keep = false) {
     this.pending = calls;
-    if (!calls.length) {
+    if (!calls.length && (!keep || !this.frame)) {
       this.removeFrame();
       this.drawn = '';
       return;
