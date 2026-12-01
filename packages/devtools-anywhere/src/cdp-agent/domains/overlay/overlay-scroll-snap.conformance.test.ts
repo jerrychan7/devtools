@@ -379,7 +379,7 @@ test("the root's overlay with the viewport's scrollbars: the snapport and the pa
     [`${snap};border:7px solid #ccc`, 'width:2000px'],
     [snap, 'overflow:hidden'],
     // The root zoomed: its scroll-padding and the areas' scroll-margin at its zoom.
-    [`${snap};zoom:1.5`, ''],
+    [`${snap};zoom:1.5;scroll-padding:40px 10% 10px 30px`, ''],
   ] as const) {
     await set(html, body);
     try {
@@ -424,6 +424,15 @@ test('CSS zoom: scroll-padding, scroll-margin and the scrollbars at the zoomed s
       'zoom:1.5;direction:rtl;scroll-padding:6px;width:150px;height:100px',
     ],
     MARGINED
+  );
+  // Thin and styled scrollbars, whose thickness the client box's size leaves two ways to read at zoom 2.
+  await eachLikeChrome(
+    [
+      'zoom:2;scrollbar-width:thin;width:150px;height:100px',
+      'zoom:2;scroll-padding:5px;width:150px;height:100px',
+      'zoom:2;scroll-padding:5px;width:151px;height:101px',
+    ],
+    `<style>#one:not([style*=thin])::-webkit-scrollbar { width: 12px; height: 12px; background: #ddd }</style>${MARGINED}`
   );
   // An area zoomed on its own: its scroll-margin at its own zoom.
   await eachLikeChrome(['scroll-padding:6px'], MARGINED.replace('scroll-margin', 'zoom:1.5;scroll-margin'));
