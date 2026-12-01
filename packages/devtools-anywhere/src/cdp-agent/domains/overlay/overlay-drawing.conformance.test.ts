@@ -409,15 +409,15 @@ test('hovering from a grid to another element and back keeps the drawing iframe'
       if (el && !el.__mark) el.__mark = Math.random();
       return el?.__mark ?? 0;
     });
-  await t.ours.send('Overlay.highlightNode', { nodeId: grid, highlightConfig: config });
+  await t.ours.send('Overlay.highlightNode', { nodeId: grid ?? 0, highlightConfig: config });
   await drawn(1);
   const first = await iframe();
   assert.ok(first);
   // Chrome's overlay page stays the same; ours is not rebuilt either, but drawn empty.
-  await t.ours.send('Overlay.highlightNode', { nodeId: plain, highlightConfig: config });
+  await t.ours.send('Overlay.highlightNode', { nodeId: plain ?? 0, highlightConfig: config });
   await drawn(0);
   assert.equal(await iframe(), first);
-  await t.ours.send('Overlay.highlightNode', { nodeId: grid, highlightConfig: config });
+  await t.ours.send('Overlay.highlightNode', { nodeId: grid ?? 0, highlightConfig: config });
   await drawn(1);
   assert.equal(await iframe(), first);
   // Hidden: the iframe goes.
@@ -429,7 +429,7 @@ test('hovering from a grid to another element and back keeps the drawing iframe'
 test('a hover drawing the page takes out is drawn again at once, not at the next scroll', async () => {
   const [grid] = await nodeIds(t.ours, ['g']);
   await t.ours.send('Overlay.highlightNode', {
-    nodeId: grid,
+    nodeId: grid ?? 0,
     highlightConfig: { gridHighlightConfig: GRID, contentColor: red(0.2) },
   });
   await drawn(1);
