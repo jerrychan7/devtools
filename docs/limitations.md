@@ -34,7 +34,7 @@ Support, in the table below: "Supported" works as in Chrome; "Partly supported" 
 | Device mode | Partly supported | [In shell mode only, and it sets the size only](#device-mode) |
 | Fullscreen pages | Partly supported | [DevTools cannot be used while an element is fullscreen](#fullscreen-pages); Esc leaves fullscreen |
 | Sensors and locale emulation | Supported | Geolocation, time zone, locale, disabled cookies, idle state, touch and the default background color, [by wrapping the page's APIs](#page-api-emulation) |
-| Rendering panel emulation | Partly supported | ["Emulate a focused page", auto dark mode, resetting the pinch zoom, disabling JavaScript and CPU throttling cannot be done](#rendering-emulation) and fail |
+| Rendering panel emulation | Partly supported | ["Emulate a focused page", auto dark mode, resetting the pinch zoom, disabling JavaScript, CPU throttling, paint flashing, layer borders, ad highlights and scrolling performance issues cannot be done](#rendering-emulation) and fail |
 | Emulated media | Partly supported | Media features and type [by rewriting the page's style sheets, `<source>` elements, image `sizes` and the queries `matchMedia()` gets](#emulated-media) |
 | Forced colors | Partly supported | [The system palette and the canvas as own style sheets, with the form controls only recoloured](#forced-colors) |
 | Emulated safe area insets | Partly supported | `env(safe-area-inset-*)` [read through custom properties in the page's style sheets and style attributes](#safe-area-insets) |
@@ -364,6 +364,7 @@ Not merged (off, or no probe in it):
 - **Touch emulation after a reload**: `document.createEvent('TouchEvent')` returns an event that is already initialized and can be dispatched, where Chrome's throws InvalidStateError until initialized. Why: script cannot create an uninitialized event.
 - **Disabling JavaScript** (`Emulation.setScriptExecutionDisabled`): cannot be done; turning it on fails. Why: Chrome stops the page's timers and listeners at once and keeps its scripts from running after a reload; a page cannot stop its own scripts.
 - **CPU throttling** (`Emulation.setCPUThrottlingRate` above 1): cannot be done; it fails. Why: Chrome slows the page's script itself; a page cannot slow or preempt its own script.
+- **Paint flashing, layer borders, ad highlights and scrolling performance issues** (`Overlay.setShowPaintRects`, `setShowDebugBorders`, `setShowAdHighlights`, `setShowScrollBottleneckRects`): cannot be done; turning one on fails, turning it off succeeds. Why: Chrome's compositor draws them from what only the browser knows: which areas were repainted, the composited layers, which frames its ad tagging marked, and which regions scroll on the main thread.
 - Every command the page cannot carry out fails with "Not supported in the page: <why>"; those that could be done but are not yet are in the [roadmap](roadmap.md).
 
 <a id="emulated-media"></a>

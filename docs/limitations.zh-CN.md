@@ -34,7 +34,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 | 设备模式 | 部分支持 | [仅外壳模式，只改尺寸](#device-mode) |
 | 全屏的页面 | 部分支持 | [有元素全屏时用不了 DevTools](#fullscreen-pages)；按 Esc 退出全屏即可 |
 | 传感器与语言区域模拟 | 支持 | 地理位置、时区、语言区域、禁用 cookie、空闲状态、触摸和默认背景色，[通过包装页面的 API 实现](#page-api-emulation) |
-| Rendering 面板的模拟 | 部分支持 | [「模拟页面处于焦点」、自动深色模式、双指缩放重置、禁用 JavaScript、CPU 限速做不到](#rendering-emulation)，返回错误 |
+| Rendering 面板的模拟 | 部分支持 | [「模拟页面处于焦点」、自动深色模式、双指缩放重置、禁用 JavaScript、CPU 限速、绘制闪烁、图层边框、广告高亮、滚动性能问题做不到](#rendering-emulation)，返回错误 |
 | 模拟媒体特性 | 部分支持 | 媒体特性和媒体类型[通过改写页面的样式表、`<source>` 元素、图片的 `sizes` 和 `matchMedia()` 收到的查询实现](#emulated-media) |
 | 强制颜色 | 部分支持 | [系统调色板和画布色通过自有样式表实现，表单控件只改颜色](#forced-colors) |
 | 模拟安全区 | 部分支持 | [在页面的样式表和 style 属性里，通过自定义属性读取](#safe-area-insets) `env(safe-area-inset-*)` |
@@ -364,6 +364,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **刷新后的触摸模拟**：`document.createEvent('TouchEvent')` 返回的事件已经初始化，可以直接派发；Chrome 的未初始化，派发前会抛 InvalidStateError。原因：脚本造不出未初始化的事件。
 - **禁用 JavaScript**（`Emulation.setScriptExecutionDisabled`）：做不到，开启时返回错误。原因：Chrome 会立即停住页面的计时器和监听器，刷新后也不让页面脚本运行；页面停不住自己的脚本。
 - **CPU 限速**（`Emulation.setCPUThrottlingRate` 大于 1）：做不到，返回错误。原因：Chrome 直接放慢页面脚本的执行；页面无法放慢或抢占自己的脚本。
+- **绘制闪烁、图层边框、广告高亮、滚动性能问题**（`Overlay.setShowPaintRects`、`setShowDebugBorders`、`setShowAdHighlights`、`setShowScrollBottleneckRects`）：做不到，开启时返回错误，关闭时返回成功。原因：这些由 Chrome 的合成器绘制，依据的是只有浏览器知道的信息：哪些区域重绘了、合成图层、广告标记认定的帧、哪些区域在主线程上滚动。
 - 页面做不到的命令一律返回错误「Not supported in the page: <原因>」；能做但还没做的见[路线图](roadmap.zh-CN.md)。
 
 <a id="emulated-media"></a>
