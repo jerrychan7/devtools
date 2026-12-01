@@ -393,3 +393,37 @@ test('ours: a press in a cross-origin <frame> of a frameset focuses its field, w
   assert.deepEqual(actual, expected);
   assert.deepEqual(expected, { focus: ['child', 'field', true], typed: 'abc' });
 });
+
+/**
+ * A tap in the iframe, then a mouse move over the parent: a real tap in Chrome, one emulated from
+ * the mouse in ours, as the screencast sends it; what each page got of the tap and of the move.
+ */
+async function tapIn(side: Side, chrome: boolean) {
+  await setUp(side);
+  const { parent, target } = await places(side);
+  await mouse(side, 'mouseMoved', parent.left + 5, parent.top + 5);
+  await take(side);
+  if (chrome) {
+    await side.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    await side.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: target.x, y: target.y }] });
+    await side.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await side.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  } else {
+    await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
+    for (const type of ['mousePressed', 'mouseReleased'])
+      await side.send('Input.dispatchMouseEvent', { type, x: target.x, y: target.y, button: 'left', clickCount: 1 });
+    await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+  }
+  await drawn(side);
+  const tapped = await take(side);
+  await mouse(side, 'mouseMoved', parent.left + 6, parent.top + 6);
+  return { tapped, after: await take(side) };
+}
+
+test("ours: a tap in a cross-origin iframe starts the parent's mouse hover over, as in Chrome", async () => {
+  const expected = await run(chromeSide, side => tapIn(side, true));
+  const actual = await run(oursSide, side => tapIn(side, false));
+  assert.deepEqual(actual, expected);
+  // As measured: the parent's element under the mouse gets a mouseover again, from nothing.
+  assert.deepEqual(get(expected.after, 'root'), [['mouseover', 'parent', null, 6, 22]]);
+});
