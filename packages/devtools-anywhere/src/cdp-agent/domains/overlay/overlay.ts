@@ -216,8 +216,8 @@ class Highlighter {
    * Drawn in the generation {@link claim}ed for its command.
    */
   remote(model: Protocol.DOM.BoxModel, m: DOMMatrixReadOnly, config: Config, name: string) {
+    // Its grid, flex and container parts are the caller's to draw, in place of the last ones.
     this.untrack();
-    this.grid(null, {});
     const map = (q: number[]) => mapPoints(m, q);
     this.paint(
       {
@@ -675,7 +675,11 @@ export function registerOverlay(
     const m = ownerContentToTop(link.owner);
     highlighter.remote(model, m, params.highlightConfig, labelOf(described));
     const calls = (parts as MergedReply | undefined)?.hover ?? [];
-    gridDrawing.draw(calls.map(([name, data]): DrawCall => [name, mapHighlight(data, m)]));
+    // An iframe there is kept, drawn empty, as for the page's own nodes: not loaded anew each hover.
+    gridDrawing.draw(
+      calls.map(([name, data]): DrawCall => [name, mapHighlight(data, m)]),
+      true
+    );
   }
 
   // The persistent overlays' commands, which in Chrome pick the inspect tool anew once done

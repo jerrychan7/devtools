@@ -897,3 +897,34 @@ test("a highlight of a sandboxed iframe's node that fails leaves no highlight a 
   assert.ok(Array.isArray(replies) && replies[0] === null && typeof replies[1] === 'string', JSON.stringify(replies));
   assert.equal(layers, 0);
 });
+
+test("hovering a sandboxed iframe's grid, then another of its nodes and back, keeps the drawing iframe", async () => {
+  // Chrome's overlay page stays the same; ours is not rebuilt either, but drawn empty, as for the
+  // page's own nodes (overlay-drawing.conformance.test.ts).
+  const marks = await run(oursOverlays, async side => {
+    await side.send('Overlay.enable');
+    const { grid, container } = await childNodeIds(side, 'grid', 'container');
+    const config = { gridHighlightConfig: { gridBorderColor: RED }, contentColor: BLUE };
+    const mark = async () => {
+      await settle(side);
+      const reply = await side.send('Runtime.evaluate', {
+        returnByValue: true,
+        expression: `(() => {
+          const el = document.querySelector('[data-devtools-anywhere="overlay-highlight-drawing"]')?.shadowRoot?.firstElementChild;
+          if (el && !el.__mark) el.__mark = Math.random();
+          return el?.__mark ?? 0;
+        })()`,
+      });
+      return get(get(reply, 'result'), 'value');
+    };
+    const out = [];
+    for (const nodeId of [grid, container, grid]) {
+      await side.send('Overlay.highlightNode', { nodeId, highlightConfig: config });
+      out.push(await mark());
+    }
+    await side.send('Overlay.disable');
+    return out;
+  });
+  assert.ok(marks[0]);
+  assert.deepEqual(marks, [marks[0], marks[0], marks[0]]);
+});
