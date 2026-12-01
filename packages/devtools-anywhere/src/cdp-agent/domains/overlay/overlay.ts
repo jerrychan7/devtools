@@ -97,21 +97,36 @@ class Highlighter {
    * turn is its command's, so that a later command, of the same kind or not, stands.
    */
   claim(): number {
-    this.claimed = { generation: ++this.drawn, passedOver: false };
+    const before = this.shown();
+    this.claimed = { generation: ++this.drawn, before, passedOver: false };
     return this.drawn;
   }
 
-  /** The last {@link claim}, while nothing came after it, and whether a hide passed it over. */
-  private claimed: { generation: number; passedOver: boolean } | null = null;
+  /**
+   * The last {@link claim}, while nothing came after it: the generation of what was shown when it
+   * was taken, and whether a hide passed it over.
+   */
+  private claimed: { generation: number; before: number; passedOver: boolean } | null = null;
+
+  /**
+   * A failed {@link claim}, while nothing came after it: what is shown is still of the generation
+   * `before`. Generations only go up, so that none is handed out twice.
+   */
+  private failed: { generation: number; before: number } | null = null;
+
+  /** The generation of the highlight shown: the current one, or the one a failed claim left. */
+  private shown(): number {
+    return this.failed?.generation === this.drawn ? this.failed.before : this.drawn;
+  }
 
   /**
    * Hides the highlight of generation `since`, as a command sent after it does in Chrome: also when
    * only a {@link claim} came after it, still awaited (its outcome then takes the place of nothing).
    */
   hideSince(since: number) {
-    if (this.drawn === since) return this.hide();
+    if (this.drawn === since || this.shown() === since) return this.hide();
     const claimed = this.claimed;
-    if (claimed?.generation !== this.drawn || claimed.generation !== since + 1) return;
+    if (claimed?.generation !== this.drawn || claimed.before !== since) return;
     claimed.passedOver = true;
     this.untrack();
     this.layer.remove();
@@ -126,8 +141,8 @@ class Highlighter {
     const claimed = this.claimed;
     if (claimed?.generation !== generation || this.drawn !== generation) return;
     this.claimed = null;
-    this.drawn = generation - 1;
-    if (claimed.passedOver) this.hide();
+    if (claimed.passedOver) return this.hide();
+    this.failed = { generation, before: claimed.before };
   }
 
   /** Clips the highlight's boxes to `path` (a CSS clip-path, '' for none): isolation's holes. */

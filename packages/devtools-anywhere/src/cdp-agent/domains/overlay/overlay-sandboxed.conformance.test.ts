@@ -898,6 +898,49 @@ test("a highlight of a sandboxed iframe's node that fails leaves no highlight a 
   assert.equal(layers, 0);
 });
 
+test("a highlight sent after a failed highlight of a sandboxed iframe's node and a persistent overlay stays, as in Chrome", async () => {
+  // Chrome applies the commands in order: the failed highlight draws nothing, the persistent
+  // overlay's takes the highlight away, then the page's iframe highlighted after both is drawn.
+  // Ours checks the iframe's ids with its agent first; the later highlight, sent once the failed
+  // one is answered, comes before that check ends and must stay. Only ours is looked at.
+  const layers = await run(oursOverlays, async side => {
+    await side.send('Overlay.enable');
+    const { grid } = await childNodeIds(side, 'grid');
+    const object = await side.send('Runtime.evaluate', { expression: "document.getElementById('child')" });
+    const owner = get(
+      await side.send('DOM.requestNode', { objectId: get(get(object, 'result'), 'objectId') }),
+      'nodeId'
+    );
+    const none = { nodeId: Number(grid) + 100000, highlightConfig: {} };
+    const grids = { gridNodeHighlightConfigs: [{ nodeId: grid, gridHighlightConfig: { gridBorderColor: RED } }] };
+    const later = { nodeId: owner, highlightConfig: { contentColor: BLUE } };
+    const sent = await side.send('Runtime.evaluate', {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `(async () => {
+        const send = window.__client.send;
+        const failed = send('Overlay.highlightNode', ${JSON.stringify(none)});
+        const set = send('Overlay.setShowGridOverlays', ${JSON.stringify(grids)});
+        const replies = [await failed, await send('Overlay.highlightNode', ${JSON.stringify(later)}), await set];
+        return replies.map(r => r.error?.message ?? null);
+      })()`,
+    });
+    const replies = get(get(sent, 'result'), 'value');
+    assert.ok(
+      Array.isArray(replies) && typeof replies[0] === 'string' && replies[1] === null && replies[2] === null,
+      JSON.stringify(replies)
+    );
+    const drawn = await side.send('Runtime.evaluate', {
+      returnByValue: true,
+      awaitPromise: true,
+      expression: `${DRAWN}.then(() => document.querySelectorAll('[data-devtools-anywhere="overlay"]').length)`,
+    });
+    await side.send('Overlay.disable');
+    return get(get(drawn, 'result'), 'value');
+  });
+  assert.equal(layers, 1);
+});
+
 test("hovering a sandboxed iframe's grid, then another of its nodes and back, keeps the drawing iframe", async () => {
   // Chrome's overlay page stays the same; ours is not rebuilt either, but drawn empty, as for the
   // page's own nodes (overlay-drawing.conformance.test.ts).
