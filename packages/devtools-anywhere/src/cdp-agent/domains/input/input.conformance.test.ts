@@ -359,9 +359,9 @@ test('a release or a move without a touch sends nothing', async () => {
     await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
   };
   // Chrome's hover from earlier tests sometimes gets a pointerover and a mouseover (and their
-  // enters) through, and on
-  // CI a release sometimes reaches the page as a mouse release (pointerup, mouseup) before touch
-  // emulation takes it: on Chrome's side only what a touch would send is compared. Ours sends nothing.
+  // enters) through, and on CI a release sometimes reaches the page as a mouse release (pointerup,
+  // mouseup) before touch emulation takes it: on Chrome's side only what a touch would send is
+  // compared. Ours sends nothing.
   const touchy = (events: string[]) => events.filter(e => !/^(pointer|mouse)(over|enter|up):/.test(e));
   assert.deepEqual(touchy((await run(t.chrome, steps('chrome'))).events), []);
   assert.deepEqual((await run(t.ours, steps('ours'))).events, []);

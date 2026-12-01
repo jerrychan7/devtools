@@ -106,7 +106,7 @@ export function registerInput({ session, frames }: Context) {
   let emitTouch = false;
   /**
    * What the mouse is over: the element in each document from the top one in (see `elementsAt`);
-   * none out of the viewport.
+   * none after a move out of the viewport.
    */
   let hovered: Target[] = [];
   let pressed: Target | null = null;
@@ -319,7 +319,8 @@ export function registerInput({ session, frames }: Context) {
     const button = p.button ?? 'none';
     // A drag is the move or release of a press in this page that carries its button; a release
     // in the top document is not captured, it goes to what is under the mouse.
-    const held = pressed && button !== 'none' ? documentOf(pressed) : null;
+    // A press in a document that is gone (its iframe removed or navigated) captures nothing.
+    const held = pressed && pressed.isConnected && button !== 'none' ? documentOf(pressed) : null;
     const captured = held && (p.type === 'mouseMoved' || (p.type === 'mouseReleased' && held !== top.document));
     if (!captured && !hit.length) {
       // Out of the viewport, Chrome's page gets no wheel and a move leaves it; a press or a release
@@ -339,7 +340,7 @@ export function registerInput({ session, frames }: Context) {
       // A merged sandboxed iframe is of this page's process in Chrome: its element is hovered in
       // this page's document too, as a same-origin iframe's is.
       if (p.type !== 'mouseWheel' && childTargets.linkOf(target)?.merged)
-        hover(path, p, buttonsOf(p) ?? (p.type === 'mousePressed' ? BUTTONS[p.button ?? 'none'] : 0));
+        hover(path, p, buttonsOf(p) ?? (p.type === 'mouseReleased' ? 0 : BUTTONS[button]));
       // Since Chrome 158 a cross-origin frame's page can focus an element only while its frame
       // has the focus: a press gives the frame the focus first, as Chrome's does over an iframe,
       // <object> or <embed>, through its window, which fires no focus event at the element here
