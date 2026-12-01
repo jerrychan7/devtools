@@ -245,6 +245,9 @@ export function registerOverlayTools(
         .ask(ns, MERGED_HIGHLIGHTS, { overlays } satisfies MergedRequest, FAN_OUT_TIMEOUT)
         .then(
           reply => {
+            // A list set meanwhile has its data from its check already: this answer, for entries
+            // gone, would leave it none till the next.
+            if (!KINDS.every(kind => asked[kind].every(e => tools.lists[kind].includes(e)))) return;
             remote.asked = asked;
             remote.reply = (reply as MergedReply | undefined)?.overlays;
           },
@@ -380,12 +383,22 @@ export function registerOverlayTools(
       // The links its ids are of: one gone or reloaded by the time it applies, its ids are of a
       // document gone, which Chrome's overlays go with.
       const links = new Map([...merged.keys()].map(ns => [ns, linkOfNs(ns)]));
-      const apply = () => {
+      const apply = (replies: unknown[] = []) => {
         if (epoch !== at) return;
-        tools.lists[kind] = entries.filter(e => !('ns' in e) || linkOfNs(e.ns) === links.get(e.ns));
-        for (const [ns, link] of links)
-          if (link && linkOfNs(ns) === link && remotes.get(ns)?.link !== link)
-            remotes.set(ns, { link, pending: false });
+        const applied = entries.filter(e => !('ns' in e) || linkOfNs(e.ns) === links.get(e.ns));
+        tools.lists[kind] = applied;
+        for (const [i, [ns, link]] of [...links].entries()) {
+          if (!link || linkOfNs(ns) !== link) continue;
+          let remote = remotes.get(ns);
+          if (remote?.link !== link) remotes.set(ns, (remote = { link, pending: false }));
+          // Drawn from the check's answer, which has their data, till the next one is in: the
+          // overlays shown are not left out for a frame.
+          const data = (replies[i] as MergedReply | undefined)?.overlays?.[kind];
+          if (!data) continue;
+          const none = Object.fromEntries(KINDS.map(k => [k, []])) as unknown as Record<Kind, Entry[]>;
+          remote.asked = { ...none, ...remote.asked, [kind]: applied.filter(e => 'ns' in e && e.ns === ns) };
+          remote.reply = { ...remote.reply, [kind]: data };
+        }
         schedule();
       };
       if (!merged.size) return apply();

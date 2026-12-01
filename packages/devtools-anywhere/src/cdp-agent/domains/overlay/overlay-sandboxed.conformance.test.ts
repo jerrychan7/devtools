@@ -601,6 +601,38 @@ test("a sandboxed iframe's agent not answering for its overlays holds up neither
   assert.deepEqual({ settled, drawn }, { settled: true, drawn: ['drawGridHighlight'] });
 });
 
+test("a sandboxed iframe's persistent overlay shown stays drawn while a set* command shows it again", async () => {
+  // Chrome draws the overlays of the new list in its next frame, with no frame without them; ours
+  // asks the iframe's agent for their data, and must not draw nothing meanwhile. Only ours is looked
+  // at: what its drawing layer drew in each of the frames after the command.
+  const frames = await run(oursOverlays, async side => {
+    await side.send('Overlay.enable');
+    const { grid } = await childNodeIds(side, 'grid');
+    const grids = (color: typeof RED) => ({
+      gridNodeHighlightConfigs: [{ nodeId: grid, gridHighlightConfig: { gridBorderColor: color } }],
+    });
+    await side.send('Overlay.setShowGridOverlays', grids(RED));
+    await oursDrawnAtLeast(side, 1);
+    const sampled = await side.send('Runtime.evaluate', {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `new Promise(resolve => {
+        const seen = [];
+        const tick = () => {
+          seen.push(window.__devtoolsAnywhereTest.overlay.drawnCalls().length);
+          if (seen.length < 20) requestAnimationFrame(tick);
+          else resolve(seen);
+        };
+        window.__client.send('Overlay.setShowGridOverlays', ${JSON.stringify(grids(BLUE))});
+        requestAnimationFrame(tick);
+      })`,
+    });
+    await side.send('Overlay.disable');
+    return get(get(sampled, 'result'), 'value');
+  });
+  assert.deepEqual(frames, Array(20).fill(1));
+});
+
 test("the grid and flex parts of a sandboxed iframe's node's highlight are Blink's, in the page's viewport", async () => {
   const config = {
     gridHighlightConfig: { gridBorderColor: RED, rowLineColor: RED, columnLineColor: RED },
