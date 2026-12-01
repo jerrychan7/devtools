@@ -1,6 +1,6 @@
 # input-pointer-leave
 
-- 目标：`Input.dispatchMouseEvent` 把指针移出视口（及相关的边界事件、视口外输入、拖动捕获）时，页面收到的事件与 Chrome 159 一致
+- 目标：`Input.dispatchMouseEvent` 把指针移出视口（及相关的边界事件、视口外输入、拖动捕获、页面变化时的悬停与按下）时，页面收到的事件与 Chrome 159 一致
 - 验收：`packages/devtools-anywhere/src/cdp-agent/domains/input/input-boundary.conformance.test.ts` 全绿；`input*.conformance.test.ts`、`overlay/overlay-isolation.conformance.test.ts` 不回归（出窗口用例改为连事件一起比）
 - 状态：进行中
 - 负责会话：input-pointer-leave
@@ -74,9 +74,29 @@
 - 处理：已按推荐（5a104d5f）
 - 决定：按实测实现
 
+### 悬停的元素被移除
+- Chrome：被移除的悬停元素不收 out；由它仍在文档里的最近祖先接替，leave 从该祖先起，下一个 over 的 relatedTarget 是它，即使鼠标又回到它本身（`over box < box`）。同源 iframe 里也一样；被移除的 iframe 里的文档不再收到任何事件（实测 159）
+- 我们：原来留着已移除的节点，下次移动时向它发 out，再从 document 起重发 enter
+- 推荐：做
+- 处理：已按推荐（20a52579）
+- 决定：按实测实现
+
+### 按住时页面变了
+- Chrome：拖动捕获的是按下所在的 frame，与节点无关：按下的元素被移除后照常捕获；iframe 导航后捕获到新文档；iframe 被移除后解除，之后按命中处理（实测 159）
+- 我们：原来按节点所在文档捕获，复审时又加的 window 和 isConnected 判断在前两种情形下会解除捕获
+- 推荐：做
+- 处理：已按推荐（20a52579）
+- 决定：按实测实现
+
+### 触摸与鼠标的状态
+- Chrome：pointer 和 mouse 的悬停各自记录，点按的兼容鼠标事件只动鼠标的；触摸一开始就把鼠标的悬停清空（不发事件）；兼容事件在 mousedown 前有 mousemove（视口外的点按在离开页面前）；触摸的按下不算鼠标按下，触摸模拟中途关掉后鼠标松开不产生 click；触摸的 pointerenter/leave 只在被触元素自己的文档里，外层的 iframe 元素没有（实测 159）
+- 我们：原来两者共用一份悬停和按下，没有兼容 mousemove
+- 推荐：做
+- 处理：已按推荐（20a52579）
+- 决定：按实测实现
+
 ## 进度
 
-- 下一步：用户最终审查；主会话合入 dev/0.6.0
+- 下一步：复审 → 返工 → 收尾
 - 卡住：无
-- 已完成：认领（35cde948）；实测与对照测试（bab8dd20）；limitations（59b59807）；实现（5a104d5f）；隔离出窗口用例改比事件（3932cf0a）；CHANGELOG（505da5ef）；复审（正确性与生命周期、文档与提交信息）及返工（51c9d581、59594fbd），复审到无问题
-- 内容去处：limitations（enter/leave 不看监听器）；CHANGELOG 一条；各差异的决定在 5a104d5f 正文；未实测的悬停与按下生命周期问题见新卡 input-hover-lifecycle（f344272d）
+- 已完成：认领（35cde948）；实测与对照测试（bab8dd20）；limitations（59b59807）；实现（5a104d5f）；隔离出窗口用例改比事件（3932cf0a）；CHANGELOG（505da5ef）；第一轮复审及返工（51c9d581、59594fbd）；按用户要求并回 input-hover-lifecycle 卡（78e01432）：实测与对照测试（c822e97c）、实现（20a52579）
