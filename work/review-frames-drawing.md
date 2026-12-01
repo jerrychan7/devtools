@@ -23,6 +23,9 @@ E6. `merged.ts:149-150` 只缩放 baseline，没缩放 mainGap/crossGap（及 ba
 E7. 已有 frame 的未认领 embed 改成不可加载后，窗口可能认到别的 embed（`core/realm.ts:141-142,160-168,181-192`）；`image/svg+xml` 也被排除，可能不对。需实测。
 E8. 不透明源 hello 在信任检查前就做了 embed 认定（`frame-links/parent.ts:53-69`）。
 
+### 转来
+G2.（review-geometry-grid-flex 卡转来，2026-12-01）并入沙箱 frame 内再嵌带 zoom 的同源 iframe：`domains/dom/merged.ts` 的 `quadsIn` 平移多除一层；并入节点高亮（`overlay.ts` 的 highlightMerged/remote）用报告值，缩小 k2 倍。需实测。
+
 ## 审查发现：绘制层
 
 ### 中
