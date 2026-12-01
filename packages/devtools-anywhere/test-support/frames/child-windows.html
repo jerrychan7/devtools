@@ -60,7 +60,7 @@
           {
             html: markup('embed', 'x'),
             image: `<embed id="x" src="${asset('pixel.png')}" ${size}>`,
-            svg: `<embed id="x" src="${asset('shape.svg')}" type="image/svg+xml" ${size}>`,
+            svg: `<embed id="x" src="${new URL('shape.svg', query.get('child')).href}" type="image/svg+xml" ${size}>`,
             svghtml: `<embed id="x" src="${childUrl('x')}" type="image/svg+xml" ${size}>`,
             pdf: `<embed id="x" src="${new URL('blank.pdf', query.get('child')).href}" type="application/pdf" ${size}>`,
             hidden: `<embed id="x" src="${childUrl('x')}" style="display: none">`,
