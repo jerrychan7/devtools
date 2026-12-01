@@ -206,7 +206,13 @@ export class OverlayDrawing {
       frame.tabIndex = -1;
       frame.inert = true;
       frame.style.cssText = FRAME_STYLE(this.zIndex);
-      this.layer = createTopLayer(document, frame, this.name);
+      const layer = createTopLayer(document, frame, this.name);
+      // Put back by the top layer: drawn again now, not at the next draw, which a layer drawn on
+      // events (a hover, the title bar) gets only at the next scroll or resize.
+      layer.onBack = () => {
+        if (this.module && this.layer === layer) this.render(this.module);
+      };
+      this.layer = layer;
       this.frame = frame;
     }
     const { host } = this.layer;

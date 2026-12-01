@@ -425,3 +425,26 @@ test('hovering from a grid to another element and back keeps the drawing iframe'
   await frames();
   assert.equal(await iframe(), 0);
 });
+
+test('a hover drawing the page takes out is drawn again at once, not at the next scroll', async () => {
+  const [grid] = await nodeIds(t.ours, ['g']);
+  await t.ours.send('Overlay.highlightNode', {
+    nodeId: grid,
+    highlightConfig: { gridHighlightConfig: GRID, contentColor: red(0.2) },
+  });
+  await drawn(1);
+  const installed = () =>
+    t.page.evaluate(() => {
+      const el = document.querySelector('[data-devtools-anywhere="overlay-highlight-drawing"]')?.shadowRoot
+        ?.firstElementChild;
+      return el instanceof HTMLIFrameElement && !!el.contentWindow && 'dispatch' in el.contentWindow;
+    });
+  assert.equal(await installed(), true);
+  await t.page.evaluate(() => document.querySelector('[data-devtools-anywhere="overlay-highlight-drawing"]')?.remove());
+  await frames();
+  await frames();
+  // Put back by the top layer's observer, as a new document: the package goes in again and draws.
+  assert.equal(await installed(), true);
+  await t.ours.send('Overlay.hideHighlight');
+  await frames();
+});

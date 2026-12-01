@@ -56,6 +56,11 @@ export const RANK = {
 export interface TopLayer {
   host: HTMLElement;
   popover: HTMLElement;
+  /**
+   * Called once the layer's host, which the page took out, is put back: an iframe in it has a new
+   * document then, which its owner fills again rather than waiting for its next draw.
+   */
+  onBack?: () => void;
 }
 
 /** The layers kept on top, with their ranks. */
@@ -161,9 +166,14 @@ function raise(now = false) {
     ]);
   }
   const ranked = [...layers].sort((a, b) => a[1] - b[1]).map(([layer]) => layer);
-  for (const { host, popover } of ranked) {
+  const back: TopLayer[] = [];
+  for (const layer of ranked) {
+    const { host, popover } = layer;
     // A host the page took out (`documentElement.innerHTML = ''`, a new <html>) goes back.
-    if (!host.isConnected) host.ownerDocument.documentElement?.append(host);
+    if (!host.isConnected) {
+      host.ownerDocument.documentElement?.append(host);
+      if (host.isConnected) back.push(layer);
+    }
     // Showing fails only out of the document (no <html> to put the host in).
     if (!host.isConnected) continue;
     if (isOpen(popover)) Reflect.apply(hide, popover, []);
@@ -174,6 +184,8 @@ function raise(now = false) {
     Reflect.apply(hide, el, []);
     Reflect.apply(show, el, []);
   }
+  // Once every layer is back in its place.
+  for (const layer of back) layer.onBack?.();
 }
 
 /**
