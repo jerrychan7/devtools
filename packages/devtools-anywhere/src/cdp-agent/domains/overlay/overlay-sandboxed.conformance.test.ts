@@ -119,6 +119,47 @@ test("hideHighlight sent while a sandboxed iframe's node is being highlighted le
   assert.equal(layers, 0);
 });
 
+test("of two highlightNode commands for a sandboxed iframe's nodes sent at once, the later is drawn, as in Chrome", async () => {
+  // Chrome applies the commands in order, the later highlight replacing the earlier. Ours awaits the
+  // iframe's agent for each: the earlier answered first must not take the later's turn. Its overlay is
+  // not in the page's DOM, so only ours is looked at, against the later node's box on the page.
+  const { drawn, box } = await run(oursOverlays, async side => {
+    await side.send('Overlay.enable');
+    const { grid, flex } = await childNodeIds(side, 'grid', 'flex');
+    const highlight = (nodeId: number | undefined) =>
+      `window.__client.send('Overlay.highlightNode', ${JSON.stringify({ nodeId, highlightConfig: { contentColor: BLUE } })})`;
+    const sent = await side.send('Runtime.evaluate', {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `Promise.all([${highlight(grid)}, ${highlight(flex)}]).then(replies => replies.filter(r => r.error).length)`,
+    });
+    assert.equal(get(get(sent, 'result'), 'value'), 0);
+    await settle(side);
+    const layer = await side.send('Runtime.evaluate', {
+      returnByValue: true,
+      expression: `(() => {
+        const boxes = [...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ?? [])];
+        const r = boxes[0]?.getBoundingClientRect();
+        return r && [r.left, r.top].map(Math.round);
+      })()`,
+    });
+    const frame = await side.send('Runtime.evaluate', {
+      returnByValue: true,
+      expression: "(r => [r.left, r.top])(document.getElementById('child').getBoundingClientRect())",
+    });
+    const node = await side.send('Runtime.evaluate', {
+      returnByValue: true,
+      contextId: await childContext(side),
+      expression: "(r => [r.left, r.top])(document.getElementById('flex').getBoundingClientRect())",
+    });
+    const [fx = 0, fy = 0] = get(get(frame, 'result'), 'value') as number[];
+    const [nx = 0, ny = 0] = get(get(node, 'result'), 'value') as number[];
+    await side.send('Overlay.disable');
+    return { drawn: get(get(layer, 'result'), 'value'), box: [Math.round(fx + nx), Math.round(fy + ny)] };
+  });
+  assert.deepEqual(drawn, box);
+});
+
 test("a highlight or title bar sent while a persistent overlay checks a sandboxed iframe's ids stays, as in Chrome", async () => {
   // Chrome applies the commands in order: the persistent overlay's takes the highlight and the title
   // bar away, and a highlight or a title bar sent after it is drawn (each takes the other's place).

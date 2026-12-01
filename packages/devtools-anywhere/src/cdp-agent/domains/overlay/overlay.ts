@@ -92,6 +92,14 @@ class Highlighter {
     return this.layer.show();
   }
 
+  /**
+   * Takes the next generation for a highlight still to be drawn (a merged frame's, awaited): its
+   * turn is its command's, so that a later command, of the same kind or not, stands.
+   */
+  claim(): number {
+    return ++this.drawn;
+  }
+
   /** Clips the highlight's boxes to `path` (a CSS clip-path, '' for none): isolation's holes. */
   clip(path: string) {
     this.layer.clip(path);
@@ -175,9 +183,9 @@ class Highlighter {
   /**
    * Highlights an element out of reach, a merged sandboxed iframe's, by its box model as its
    * agent reports it, mapped into the top viewport (`m`); `name` is its label's selector.
+   * Drawn in the generation {@link claim}ed for its command.
    */
   remote(model: Protocol.DOM.BoxModel, m: DOMMatrixReadOnly, config: Config, name: string) {
-    this.drawn++;
     this.untrack();
     this.grid(null, {});
     const map = (q: number[]) => mapPoints(m, q);
@@ -611,7 +619,8 @@ export function registerOverlay(
       objectId: params.objectId,
     };
     const client = mergedFrames.forSession(session);
-    const generation = highlighter.generation;
+    // Its turn taken now, as the command arrives: a later one, sent before this one's answers, stands.
+    const generation = highlighter.claim();
     const request: MergedRequest = { hover: { ...ids, config: params.highlightConfig } };
     const [box, described, parts] = await Promise.all([
       client.ask(ns, 'DOM.getBoxModel', ids),
