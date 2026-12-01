@@ -326,3 +326,15 @@ test('a mouse drag after a touch left held', async () => {
   };
   await same([start, move(-10, 50, { button: 'left', buttons: 1 }), release(-10, 50), move(50, 50)]);
 });
+
+test('a hovered element moved elsewhere counts as removed', async () => {
+  await same([
+    move(150, 150),
+    inPage(() => {
+      const inner = document.getElementById('inner');
+      if (inner) document.body.append(inner);
+    }),
+    move(160, 160),
+    move(50, 50),
+  ]);
+});
