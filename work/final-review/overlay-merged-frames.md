@@ -5,7 +5,7 @@
 - 状态：待最终审查
 - 负责会话：overlay-merged-frames（local 会话，worktree overlay-merged-frames-e1ffff）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
-- 开始：2026-11-30　最后更新：2026-11-30
+- 开始：2026-11-30　最后更新：2026-12-01
 
 由 overlay-others 拆出（用户 2026-11-30）。测试页、截图办法与协议字段对照见 overlay-others 卡（拆分时共用，开工时把本卡相关的抄过来）。绘制采用路线 B（用户 2026-11-30）：由 overlay-drawing 卡把 Chrome 的 inspector_overlay 包接进页面，本卡只算几何数据交给它画；绘制类改动等 overlay-drawing 完成再做。
 
@@ -58,6 +58,8 @@
 
 - Chrome 的隔离手柄宽 20px（我们 16px）；Chrome 的遮罩盖在其他常驻叠加层之上，我们的盖不住
 - 我们的 Input 域命中测试跳过自己的层：`Input.dispatchMouseEvent` 按在并入 iframe 上方的隔离手柄上会进 iframe
+
+- 更新（2026-12-01，review-frames-drawing 卡 E3–E6）：连续两次高亮并入节点后一次被丢（generation 改为命令到达时占号）、发给并入 iframe 的请求没超时（改用 FAN_OUT_TIMEOUT：校验超时 set* 报错，取数据超时复位 pending 下一帧重取）、每次 set* 后常驻层闪一帧（用校验答复预填）、zoom 下 flex 子项 baseSize 没缩放（实测 Chrome：baseSize、baseline 随 zoom 缩放，mainGap/crossGap 不缩放）已修，提交见该卡。
 
 ## 进度
 

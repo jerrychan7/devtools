@@ -1,11 +1,11 @@
 # overlay-top-layer
 
 - 目标：所有叠加层（常驻与悬停高亮）在模态 dialog、popover、全屏元素之上也可见，且保持在 `<devtools-anywhere>` 面板之下
-- 验收：`domains/overlay/overlay-top-layer.conformance.test.ts` 全绿（本卡建；根元素 zoom 下悬停高亮一例原为 todo，dom-box-model-zoom 卡已解决并去掉 todo，1a0fd68b）；`tests/e2e/overlay-panel.test.ts` 全绿（面板在叠加层之上）
+- 验收：`domains/overlay/overlay-top-layer.conformance.test.ts` 全绿（本卡建；根元素 zoom 下悬停高亮一例原为 todo，dom-box-model-zoom 卡已解决并去掉 todo，14cf60cb）；`tests/e2e/overlay-panel.test.ts` 全绿（面板在叠加层之上）
 - 状态：待最终审查
 - 负责会话：overlay-top-layer（local 会话，worktree overlay-top-layer-f4bd40）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
-- 开始：2026-11-30　最后更新：2026-11-30
+- 开始：2026-11-30　最后更新：2026-12-01
 
 ## 复现与截图
 
@@ -31,7 +31,7 @@
 - 做错的代价：中：会和页面自己的顶层元素互动，可改回。
 - 推荐：做。
 - 处理：已按推荐
-- 决定：做了（e732b10e、909ba8ca）。共用模块 `core/top-layer.ts`（由视觉缺陷遮罩的 `raise()` 抽出）：每层是 shadow host 里的 manual popover（toggle 事件不出 shadow root），页面开顶层元素（toggle、fullscreenchange、dialog 的 open 属性）或拿走、移动我们的层时，按层级依次重新 show，再把我们自己的 popover（面板）重新 show；每帧至多一次。层级从低到高：视觉缺陷遮罩、SVG 层、绘制层 iframe、高亮层、高亮的 grid iframe、视口尺寸标签，面板最上。
+- 决定：做了（385201be、7f4d27ca）。共用模块 `core/top-layer.ts`（由视觉缺陷遮罩的 `raise()` 抽出）：每层是 shadow host 里的 manual popover（toggle 事件不出 shadow root），页面开顶层元素（toggle、fullscreenchange、dialog 的 open 属性）或拿走、移动我们的层时，按层级依次重新 show，再把我们自己的 popover（面板）重新 show；每帧至多一次。层级从低到高（现 `core/top-layer.ts` 的 RANK）：视觉缺陷遮罩（vision）、隔离手柄（tools）、高亮层（highlight）、高亮的绘制 iframe（highlightDrawing）、常驻叠加层的绘制 iframe（drawing）、铰链与刘海（device）、视口尺寸标签（viewportSize）、布局偏移区域（layoutShifts）、帧率面板（fpsMeter），面板最上。页面拿走层的宿主后由 `raise()` 放回时调 `TopLayer.onBack`，绘制层当场重画（2026-12-01，review-frames-drawing 卡 D3）；`keepOnTop` 在页面没有根元素时不再抛错（D1）。
 
 ### 视觉缺陷模拟给叠加层滤色
 - Chrome：叠加层不被滤色（见「实测结果」）。
@@ -41,7 +41,7 @@
 - 做错的代价：低。
 - 推荐：做。
 - 处理：已按推荐
-- 决定：做了（909ba8ca），e2e `overlay-panel` 与对照测试覆盖。
+- 决定：做了（7f4d27ca），e2e `overlay-panel` 与对照测试覆盖。
 
 ### 根元素的 zoom、transform、filter 让叠加层错位
 - Chrome：叠加层不受影响（见「实测结果」）。
@@ -51,7 +51,7 @@
 - 做错的代价：低。
 - 推荐：随「顶层元素遮挡叠加层」一起做。
 - 处理：已按推荐
-- 决定：做了（909ba8ca）。根元素 zoom 下悬停高亮的 padding、content 盒仍偏，是 `DOM.getBoxModel` 没乘祖先 zoom，另开 dom-box-model-zoom 卡，对照测试那一例标 todo（4092c585）；该卡已修复（fcb10004、4cc9bc80），todo 已去掉、该例通过（1a0fd68b），CHANGELOG 的偏差括注已删（3c1db937）。
+- 决定：做了（7f4d27ca）。根元素 zoom 下悬停高亮的 padding、content 盒仍偏，是 `DOM.getBoxModel` 没乘祖先 zoom，另开 dom-box-model-zoom 卡，对照测试那一例标 todo（e1fdbbd7）；该卡已修复（e69feb92、08e92c15），todo 已去掉、该例通过（14cf60cb），CHANGELOG 的偏差括注已删（cd60bde9）。
 
 ### 模态 dialog 打开时隔离模式手柄失效
 - Chrome：手柄照样能拖（见「实测结果」）。
@@ -61,17 +61,17 @@
 - 做错的代价：低。
 - 推荐：做能做的，光标写进 limitations。
 - 处理：已按推荐
-- 决定：做了（7bb6c8b6）；光标写进 limitations（1b2b2260）。Chrome 写 `!important` 而我们不写，归 overlay-others 卡（已写进）。
+- 决定：做了（589e0291）；光标写进 limitations（7be6c23c）。Chrome 写 `!important` 而我们不写，归 overlay-others 卡（已写进）。
 
 ### 页面看得到的我们的层
 - Chrome：叠加层不在 DOM 里。
 - 我们：根元素末尾有我们的元素，每层一个（`data-devtools-anywhere` 标名，open shadow root）；DOM 查询、MutationObserver 看得到；grid、flex 的 iframe 在 shadow root 里，不再计入 `window.length`、`frames`（实测为 0），toggle 事件不出 shadow root。
 - 推荐：写进 limitations（原本就写了单个 iframe 的情形，改成现状）。
 - 处理：已按推荐
-- 决定：已写（1b2b2260）。
+- 决定：已写（7be6c23c）。
 
 ## 进度
 
 - 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0
 - 卡住：无
-- 已完成：多角度复审（正确性与生命周期、测试对照 Chrome、性能与页面干扰、文档与提交）一轮，返工（90988129、3c45c88c、51d1d843）后复审无问题；其他未认领叠加层卡片行号已同步（21bd7db1），overlay-flex、overlay-grid 已通知负责会话；改前基线：对照测试 12 例、e2e 2 例失败，改后全过（当时 1 例 todo，已由 dom-box-model-zoom 卡解决）；对照测试（d6783a40，其正文「all but one fail」不准，实为 filter 两例改前就通过；修正 4092c585）；共用顶层模块与视觉遮罩迁入（e732b10e）；各叠加层入顶层（909ba8ca）；模态下隔离手柄（7bb6c8b6）；limitations（1b2b2260）；新卡 dom-box-model-zoom
+- 已完成：多角度复审（正确性与生命周期、测试对照 Chrome、性能与页面干扰、文档与提交）一轮，返工（9c50f234、a367fe92、b251ac82）后复审无问题；其他未认领叠加层卡片行号已同步（5c255e55），overlay-flex、overlay-grid 已通知负责会话；改前基线：对照测试 12 例、e2e 2 例失败，改后全过（当时 1 例 todo，已由 dom-box-model-zoom 卡解决）；对照测试（5f3fa445，其正文「all but one fail」不准，实为 filter 两例改前就通过；修正 e1fdbbd7）；共用顶层模块与视觉遮罩迁入（385201be）；各叠加层入顶层（7f4d27ca）；模态下隔离手柄（589e0291）；limitations（7be6c23c）；新卡 dom-box-model-zoom

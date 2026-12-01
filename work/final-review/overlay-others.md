@@ -5,7 +5,7 @@
 - 状态：待最终审查
 - 负责会话：overlay-others（worktree overlay-others-209dee，分支 claude/overlay-others-209dee）
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
-- 开始：2026-11-30　最后更新：2026-11-30
+- 开始：2026-11-30　最后更新：2026-12-01
 
 路径缩写：`agent/` = `packages/devtools-anywhere/src/cdp-agent/`，`overlay/` = `agent/domains/overlay/`，`support/` = `packages/devtools-anywhere/test-support/`；`fe/` = `devtools-frontend.ignore/devtools-frontend/front_end/`，`io/` = `devtools-frontend.ignore/devtools-frontend/inspector_overlay/`（Chrome 叠加层页面的绘制 JS，随 Chrome 发布；路径和盒子由 Blink 的 C++ 算好传给它），`pdl/` = `devtools-frontend.ignore/devtools-frontend/third_party/blink/public/devtools_protocol/domains/`。后三者在本地前端 checkout 里，行号以 `REVISION` 3d48567555b6 为准。
 
@@ -44,6 +44,7 @@
 - 推荐：做，理由：协议语义对齐，成本小
 - 实测（2026-11-30）：highlightNode、highlightRect、highlightQuad、highlightFrame 未 enable 报该错（-32600）；setInspectMode、各 setShow*、setShowHinge、hideHighlight 不报
 - 处理：已做（02f8c8c7）：Overlay 域记 enable 状态，四条命令未 enable 报 -32600
+- 更新（2026-12-01，review-frames-drawing 卡）：顶层 frame 的 highlightFrame 未 enable 时 Chrome 返回成功（`inspector_overlay_agent.cc:1206-1209` 只重选工具，不查 enable），我们原先报 -32600；已改为只对有 owner 的 frame 查 enable，CHANGELOG 措辞同步。
 - 决定：按推荐做（可逆、低成本）
 
 （原为读码结论，以下各条已逐条实测并处理，见各条「处理」。）原文：以下差异都还没有实测。「我们」是 2026-11-30 读代码得出的现状；「Chrome」只写源码里能确定的部分：叠加层页面的绘制 JS（`io/`）和前端发什么（`fe/`），由 C++ 决定的标「待对照源码」，实际表现一律「<待实测>」。「容器查询：标出被查询的后代」和「并入的沙箱 iframe 里的常驻叠加层」来自 roadmap；原来笼统的「scroll-snap、隔离、铰链、刘海、框架的细节」拆成了下面各条；其余是读代码新发现的。「能否做、成本」里的行数都是估计，「推荐」是实测前的初步意见。
@@ -72,6 +73,7 @@
   - 实测（无头 Chrome for Testing 159.0.8154.13，并入沙箱 iframe 里的元素，与顶层同一套绘制）：Chrome 的手柄宽 20px（我们 16px）；Chrome 的遮罩盖在 grid、flex、scroll-snap、容器查询等其他常驻叠加层之上，我们的遮罩在 SVG 层，排在绘制层之下，盖不住它们。`overlay-sandboxed.conformance.test.ts` 的隔离用例因此只看隔离本身
   - 「我们」的行号已过时：当时为 `tools.ts` 的 `isolate`、`dragHandle`、`IsolatedBox`；手柄改尺寸经 `resize` 回调（自己的元素直接写内联样式，并入 iframe 的元素经其代理，`merged.ts` 的 `resizeIsolated`）；按在手柄 div 上时 `setPointerCapture`，之后的 pointermove 归它（不这样的话，手柄在并入 iframe 上方时按下后的移动全进了 iframe，实测）
 - 处理：已做（efda42b1、c77a6396、e0d8fba6、d5aaab65）：交给 inspector_overlay 包的 drawIsolatedElementHighlight 画（`highlights/isolated.ts`），拖动由包的 DragResizeHandler 判断与计算（`isolation-input.ts` 转发鼠标），`InspectorOverlayHost.send` 写内联 `!important`；常驻层的 RANK 调到 highlightNode 之上；对照测试 `overlay-isolation.conformance.test.ts`。页面做不到的（手柄上方须有我们的元素显示光标、页面先于我们的捕获监听器仍收到事件）写进 limitations；复审返工（8edcb1a4、7b181f97、3fda4c41、f746f3d3）：无盒元素（inline 非替换、内部 SVG）不画，内容盒扣滚动条，非 px 尺寸不写宽高，拖动保住 pointer capture（lostpointercapture 兜底结束），只在列表变化时重装包；元素暂时无盒时旧手柄仍接管鼠标（Chrome 的包按 highlightIndex 保留路径，同样如此）；scrollbar-gutter: stable 的槽也扣、1px 以内的差视为取整（7e5b72d8）
+- 更新（2026-12-01，review-frames-drawing 卡）：触摸按在手柄上不再开始拖动（Chrome 的叠加层只听 mouse 事件，触摸拖动不产生 mouse 事件；笔会产生，照旧能拖），原先拖动状态卡住、下次点按把元素改到点按处；监听改走浏览器原生 addEventListener（页面包装看不到）。
 - 决定：按推荐做（可逆、低成本）
 
 ### 我们的 Input 域在叠加层手柄上

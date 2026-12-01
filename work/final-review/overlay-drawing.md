@@ -5,7 +5,7 @@
 - 状态：待最终审查（已合入 dev/0.6.0，2026-11-30）
 - 负责会话：叠加层绘制层实现（overlay-drawing-949e84）；调研由「叠加层绘制路线调研」完成
 - 基准版本：159.0.8154.13（前端 REVISION 3d48567）
-- 开始：2026-11-30　最后更新：2026-11-30
+- 开始：2026-11-30　最后更新：2026-12-01
 
 ## 复现与截图
 
@@ -112,7 +112,7 @@
   - ESM 是严格模式，不能用 `with`；改为用 acorn 找出包里引用的所有自由标识符，作为外层函数的形参，调用时传 iframe 窗口上的同名属性。效果同 `with(win)`。
   - `X.innerHTML = ''` 换成 `X.replaceChildren()`（Trusted Types）；包里出现其他 HTML 注入写法时构建失败。
 - 运行时（`domains/overlay/drawing.ts`）：管理顶层唯一的叠加层 iframe，加载包，每帧 `reset` 后按顺序 dispatch；页面把 iframe 移走或重载时重建。
-- 几何（`domains/overlay/geometry/` 下按工具分文件）：grid、flex 输出 Blink `inspector_highlight.cc` 格式的数据（字段对照下方「实测：Blink 的数据格式」）。后续卡片在这里补字段。
+- 几何（`domains/overlay/highlights/` 下按工具分文件）：grid、flex 输出 Blink `inspector_highlight.cc` 格式的数据（字段对照下方「实测：Blink 的数据格式」）。后续卡片在这里补字段。
 
 ### 实测：Blink 的数据格式（`Overlay.getGridHighlightObjectsForTest`、`getHighlightObjectForTest`，基准版本）
 - grid：`gridBorder` 是轨道总范围（含对齐偏移，不是内容盒）的矩形路径 `M tl L tr L br L bl Z`；`rows` 每条轨道两条边，起边从左到右、止边从右到左；`columns` 同理，起边从上到下、止边从下到上；`rowGaps`、`columnGaps` 每对相邻轨道间一个矩形，gap 为 0 也输出；`areaNames` 等无内容时是空对象/空数组。
@@ -120,6 +120,7 @@
 
 ## 进度
 
-- 下一步：构建产物与加载 → 绘制层运行时 → grid、flex 迁移 → 对照测试。
+- 下一步：等用户最终审查
 - 卡住：无
-- 已完成：路线 B 的原型实测（原型已删）；用户拍板采用 B；三件前置已确认（见「实现方案」）
+- 已完成：路线 B 的原型实测（原型已删）；用户拍板采用 B；三件前置已确认（见「实现方案」）。实现（dev/0.6.0 上的提交）：构建产物与按需加载 81993f98；绘制层运行时 c5af9dc8；grid、flex 改由它画 3a031263；审查返工 73b3120b、7e807dba、46f00179；文档 70ff28b7；相关卡片同步 f40b8fdd、ddd16694；交最终审查 20e164a9。内容去处：用户可见的改动在 CHANGELOG（Grid/Flex 由 Chrome 的叠加层代码绘制一条），限制在 `docs/limitations.md`「Layout overlays」，结构在 `domains/overlay/inspector-overlay/README.md` 与 `drawing.ts` 头注释。
+- 2026-12-01 审查返工（review-frames-drawing 卡）：安装失败后不再重试（D1）、宿主被移走后事件驱动的层空白（D3）、标签平台取页面 UA（D5）、悬停切换重建 iframe（D7）、帧循环和监听器走页面全局（D8）、构建期全局名分析不分作用域（D9）已修；加载失败的重试经实测有效（D6，只加了锁定测试）。提交见该卡。
