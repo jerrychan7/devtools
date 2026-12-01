@@ -79,6 +79,7 @@ F16（属 merged-frames，需实测）. `merged.ts:150` 只缩放 baseline，没
 范围外发现：
 - `writing-mode: vertical-rl` 的显示滚动条的 grid 滚动容器，行内轴位置比 Chrome 少 15px（原来就有）：写进 overlay-grid 卡。
 - 文本节点悬停高亮：新卡 `work/overlay-text-highlight.md`。
+- review-overlays 卡转来（2026-12-01，未实测）：CSS zoom 大于 1 时 client 盒先除以 zoom 再取整（element.cc:2658-2697），`flex.ts`、`grid-layout.ts` 用 offset/client 差值算滚动条宽度，可能差 1 像素；scroll-snap 已在 33186a00 修（取最接近参考宽度的整像素）。待实测 zoom 下显示滚动条的 flex、grid 容器，之后决定改不改。
 
 ## 进度
 
