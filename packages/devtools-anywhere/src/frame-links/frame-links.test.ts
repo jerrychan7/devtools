@@ -874,3 +874,23 @@ test("an embed made to show an image keeps its frame, whose window is not taken 
     await page.close();
   }
 });
+
+// An opaque origin's hello is heeded only when the list names sandboxed, as another origin's only
+// when the list names it: till then, its window is not taken for any element's.
+test("an opaque origin's hello the list does not trust leaves its embed's window unknown", async () => {
+  const page = await embedParent();
+  try {
+    const hello = "<script>parent.postMessage({ type: 'devtools-anywhere:frame-hello', id: 'opaque' }, '*')</script>";
+    await addEmbed(page, 'a', `data:text/html,${encodeURIComponent(hello)}`, 'text/html');
+    await page.waitForFunction(() => window.length === 1, { timeout: 5000, polling: 50 });
+    await settle();
+    // Had embed a's window been recognized from its hello, the second embed's would be told apart.
+    await addEmbed(page, 'b', linkableChild());
+    const child = await childFrame(page);
+    await child.waitForFunction(() => 'DevtoolsAnywhere' in window);
+    await settle();
+    assert.deepEqual(await links(page), [], "either window may be either embed's");
+  } finally {
+    await page.close();
+  }
+});

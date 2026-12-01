@@ -23,6 +23,7 @@ import {
   postToTrusted,
   readHello,
   refuseOpaqueHello,
+  refuseOpaqueOrigin,
 } from './protocol';
 
 /** A linked iframe: its link's port, and the hello's id it answered. */
@@ -51,6 +52,8 @@ export function linkChildren(patterns: readonly OriginPattern[]): () => void {
    * window, with the hello's id, the one its document accepts.
    */
   const onOpaqueHello = (event: MessageEvent, hello: FrameHello) => {
+    // Trusted first: an untrusted window is not even taken for an element's (recognizeEmbed).
+    if (refuseOpaqueOrigin(patterns, event)) return;
     const found = ownerOfWindow(event.source);
     const owner = found?.owner;
     // The document as of the hello, and once the frames have seen every load since.
