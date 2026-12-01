@@ -516,7 +516,17 @@ function hookListeners(listeners: WeakMap<EventTarget, ListenerRecord[]>) {
       return add.call(this, type, listener, options);
     if (!found) listeners.set(target, (found = []));
     const list = found;
-    const record: ListenerRecord = { type, listener, capture, passive: !!opts?.passive, once: !!opts?.once, signal };
+    // Unless the page says, touchstart, touchmove, wheel and mousewheel listeners of the window, the document, its
+    // root and body are passive (the DOM's default passive value), as Chrome lists them.
+    const doc = (target as Node).ownerDocument;
+    const passive =
+      opts?.passive !== undefined
+        ? !!opts.passive
+        : /^(touch(start|move)|(mouse)?wheel)$/.test(type) &&
+          (target === (target as Window).window ||
+            (target as Node).nodeType === 9 ||
+            (!!doc && (target === doc.documentElement || target === doc.body)));
+    const record: ListenerRecord = { type, listener, capture, passive, once: !!opts?.once, signal };
     // A method keeps its name through minification, so browser DevTools attached to the
     // page (which also list this helper) show what it is.
     const forget = {
