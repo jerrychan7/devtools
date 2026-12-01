@@ -369,3 +369,33 @@ test('the overlay is drawn for the same kinds of element as in Chrome', async ()
   await t.page.evaluate(() => document.getElementById('kinds')?.remove());
   assert.deepEqual(differ, []);
 });
+
+/**
+ * Elements with no style in Blink (no ComputedStyle, ContainerQueriedByElement in
+ * inspector_dom_agent.cc:2426) query nothing: a light child of a shadow host that no slot takes,
+ * the descendants of a container in a `display: none` subtree (its own `display: none` included),
+ * which a style() query, unlike a size query, would still answer. Asked of Chrome first: a page
+ * script reading an element's computed style gives it one that Blink keeps, and then lists it.
+ */
+const UNSTYLED = `<div id=un style="position:absolute;left:0;top:480px;width:300px">
+  <div id=u1 class=c><div id=u1h><i id=u1a class=q></i><i id=u1b class=q slot=s></i></div></div>
+  <div id=u2 style="--k:1;display:none"><i id=u2a class=qs></i></div>
+  <div style="display:none"><div id=u3 style="--k:1"><i id=u3a class=qs></i></div></div></div>`;
+
+test('elements with no style in Blink are not listed, as in Chrome', async () => {
+  await t.page.evaluate(html => {
+    document.body.insertAdjacentHTML('beforeend', html);
+    const root = document.getElementById('u1h')?.attachShadow({ mode: 'open' });
+    if (root) root.innerHTML = '<slot name=s></slot>';
+  }, UNSTYLED);
+  const lists: string[][][] = [[], []];
+  for (const [i, side] of [t.chrome, t.ours].entries())
+    for (const selector of ['#u1', '#u2', '#u3']) {
+      const { nodeIds } = await side.send('DOM.getQueryingDescendantsForContainer', {
+        nodeId: await nodeId(side, selector),
+      });
+      lists[i]?.push(await names(side, nodeIds));
+    }
+  await t.page.evaluate(() => document.getElementById('un')?.remove());
+  assert.deepEqual(lists[1], lists[0]);
+});
