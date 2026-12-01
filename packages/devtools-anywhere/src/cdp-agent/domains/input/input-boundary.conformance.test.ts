@@ -338,3 +338,30 @@ test('a hovered element moved elsewhere counts as removed', async () => {
     move(50, 50),
   ]);
 });
+
+test('a hovered element put back in its place, still under the mouse', async () => {
+  await same([
+    move(150, 150),
+    inPage(() => {
+      const inner = document.getElementById('inner');
+      inner?.parentNode?.append(inner);
+    }),
+    move(160, 160),
+    move(50, 50),
+  ]);
+});
+
+test("a hovered element's ancestor moved elsewhere", async () => {
+  await same([
+    move(150, 150),
+    inPage(() => {
+      const box = document.getElementById('box');
+      const wrapper = document.createElement('div');
+      wrapper.id = 'wrapper';
+      document.body.prepend(wrapper);
+      if (box) wrapper.append(box);
+    }),
+    move(160, 160),
+    move(50, 50),
+  ]);
+});
