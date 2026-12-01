@@ -484,6 +484,7 @@ test("the overlays' frame loops and window listeners go past the page's wrappers
     });
     await t.ours.send('Overlay.setInspectMode', { mode: 'searchForNode', highlightConfig: { contentColor: red(0.2) } });
     await t.ours.send('Overlay.setShowFPSCounter', { show: true });
+    await t.ours.send('Overlay.setShowScrollBottleneckRects', { show: true });
     await t.ours.send('Overlay.setShowLayoutShiftRegions', { result: true });
     // A layout shift for its region to fade.
     await t.page.evaluate(() => document.getElementById('c')?.style.setProperty('top', '390px'));
@@ -501,6 +502,7 @@ test("the overlays' frame loops and window listeners go past the page's wrappers
   } finally {
     await t.ours.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} });
     await t.ours.send('Overlay.setShowFPSCounter', { show: false });
+    await t.ours.send('Overlay.setShowScrollBottleneckRects', { show: false });
     await t.ours.send('Overlay.setShowLayoutShiftRegions', { result: false });
     await t.page.evaluate(() => document.getElementById('c')?.style.setProperty('top', '380px'));
     await t.ours.send('Overlay.setShowWindowControlsOverlay', {});

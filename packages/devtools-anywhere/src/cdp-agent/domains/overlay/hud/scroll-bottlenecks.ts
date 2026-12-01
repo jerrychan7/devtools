@@ -19,6 +19,7 @@ import { ownerContentToTop } from '../../../core/frames/geometry';
 import { isOwn } from '../../../core/nodes/nodes';
 import { contentDocumentOf, isFrameOwner } from '../../../core/realm';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../../core/top-layer';
+import { disconnect, listenNative, newObserver, nextFrame, observe, unlistenNative } from '../../../core/natives';
 
 // DebugColors: the stroke (2 px) and its fill at 30/255 alpha.
 const TOUCH = '239,229,60';
@@ -202,7 +203,8 @@ function documentLevel(target: EventTarget): boolean {
 export function scrollBottleneckRects(ctx: Context, zIndex: number) {
   const layer = new OwnLayer('overlay-scroll-bottlenecks', RANK.scrollBottlenecks, LAYER_STYLE(zIndex));
   let canvas: HTMLCanvasElement | null = null;
-  let raf = 0;
+  /** Cancels the next frame's draw, while the regions are shown. */
+  let cancelDraw: (() => void) | null = null;
   let dirty = true;
   let takenAt = -Infinity;
   /** How long the last walk took, in ms. */
@@ -210,7 +212,8 @@ export function scrollBottleneckRects(ctx: Context, zIndex: number) {
   let stop: (() => void) | null = null;
 
   const draw = (now: number) => {
-    raf = requestAnimationFrame(draw);
+    // By the browser's own requestAnimationFrame: the page's wrappers (zone.js) do not see the loop.
+    cancelDraw = nextFrame(draw);
     if (!dirty && now - takenAt < REFRESH && canvas?.isConnected) return;
     // On a page that keeps changing, the walk over its elements takes at most a fifth of the time.
     if (dirty && now - takenAt < cost * 4 && canvas?.isConnected) return;
@@ -244,8 +247,8 @@ export function scrollBottleneckRects(ctx: Context, zIndex: number) {
   };
 
   const hide = () => {
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
+    cancelDraw?.();
+    cancelDraw = null;
     stop?.();
     stop = null;
     canvas = null;
@@ -254,26 +257,26 @@ export function scrollBottleneckRects(ctx: Context, zIndex: number) {
 
   return (show: boolean) => {
     if (!show) return hide();
-    if (raf) return;
+    if (cancelDraw) return;
     const win = frames.top.window as Window & typeof globalThis;
     const releaseRoots = ctx.shadowRoots.acquire();
     const mark = () => {
       dirty = true;
     };
-    const observer = new win.MutationObserver(records => {
+    const observer = newObserver(records => {
       if (records.some(r => !isOwn(r.target))) mark();
     });
-    observer.observe(win.document, { subtree: true, childList: true, attributes: true, characterData: true });
-    win.addEventListener('scroll', mark, { capture: true, passive: true });
-    win.addEventListener('resize', mark);
+    observe(observer, win.document, { subtree: true, childList: true, attributes: true, characterData: true });
+    listenNative(win, 'scroll', mark, { capture: true, passive: true });
+    listenNative(win, 'resize', mark);
     stop = () => {
-      observer.disconnect();
-      win.removeEventListener('scroll', mark, { capture: true });
-      win.removeEventListener('resize', mark);
+      disconnect(observer);
+      unlistenNative(win, 'scroll', mark, { capture: true });
+      unlistenNative(win, 'resize', mark);
       releaseRoots();
     };
     dirty = true;
-    raf = requestAnimationFrame(draw);
+    cancelDraw = nextFrame(draw);
   };
 }
 
