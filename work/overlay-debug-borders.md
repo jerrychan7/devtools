@@ -28,8 +28,9 @@
 - 能否做、成本：Chromium 系浏览器里 `PerformanceObserver({type: 'layout-shift'})` 能拿到每次偏移的 sources（最多 5 个节点的 previousRect/currentRect），可以在叠加层上画；路线 B 的 inspector_overlay 包不画这个，要自己画（约 100 行，含颜色与持续时间的实测）。sources 只有前 5 个、Firefox/Safari 没有这个条目，所以只是近似。
 - 做错的代价：低
 - 推荐：A 实现（Chromium 内近似，其他浏览器开启时报不支持）；B 返回成功、记 roadmap 以后做；C 当作做不到报错
-- 处理：待拍板
-- 决定：
+- 实测与源码（159.0.8154.13）：区域是本帧所有偏移节点新旧可见矩形的并集，蓝色 alpha 60/255、无边框，50 个 HUD 帧内按整数步长淡出（`LayoutShiftTracker::SendLayoutShiftRectsToHud`、`DebugColors::LayoutShiftRectFillColor`、`kFadeSteps`）；输入后紧接着的偏移不画；Overlay.disable 恢复原调试状态（`InspectorOverlayAgent::disable`）；实测同源 iframe 里的偏移不画
+- 处理：已做（eb157b1c、8ff86b78）：顶层文档的 `layout-shift` 条目 sources 画成一条路径（重叠处只填一次），逐帧按 Chrome 的步长淡出；截图对照 Chrome 一致；没有该条目的浏览器开启时报不支持；sources 至多 5 个写进 limitations
+- 决定：A 实现近似绘制（用户 2026-12-01）
 
 ### setShowFPSCounter 未注册
 - Chrome：开启后在左上角显示「Frame Rendering Stats」面板：已呈现/丢弃/部分呈现帧的时间轴、帧率、GPU 光栅化状态、GPU 内存
