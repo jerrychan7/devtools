@@ -365,6 +365,7 @@ Not merged (off, or no probe in it):
 - **Disabling JavaScript** (`Emulation.setScriptExecutionDisabled`): cannot be done; turning it on fails. Why: Chrome stops the page's timers and listeners at once and keeps its scripts from running after a reload; a page cannot stop its own scripts.
 - **CPU throttling** (`Emulation.setCPUThrottlingRate` above 1): cannot be done; it fails. Why: Chrome slows the page's script itself; a page cannot slow or preempt its own script.
 - **Paint flashing, layer borders, ad highlights and scrolling performance issues** (`Overlay.setShowPaintRects`, `setShowDebugBorders`, `setShowAdHighlights`, `setShowScrollBottleneckRects`): cannot be done; turning one on fails, turning it off succeeds. Why: Chrome's compositor draws them from what only the browser knows: which areas were repainted, the composited layers, which frames its ad tagging marked, and which regions scroll on the main thread.
+- **Layout shift regions** (`Overlay.setShowLayoutShiftRegions`): the region flashed is that of the shifted nodes the browser reports in a `layout-shift` entry, at most five, where Chrome's covers every shifted node; in browsers without `layout-shift` entries (Firefox, Safari) turning it on fails. Why: the page learns of shifts only from these entries.
 - Every command the page cannot carry out fails with "Not supported in the page: <why>"; those that could be done but are not yet are in the [roadmap](roadmap.md).
 
 <a id="emulated-media"></a>
