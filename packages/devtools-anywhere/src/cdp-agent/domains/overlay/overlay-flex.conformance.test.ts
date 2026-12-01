@@ -106,7 +106,8 @@ async function nodeId(side: Side, id: string): Promise<number> {
 }
 
 const red = { r: 255, g: 0, b: 0, a: 1 };
-// With the cross alignment drawn: the baselines are worked out only for it.
+// With the cross alignment drawn: the baselines are worked out only for it, the one part of
+// Chrome's overlay that reads them; without it ours are 0, which draws the same.
 const FLEX: Protocol.Overlay.FlexContainerHighlightConfig = {
   containerBorder: { color: red, pattern: 'dashed' },
   crossAlignment: { color: red },
@@ -209,11 +210,13 @@ for (const [id, what, step] of [
   ['moved', 'baselines and lines of moved items: percentages, 3D, rotations', 0.5],
   ['host', "a shadow tree's children and a slot's assigned ones", 0.1],
   ['zoomed', 'baselines under zoom', 0.1],
+  // Pseudo-elements are placed from their used sizes, to a pixel (as #pseudo and the like).
   ['col', '::before and ::after aligned to either side of a column', 1],
   ['colrtl', '::before aligned to the start of a right-to-left column', 1],
   ['colb', "a column's baselines: the left border edge's", 0.1],
   ['colbr', "a column's baselines right to left: from the right", 0.1],
   ['colbw', "a column's baselines over wrap-reverse lines: from the right", 0.1],
+  // The boxes of vertical text items round across a 0.5px step; the baselines are compared exactly.
   ['colv', "a vertical column's baselines: the border box's middle", 1],
   ['colvr', "a vertical column's baselines right to left: still from the top", 1],
 ] as const) {
@@ -235,6 +238,7 @@ test("the gaps are Blink's: a percentage's number, 0 for calc() with one, unzoom
   for (const id of ['gaps', 'gaps2', 'zoomed']) {
     const chrome = await chromeData(id);
     const ours = await ourData(id);
+    assert.ok(chrome.flex, id);
     assert.deepEqual(
       [ours.flex?.['mainGap'], ours.flex?.['crossGap']],
       [chrome.flex?.['mainGap'], chrome.flex?.['crossGap']],
@@ -261,9 +265,10 @@ for (const id of [
     const chrome = await chromeData(id);
     const ours = await ourData(id);
     assert.equal(!!ours.flex, !!chrome.flex, 'whether it is one');
-    // Their items are in a user agent shadow tree, out of the page's reach (limitations).
-    if (!chrome.flex || !ours.flex || id === 'meter' || id === 'details') return;
+    if (!chrome.flex || !ours.flex) return;
     assert.deepEqual(round(ours.flex['containerBorder'], 0.1), round(chrome.flex['containerBorder'], 0.1));
+    // Their items are in a user agent shadow tree, out of the page's reach (limitations).
+    if (id === 'meter' || id === 'details') return;
     assert.deepEqual(lines(ours.flex, 0.1), lines(chrome.flex, 0.1));
   });
 

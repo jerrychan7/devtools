@@ -341,13 +341,24 @@ test("subgrids in scrolled, zoomed, transformed parents, or through display: con
 <div id=cp class=g style="left:300px;top:150px;width:300px;grid-template-columns:50px 60px 70px;grid-template-rows:30px;gap:5px"><div style="display:contents"><div id=cs style="display:grid;grid-column:2/4;grid-template-columns:subgrid"></div></div></div>
 <div id=vt class="g vt" style="left:10px;top:250px;width:200px;--c:40px 30px;grid-template:auto / var(--c)"></div>
 <div id=cached class=g style="left:300px;top:250px;width:200px;font-size:16px"></div>
+<div id=sh style="position:absolute;left:10px;top:350px"><div id=ss style="display:grid;grid-column:2/4;grid-template-columns:subgrid"></div></div>
 </div>`
     );
     const scrolled = document.getElementById('scp');
     if (scrolled) scrolled.scrollLeft = 25;
   });
-  for (const id of ['zs', 'scs', 'cs', 'vt', 'cached'])
-    assert.equal(differ(data(await ourGrid(id)), data(await chromeGrid(id)), id), null);
+  // A slotted subgrid: its parent grid is in the shadow tree, past the slot.
+  await t.page.evaluate(() => {
+    const root = document.getElementById('sh')?.attachShadow({ mode: 'open' });
+    if (root)
+      root.innerHTML =
+        '<div style="display:grid;width:300px;grid-template-columns:50px 60px 70px;grid-template-rows:30px;column-gap:7px"><slot></slot></div>';
+  });
+  for (const id of ['zs', 'scs', 'cs', 'vt', 'cached', 'ss']) {
+    const chrome = await chromeGrid(id);
+    assert.ok(chrome, id);
+    assert.equal(differ(data(await ourGrid(id)), data(chrome), id), null);
+  }
   // A rule edited to a value of the same computed size: the authored one read again.
   await t.page.evaluate(() => {
     const sheet = [...document.styleSheets].find(s => s.ownerNode?.textContent?.includes('#cached'));
@@ -375,7 +386,9 @@ test('an element Blink lays out otherwise is no grid container, as in Chrome', a
     assert.equal(await ourGrid(`no-${tag}`), undefined, tag);
   }
   // A fieldset is one to the persistent overlay (its anonymous content box's grid), not to a highlight.
-  assert.equal(differ(data(await ourGrid('no-fieldset')), data(await chromeGrid('no-fieldset')), 'fieldset'), null);
+  const fieldset = await chromeGrid('no-fieldset');
+  assert.ok(fieldset, 'Chrome: fieldset');
+  assert.equal(differ(data(await ourGrid('no-fieldset')), data(fieldset), 'fieldset'), null);
 });
 
 test("a scroller's grid leaves out its classic scrollbars as in Chrome, on the left too", async () => {
