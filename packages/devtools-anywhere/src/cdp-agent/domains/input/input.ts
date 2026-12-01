@@ -282,8 +282,8 @@ export function registerInput({ session, frames }: Context) {
    * target goes from `before` to `now` (either missing where the mouse is out of that document):
    * out, leaves (from `before` out to what holds both, the document included when `now` is
    * missing), over and enters (from there in to `now`). As measured in Chrome, a `before` removed
-   * from its document gets no out and is replaced by its nearest ancestor still there, which the
-   * over then names as its related target, even when that is `now`.
+   * from its document or moved elsewhere gets no out and is replaced by its nearest former ancestor
+   * still there, which the over then names as its related target, even when that is `now`.
    */
   function boundary(
     kind: Kind,
@@ -292,8 +292,14 @@ export function registerInput({ session, frames }: Context) {
     p: MouseEventRequest,
     buttons: number
   ) {
-    const removed = !!before && !before.isConnected;
-    if (before && removed) before = ancestors.get(before)?.find(n => n.isConnected) as Target | undefined;
+    // Moved elsewhere counts as removed, as measured; what takes its place is an ancestor it had,
+    // still in the document it was in.
+    const was = before ? ancestors.get(before) : undefined;
+    const removed = !!before && !!was && (!before.isConnected || ancestry(before)[1] !== was[0]);
+    if (removed) {
+      const doc = was?.[was.length - 1];
+      before = was?.find(n => n.isConnected && documentOf(n) === doc) as Target | undefined;
+    }
     const from = before ? ancestry(before) : [];
     const to = now ? ancestry(now) : [];
     const shared = new Set(from.filter(n => to.includes(n)));
