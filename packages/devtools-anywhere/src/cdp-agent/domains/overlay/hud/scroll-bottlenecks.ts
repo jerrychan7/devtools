@@ -205,11 +205,15 @@ export function scrollBottleneckRects(ctx: Context, zIndex: number) {
   let raf = 0;
   let dirty = true;
   let takenAt = -Infinity;
+  /** How long the last walk took, in ms. */
+  let cost = 0;
   let stop: (() => void) | null = null;
 
   const draw = (now: number) => {
     raf = requestAnimationFrame(draw);
     if (!dirty && now - takenAt < REFRESH && canvas?.isConnected) return;
+    // On a page that keeps changing, the walk over its elements takes at most a fifth of the time.
+    if (dirty && now - takenAt < cost * 4 && canvas?.isConnected) return;
     dirty = false;
     takenAt = now;
     const root = layer.show();
@@ -229,7 +233,9 @@ export function scrollBottleneckRects(ctx: Context, zIndex: number) {
     if (!g) return;
     g.setTransform(ratio, 0, 0, ratio, 0, 0);
     g.clearRect(0, 0, width, height);
+    const started = performance.now();
     const { touch, wheel } = collect(ctx);
+    cost = performance.now() - started;
     // Touch first, then wheel, as DebugRectHistory saves them.
     for (const [action, rects] of touch)
       for (const r of regionRects(rects))
