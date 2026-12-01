@@ -1,7 +1,11 @@
 // A grid container's tracks as Blink's layout gives them to its overlay (inspector_highlight.cc reads
 // LayoutGrid), worked out from what the page's styles tell: the resolved track sizes, gaps and
 // alignment, the templates' line names and areas, the items' placement.
-import { realmOf } from '../../../core/realm';
+import { zoomOf } from '../../../core/frames/geometry';
+import { isElement, realmOf } from '../../../core/realm';
+import { borderBoxToTop } from '../../dom/dom';
+import { laysOutItems } from './common';
+import { flatChildren, layoutParent } from './flex-items';
 
 /** One axis of a grid: columns (inline) or rows (block). */
 export interface GridAxis {
@@ -152,37 +156,47 @@ export function authoredSizes(value: string, autoCount: number): string[] {
   return out;
 }
 
+/** How long a value read from the cascade is kept for an element: reading it matches every rule. */
+const KEEP_MS = 1000;
+
+/** The last declared values read, by element and property, with what and when they were read for. */
+const declaredCache = new WeakMap<Element, Map<string, { key: string; at: number; value: string | null }>>();
+
+/**
+ * An element's declared value of a property, read from the cascade again only when its computed
+ * value or style attribute changed, or a second after it was read: a rule edited to a value of the
+ * same computed size changes no key.
+ */
+function declaredOf(el: Element, property: string, declared?: DeclaredValue): string | null {
+  if (!declared) return null;
+  let typed = '';
+  try {
+    typed = String(el.computedStyleMap().get(property));
+  } catch {}
+  const resolved = realmOf(el).getComputedStyle(el).getPropertyValue(property);
+  const key = `${typed}\n${resolved}\n${el.getAttribute('style') ?? ''}`;
+  let byProperty = declaredCache.get(el);
+  if (!byProperty) declaredCache.set(el, (byProperty = new Map()));
+  const cached = byProperty.get(property);
+  const now = performance.now();
+  if (cached?.key === key && now - cached.at < KEEP_MS) return cached.value;
+  const value = declared(el, property);
+  byProperty.set(property, { key, at: now, value });
+  return value;
+}
+
 /** A template as declared, if it can stand for the computed one (no var(), which is substituted later). */
 function declaredTemplate(el: Element, property: string, declared?: DeclaredValue): string | null {
-  const value = declared?.(el, property);
+  const value = declaredOf(el, property, declared);
   // CSS-wide keywords neither: they name no tracks.
   return value && !/var\(/i.test(value) && !/^(inherit|initial|unset|revert(-layer)?)$/i.test(value.trim())
     ? value
     : null;
 }
 
-/** The last authored sizes read, by element and property, with what they were read for. */
-const authoredCache = new WeakMap<Element, Map<string, { key: string; sizes: string[] }>>();
-
-/**
- * An element's authored track sizes for a property, read from the cascade again only when its
- * computed value, its style attribute or the auto repeat's count changed: every frame would
- * match the element against every rule.
- */
+/** An element's authored track sizes for a property (Blink's GetAuthoredGridTrackSizes). */
 function authoredOf(el: Element, property: string, autoCount: number, declared?: DeclaredValue): string[] {
-  let typed = '';
-  try {
-    typed = String(el.computedStyleMap().get(property));
-  } catch {}
-  const resolved = realmOf(el).getComputedStyle(el).getPropertyValue(property);
-  const key = `${typed}\n${resolved}\n${el.getAttribute('style') ?? ''}\n${autoCount}`;
-  let byProperty = authoredCache.get(el);
-  if (!byProperty) authoredCache.set(el, (byProperty = new Map()));
-  const cached = byProperty.get(property);
-  if (cached?.key === key) return cached.sizes;
-  const sizes = authoredSizes(declared?.(el, property) ?? '', autoCount);
-  byProperty.set(property, { key, sizes });
-  return sizes;
+  return authoredSizes(declaredOf(el, property, declared) ?? '', autoCount);
 }
 
 /** A length of a computed value (px or a percentage of `basis`), or NaN for another. */
@@ -364,10 +378,10 @@ function leadingTracks(el: Element, axis: 'column' | 'row', explicit: number, li
   return lead;
 }
 
-/** A grid container's items: its element children, those of `display: contents` ones, not out of flow. */
+/** A grid container's items: its element children in the flat tree, those of `display: contents` ones, not out of flow. */
 function items(el: Element): Element[] {
   const out: Element[] = [];
-  for (const child of Array.from(el.children)) {
+  for (const child of flatChildren(el).filter(isElement)) {
     const style = realmOf(child).getComputedStyle(child);
     if (style.display === 'contents') out.push(...items(child));
     else if (style.display !== 'none' && style.position !== 'absolute' && style.position !== 'fixed') out.push(child);
@@ -399,7 +413,7 @@ const isVertical = (writingMode: string) => !writingMode.startsWith('horizontal'
 export function gridLayout(el: Element, declared?: DeclaredValue, width?: number, height?: number): GridLayout | null {
   const realm = realmOf(el);
   const style = realm.getComputedStyle(el);
-  if (!style.display.endsWith('grid')) return null;
+  if (!style.display.endsWith('grid') || !laysOutItems(el, 'grid')) return null;
   const writingMode = style.writingMode;
   const vertical = isVertical(writingMode);
   const rtl = style.direction === 'rtl';
@@ -426,6 +440,9 @@ export function gridLayout(el: Element, declared?: DeclaredValue, width?: number
   const scrollbarY = html
     ? Math.max(0, html.offsetHeight - html.clientHeight - side('border', 'top') - side('border', 'bottom'))
     : 0;
+  // What clientLeft has past the border is on the left (a right-to-left scroller, or a both-edges
+  // gutter): the content box starts after it.
+  const barLeft = html ? Math.min(scrollbarX, Math.max(0, html.clientLeft - side('border', 'left'))) : 0;
   const contentWidth = boxWidth - inset('left') - inset('right') - scrollbarX;
   const contentHeight = boxHeight - inset('top') - inset('bottom') - scrollbarY;
   const inlineContent = vertical ? contentHeight : contentWidth;
@@ -466,7 +483,8 @@ export function gridLayout(el: Element, declared?: DeclaredValue, width?: number
       addName(implicitNames, `${name}-start`, (inline ? area.columns : area.rows)[0]);
       addName(implicitNames, `${name}-end`, (inline ? area.columns : area.rows)[1]);
     }
-    const startInset = inset(inline ? inlineStart : blockStart);
+    const startSide = inline ? inlineStart : blockStart;
+    const startInset = inset(startSide) + (startSide === 'left' ? barLeft : 0);
     if (template.subgridLines !== null) {
       const own = realmOf(el).getComputedStyle(el).getPropertyValue(gapProperty) === 'normal' ? null : gap;
       const fromParent = subgridAxis(
@@ -564,7 +582,10 @@ function parentLayoutOf(parent: Element, declared?: DeclaredValue): GridLayout |
     parents = new Map();
     queueMicrotask(() => (parents = null));
   }
-  if (!parents.has(parent)) parents.set(parent, gridLayout(parent, declared));
+  if (!parents.has(parent)) {
+    const { width, height } = borderBoxToTop(parent);
+    parents.set(parent, gridLayout(parent, declared, width, height));
+  }
   return parents.get(parent) ?? null;
 }
 
@@ -582,7 +603,7 @@ function subgridAxis(
   ownGap: number | null,
   declared?: DeclaredValue
 ): Pick<GridAxis, 'positions' | 'gap'> | null {
-  const parent = el.parentElement;
+  const parent = layoutParent(el);
   const parentLayout = parent && parentLayoutOf(parent, declared);
   if (!parent || !parentLayout) return null;
   const axis = inline ? parentLayout.columns : parentLayout.rows;
@@ -591,19 +612,27 @@ function subgridAxis(
     px(style.getPropertyValue(`margin-${side}`)) +
     px(style.getPropertyValue(`border-${side}-width`)) +
     px(style.getPropertyValue(`padding-${side}`));
-  const own = el.getBoundingClientRect();
-  const theirs = parent.getBoundingClientRect();
-  /** How far in from the parent's `side` the subgrid's border box starts. */
+  // The subgrid's border box in its parent's, where the parent lays it out: unscrolled, untransformed.
+  const theirs = borderBoxToTop(parent);
+  const mine = borderBoxToTop(el);
+  const toParent = theirs.m.inverse().multiply(mine.m);
+  const corners = [toParent.transformPoint({ x: 0, y: 0 }), toParent.transformPoint({ x: mine.width, y: mine.height })];
+  const scrolled = (axis: 'x' | 'y') => (axis === 'x' ? parent.scrollLeft : parent.scrollTop);
+  const xs = corners.map(p => p.x + scrolled('x'));
+  const ys = corners.map(p => p.y + scrolled('y'));
+  /** How far in from the parent's `side` the subgrid's border box starts, in the parent's lengths. */
   const from = (side: string) =>
     side === 'left'
-      ? own.left - theirs.left
+      ? Math.min(...xs)
       : side === 'right'
-        ? theirs.right - own.right
+        ? theirs.width - Math.max(...xs)
         : side === 'top'
-          ? own.top - theirs.top
-          : theirs.bottom - own.bottom;
+          ? Math.min(...ys)
+          : theirs.height - Math.max(...ys);
+  // The parent's lengths in the subgrid's own (each unzoomed by its own zoom).
+  const scale = zoomOf(parent) / zoomOf(el);
   const offset = from(start);
-  const margin = px(style.getPropertyValue(`margin-${start}`));
+  const margin = px(style.getPropertyValue(`margin-${start}`)) / scale;
   const p = axis.positions;
   let first = 0;
   p.forEach((at, i) => {
@@ -620,6 +649,7 @@ function subgridAxis(
   // The last line's position is the end of the last track, not the start of the next one.
   if (last < p.length - 1 && positions.length > 1)
     positions[positions.length - 1] = (positions[positions.length - 1] ?? 0) - axis.gap;
+  if (scale !== 1) positions.forEach((at, i) => (positions[i] = at * scale));
   if (positions.length) {
     positions[0] = (positions[0] ?? 0) + edge(start);
     positions[positions.length - 1] = (positions[positions.length - 1] ?? 0) - edge(end);

@@ -38,10 +38,12 @@ export function exposeMatching(ctx: Context, cascade: Cascade, sheets: SheetRegi
         declarations.push(ownStyle(sheets.findRule(sheets.get(rule.styleSheetId), rule.style.range, 'style')));
       } catch {}
     }
-    // Highest priority first: an important declaration wins over normal ones.
+    // Highest priority first: an important declaration wins over normal ones. A shorthand with
+    // var() declares its longhands too, which read as '' until substituted: none to give then.
+    const declares = (d: CSSStyleDeclaration) =>
+      d.getPropertyValue(property) !== '' || Array.prototype.includes.call(d, property);
     const winner =
-      declarations.find(d => d.getPropertyPriority(property) === 'important') ??
-      declarations.find(d => d.getPropertyValue(property) !== '');
+      declarations.find(d => d.getPropertyPriority(property) === 'important') ?? declarations.find(declares);
     return winner?.getPropertyValue(property) || null;
   };
   ctx.containerQueries = els =>

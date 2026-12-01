@@ -26,6 +26,7 @@ import type { AccessibilityLoader } from '../accessibility/accessibility';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
 import { containerQueryHighlight } from './highlights/container-query';
 import { gridHighlight } from './highlights/grid';
+import { laysOutItems } from './highlights/common';
 import { flexHighlightCall } from './highlights/flex-highlight';
 
 /**
@@ -364,11 +365,13 @@ function checkWindowControls(config: Protocol.Overlay.WindowControlsOverlayConfi
 function hoverCalls(ctx: Context, el: Element, config: Config): DrawCall[] {
   const legacy = config.cssGridColor;
   const grid =
-    legacy && (legacy.r || legacy.g || legacy.b || legacy.a)
+    // An alpha left out is 1, as in Chrome: opaque black is a color.
+    legacy && (legacy.r || legacy.g || legacy.b || (legacy.a ?? 1))
       ? { rowLineColor: legacy, columnLineColor: legacy, rowLineDash: true, columnLineDash: true }
       : config.gridHighlightConfig;
   const calls: DrawCall[] = [];
-  const highlight = grid ? gridHighlight(el, grid, ctx.declaredValue) : null;
+  // A fieldset gets the persistent grid overlay, not the hovered one (measured).
+  const highlight = grid && laysOutItems(el, 'hovered grid') ? gridHighlight(el, grid, ctx.declaredValue) : null;
   // A flex container's and a flex item's parts, which Chrome's drawHighlight draws after the grid.
   // With them the grid goes into the same call: drawHighlight clears what is under the element's
   // content box first, a grid drawn before it included.

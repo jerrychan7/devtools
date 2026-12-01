@@ -254,7 +254,7 @@ test("the labels and areas look like Chrome's", async () => {
 
 test("highlightNode draws a grid container's grid as Chrome does, over the boxes, and only for a grid", async () => {
   const none = { r: 0, g: 0, b: 0, a: 0 };
-  const config = (side: Side, id: string, legacy = false) =>
+  const config = (side: Side, id: string, legacy: false | Protocol.DOM.RGBA = false) =>
     nodeId(side, id).then(nodeId => ({
       nodeId,
       highlightConfig: {
@@ -262,12 +262,14 @@ test("highlightNode draws a grid container's grid as Chrome does, over the boxes
         paddingColor: none,
         borderColor: none,
         marginColor: none,
-        ...(legacy ? { cssGridColor: red() } : { gridHighlightConfig: GRID }),
+        ...(legacy ? { cssGridColor: legacy } : { gridHighlightConfig: GRID }),
       },
     }));
   for (const [id, legacy] of [
     ['basic', false],
-    ['areas', true],
+    ['areas', red()],
+    // Without an alpha: opaque, as in Chrome.
+    ['center', { r: 0, g: 0, b: 0 }],
   ] as const) {
     await t.chrome.send('Overlay.highlightNode', await config(t.chrome, id, legacy));
     await frames();
@@ -301,4 +303,127 @@ test("highlightNode draws a grid container's grid as Chrome does, over the boxes
     0
   );
   await t.ours.send('Overlay.hideHighlight');
+});
+
+/** Our grid data for an element, or undefined when we draw none. */
+async function ourGrid(id: string): Promise<unknown> {
+  await t.ours.send('Overlay.setShowGridOverlays', {
+    gridNodeHighlightConfigs: [{ nodeId: await nodeId(t.ours, id), gridHighlightConfig: GRID }],
+  });
+  let call: [string, Record<string, unknown>] | undefined;
+  for (let i = 0; i < 30 && !call; i++) {
+    await frames();
+    [call] = (await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls())) as [
+      string,
+      Record<string, unknown>,
+    ][];
+  }
+  await t.ours.send('Overlay.setShowGridOverlays', { gridNodeHighlightConfigs: [] });
+  await frames();
+  return call?.[1];
+}
+
+const chromeGrid = async (id: string): Promise<unknown> =>
+  Reflect.get(
+    (await t.chrome.send('Overlay.getGridHighlightObjectsForTest', { nodeIds: [await nodeId(t.chrome, id)] }))
+      .highlights,
+    'gridHighlights'
+  )?.[0];
+
+test("subgrids in scrolled, zoomed, transformed parents, or through display: contents, and authored sizes are Blink's", async () => {
+  await t.page.evaluate(() => {
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      `<style>#cached { grid-template-columns: 2em 10px } .vt { grid-template-columns: 1fr 1fr }</style>
+<div style="position:absolute;top:1850px;left:0;width:1000px;height:600px">
+<div id=zp class=g style="left:10px;top:10px;width:300px;zoom:1.5;transform:rotate(10deg);grid-template-columns:50px 60px 70px;grid-template-rows:30px;gap:5px"><div id=zs style="display:grid;grid-column:2/4;grid-template-columns:subgrid;margin-left:3px"><i>x</i></div></div>
+<div id=scp class=g style="left:10px;top:150px;width:150px;overflow:auto;grid-template-columns:repeat(4,80px);grid-template-rows:30px;gap:4px"><div id=scs style="display:grid;grid-column:2/4;grid-template-columns:subgrid"></div></div>
+<div id=cp class=g style="left:300px;top:150px;width:300px;grid-template-columns:50px 60px 70px;grid-template-rows:30px;gap:5px"><div style="display:contents"><div id=cs style="display:grid;grid-column:2/4;grid-template-columns:subgrid"></div></div></div>
+<div id=vt class="g vt" style="left:10px;top:250px;width:200px;--c:40px 30px;grid-template:auto / var(--c)"></div>
+<div id=cached class=g style="left:300px;top:250px;width:200px;font-size:16px"></div>
+</div>`
+    );
+    const scrolled = document.getElementById('scp');
+    if (scrolled) scrolled.scrollLeft = 25;
+  });
+  for (const id of ['zs', 'scs', 'cs', 'vt', 'cached'])
+    assert.equal(differ(data(await ourGrid(id)), data(await chromeGrid(id)), id), null);
+  // A rule edited to a value of the same computed size: the authored one read again.
+  await t.page.evaluate(() => {
+    const sheet = [...document.styleSheets].find(s => s.ownerNode?.textContent?.includes('#cached'));
+    const rule = sheet?.cssRules[0] as CSSStyleRule | undefined;
+    rule?.style.setProperty('grid-template-columns', '32px 10px');
+  });
+  await ourGrid('cached');
+  await new Promise(r => setTimeout(r, 1100));
+  assert.equal(differ(data(await ourGrid('cached')), data(await chromeGrid('cached')), 'cached, edited'), null);
+});
+
+test('an element Blink lays out otherwise is no grid container, as in Chrome', async () => {
+  const tags = ['img', 'input', 'textarea', 'video', 'canvas', 'iframe', 'progress', 'select', 'svg', 'fieldset'];
+  await t.page.evaluate(tags => {
+    for (const tag of tags) {
+      const el =
+        tag === 'svg' ? document.createElementNS('http://www.w3.org/2000/svg', 'svg') : document.createElement(tag);
+      el.id = `no-${tag}`;
+      el.setAttribute('style', 'display:grid;width:30px;height:20px;grid-template-columns:10px 10px');
+      document.body.append(el);
+    }
+  }, tags);
+  for (const tag of tags.slice(0, -1)) {
+    assert.equal(await chromeGrid(`no-${tag}`), undefined, `Chrome: ${tag}`);
+    assert.equal(await ourGrid(`no-${tag}`), undefined, tag);
+  }
+  // A fieldset is one to the persistent overlay (its anonymous content box's grid), not to a highlight.
+  assert.equal(differ(data(await ourGrid('no-fieldset')), data(await chromeGrid('no-fieldset')), 'fieldset'), null);
+});
+
+test("a scroller's grid leaves out its classic scrollbars as in Chrome, on the left too", async () => {
+  // A browser of its own that shows scrollbars (the tests' default hides them).
+  const shown = await launch([], { ignoreDefaultArgs: ['--hide-scrollbars'] });
+  try {
+    const page = await openPage(shown, [], undefined, { testBundle: true });
+    await page.page.setViewport({ width: 900, height: 700, deviceScaleFactor: 1 });
+    await page.page.evaluate(() =>
+      document.body.insertAdjacentHTML(
+        'beforeend',
+        ['', 'direction:rtl', 'scrollbar-gutter:stable both-edges;overflow:auto']
+          .map(
+            (extra, i) =>
+              `<div id=s${i} style="display:grid;overflow:scroll;width:200px;height:90px;margin:8px;border:3px solid;padding:4px;grid-template-columns:repeat(3,50px);grid-template-rows:20px 20px;gap:5px;justify-content:end;align-content:center;${extra}"></div>`
+          )
+          .join('')
+      )
+    );
+    for (const side of [page.chrome, page.ours]) {
+      await side.send('DOM.enable');
+      await side.send('Overlay.enable');
+    }
+    await page.page.bringToFront();
+    await page.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    for (const id of ['s0', 's1', 's2']) {
+      const ids = await Promise.all(
+        [page.chrome, page.ours].map(async side => {
+          const { root } = await side.send('DOM.getDocument', { depth: -1 });
+          return (await side.send('DOM.querySelector', { nodeId: root.nodeId, selector: `#${id}` })).nodeId;
+        })
+      );
+      const { highlights } = await page.chrome.send('Overlay.getGridHighlightObjectsForTest', {
+        nodeIds: [ids[0] ?? 0],
+      });
+      const chrome: unknown = Reflect.get(highlights, 'gridHighlights')?.[0];
+      await page.ours.send('Overlay.setShowGridOverlays', {
+        gridNodeHighlightConfigs: [{ nodeId: ids[1] ?? 0, gridHighlightConfig: GRID }],
+      });
+      let ours: unknown;
+      for (let i = 0; i < 100 && !ours; i++) {
+        await page.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+        ours = (await page.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls()))[0]?.[1];
+      }
+      await page.ours.send('Overlay.setShowGridOverlays', { gridNodeHighlightConfigs: [] });
+      assert.equal(differ(data(ours), data(chrome), id), null);
+    }
+  } finally {
+    await shown.close();
+  }
 });
