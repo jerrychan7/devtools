@@ -254,7 +254,7 @@ function reportedFrameToTop(doc: Document): DOMMatrix | null {
  * flat tree that is neither an inline box (inline boxes take no transform, and their bounds are not
  * one box) nor display: contents.
  */
-function textQuads(text: Text): Quad[] {
+function textQuads(text: Text, united = false): Quad[] {
   const range = documentOf(text).createRange();
   range.selectNodeContents(text);
   const rects = Array.from(range.getClientRects());
@@ -263,7 +263,35 @@ function textQuads(text: Text): Quad[] {
   while (box && (isInlineBox(box) || styleOf(box).display === 'contents')) box = flatParent(box);
   const layout = rects.length && box ? transformedLayout(box, box.getBoundingClientRect()) : null;
   const local = layout && box && (unmapRects(layout.m, rects) ?? untransformedBoxes(box, () => range.getClientRects()));
-  return layout && local ? local.map(b => mapQuad(layout.m, b)) : rects.map(quad);
+  const boxes: Box[] = layout && local ? local : rects;
+  const all = united && boxes.length ? [unite(boxes)] : boxes;
+  return layout && local ? all.map(b => mapQuad(layout.m, b)) : all.map(quad);
+}
+
+const unite = (boxes: Box[]): Box => ({
+  left: Math.min(...boxes.map(b => b.left)),
+  top: Math.min(...boxes.map(b => b.top)),
+  right: Math.max(...boxes.map(b => b.right)),
+  bottom: Math.max(...boxes.map(b => b.bottom)),
+});
+
+/**
+ * A visible text node's box model as Chrome gives it (measured): every box the union of its line
+ * boxes, transformed with them, sized by the whole pixels that enclose those line boxes on screen;
+ * null for text with no line box.
+ */
+export function textBoxModel(text: Text): Protocol.DOM.BoxModel | null {
+  const [united] = textQuads(text, true);
+  if (!united) return null;
+  const m = reportedFrameToTop(documentOf(text));
+  const q = m ? mapPoints(m, united) : united;
+  // The size is that of the line boxes' own bounds on screen.
+  const lines = textQuads(text).map(line => (m ? mapPoints(m, line) : line));
+  const xs = lines.flatMap(line => line.filter((_, i) => i % 2 === 0));
+  const ys = lines.flatMap(line => line.filter((_, i) => i % 2 === 1));
+  const width = Math.ceil(Math.max(...xs)) - Math.floor(Math.min(...xs));
+  const height = Math.ceil(Math.max(...ys)) - Math.floor(Math.min(...ys));
+  return { content: q, padding: q, border: q, margin: q, width, height };
 }
 
 /** Quads of an element in its document's viewport: its border box, or its line boxes; transformed when it is. */

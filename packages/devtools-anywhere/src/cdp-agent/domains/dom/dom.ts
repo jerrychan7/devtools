@@ -32,6 +32,7 @@ import {
   isMathMlElement,
   isNode,
   isSvgElement,
+  isHtmlElement,
   isText,
   realmOf,
   styleOf,
@@ -42,7 +43,7 @@ import { type Frame, type FrameChange, touchesFrames, walkFrameOwners } from '..
 import { childTargets, SCROLL_PARENT } from '../../core/frames/child-targets';
 import { attachShadowHook } from './attach-shadow';
 import { mergedDom, type SearchPart } from './merged';
-import { contentQuads, reportedBoxModel } from './box-model';
+import { contentQuads, reportedBoxModel, textBoxModel } from './box-model';
 import { hitTest, scrollIntoViewIfNeeded } from '../../core/frames/geometry';
 
 export { boxModel, borderBoxToTop } from './box-model';
@@ -761,12 +762,16 @@ export function registerDom(ctx: Context) {
     getBoxModel(params: Protocol.DOM.GetBoxModelRequest): Protocol.DOM.GetBoxModelResponse | Promise<unknown> {
       const ns = merged.nsOf(params);
       if (ns !== undefined) return merged.quadsIn(ns, 'DOM.getBoxModel', params);
-      // No box (display: none or contents, say): Chrome has no layout object to measure.
+      // No box (display: none or contents, say): Chrome has no layout object to measure. SVG
+      // elements have one without client rectangles (in <defs>, say).
       const node = resolveNode(ctx, params);
-      const boxes = isText(node) ? textRange(node).getClientRects() : null;
-      if (boxes && !boxes.length) throw new CdpError('Could not compute box model.');
+      if (isText(node)) {
+        const model = textBoxModel(node);
+        if (!model) throw new CdpError('Could not compute box model.');
+        return { model };
+      }
       const el = element(params);
-      if (!el.getClientRects().length) throw new CdpError('Could not compute box model.');
+      if (isHtmlElement(el) && !el.getClientRects().length) throw new CdpError('Could not compute box model.');
       return { model: reportedBoxModel(el) };
     },
 
@@ -888,11 +893,4 @@ export function registerDom(ctx: Context) {
     hideHighlight: () => session.call('Overlay.hideHighlight'),
     highlightNode: (params: Protocol.Overlay.HighlightNodeRequest) => session.call('Overlay.highlightNode', params),
   });
-}
-
-/** A range over a text node's contents. */
-function textRange(text: Text): Range {
-  const range = text.ownerDocument.createRange();
-  range.selectNodeContents(text);
-  return range;
 }

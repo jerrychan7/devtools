@@ -10,7 +10,7 @@ import type { Env, Side, TestPage } from '../../../../test-support/conformance.t
 let env: Env | undefined;
 let t: TestPage;
 
-const PAGE = `<div id=none style="display:none">x</div><div id=contents style="display:contents">y</div>
+const PAGE = `<div id=vis>hello there</div><div style="width:40px;transform:rotate(12deg)"><span id=vis-turned>two lines</span></div><svg width=20 height=20><defs><rect id=in-defs width=5 height=5 /></defs></svg><div id=none style="display:none">x</div><div id=contents style="display:contents">y</div>
 <div id=g3-host style="position:relative;margin:10px;width:200px"><div id=g3 style="width:40px;height:20px;transform:rotate(10deg)"></div></div>
 <div style="perspective:200px;width:150px;height:80px;margin:20px"><div style="width:60px;height:40px;margin:10px;transform:rotateY(35deg);rotate:10deg !important;translate:5px 3px !important"><span id=g4>text</span></div></div>
 <div style="zoom:1.5;perspective:200px;width:150px;height:80px"><div style="padding:3.3px 0 0 7.4px"><div id=g5 style="margin:10.3px 7.4px;width:60.6px;height:30px;transform:rotateY(50deg)"></div></div></div>
@@ -93,6 +93,22 @@ test('a node without a box has no box model nor content quads, as in Chrome', as
     };
     const chrome = await ask(t.chrome);
     assert.deepEqual(await ask(t.ours), chrome, `${id}${child ? "'s text" : ''}`);
+  }
+});
+
+test("a visible text node's box model is its line boxes' bounds, and an SVG element in <defs> has one, as in Chrome", async () => {
+  for (const [id, child] of [
+    ['vis', true],
+    ['vis-turned', true],
+    ['in-defs', false],
+  ] as const) {
+    const ask = async (side: Side) =>
+      (await side.send('DOM.getBoxModel', { backendNodeId: await backendId(side, id, child) })).model;
+    const chrome = await ask(t.chrome);
+    const ours = await ask(t.ours);
+    assert.deepEqual([ours.width, ours.height], [chrome.width, chrome.height], id);
+    for (const box of ['content', 'padding', 'border', 'margin'] as const)
+      close(ours[box], chrome[box], `${id} ${box}`);
   }
 });
 

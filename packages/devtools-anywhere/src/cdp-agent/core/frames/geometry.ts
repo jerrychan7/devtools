@@ -77,13 +77,15 @@ const containsFixed = (style: CSSStyleDeclaration) =>
 const containsAbsolute = (style: CSSStyleDeclaration) => style.position !== 'static' || containsFixed(style);
 
 /**
- * The containing block of a fixed or absolute element, up the flat tree; null when it is the
- * viewport or the initial containing block.
+ * The containing block of a fixed or absolute element, up the flat tree (past display: contents
+ * elements, which have no box): null when it is the viewport or the initial containing block,
+ * undefined when it is one this mapping cannot follow (an SVG element's).
  */
-function containingBlock(el: Element, fixed: boolean): HTMLElement | null {
+function containingBlock(el: Element, fixed: boolean): HTMLElement | null | undefined {
   for (let a = flatParent(el); a; a = flatParent(a)) {
     const style = styleOf(a);
-    if (fixed ? containsFixed(style) : containsAbsolute(style)) return isHtmlElement(a) ? a : null;
+    if (style.display === 'contents') continue;
+    if (fixed ? containsFixed(style) : containsAbsolute(style)) return isHtmlElement(a) ? a : undefined;
   }
   return null;
 }
@@ -239,8 +241,11 @@ export function localToViewport(el: Element): DOMMatrix | null {
       // Table parts and the body are offsetParents of their own, positioned or not.
       !/^(td|th|table|body)$/.test(container.localName) &&
       !(position === 'fixed' ? containsFixed : containsAbsolute)(styleOf(container))
-    )
-      container = containingBlock(node, position === 'fixed') ?? (position === 'fixed' ? null : container);
+    ) {
+      const block = containingBlock(node, position === 'fixed');
+      if (block === undefined) return null;
+      if (block || position === 'fixed') container = block;
+    }
     // Each element's CSSOM lengths are unzoomed by its own zoom.
     const z = zoomOf(node);
     let x = node.offsetLeft * z;
@@ -748,15 +753,22 @@ export function untransformedBoxes(
   // What each transform is set to: the identity, or what undoes the page's !important translate,
   // rotate or scale, which win over an animation (about the same origin, so they cancel out).
   const expected = animated.map(() => new DOMMatrix());
+  let unmeasurable = false;
   try {
     animated.forEach((a, i) => {
       const style = styleOf(a);
       if (!['translate', 'rotate', 'scale'].some(p => !['', 'none'].includes(style.getPropertyValue(p)))) return;
+      // A percentage is of a box only an HTML element's offsets give here: give up.
+      if (!isHtmlElement(a) && style.getPropertyValue('translate').includes('%')) {
+        unmeasurable = true;
+        return;
+      }
       const undo = individualTransforms(a, style).inverse();
       animations[i]?.cancel();
       animations[i] = animate(a, { ...off, transform: undo.toString() });
       expected[i] = undo;
     });
+    if (unmeasurable) return null;
     const near = (m: DOMMatrix, n: DOMMatrix) => {
       const [x, y] = [m.toFloat64Array(), n.toFloat64Array()];
       return x.every((v, i) => Math.abs(v - (y[i] ?? NaN)) < 1e-3);
