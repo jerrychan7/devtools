@@ -37,4 +37,4 @@ dom-box-model-zoom 卡实测时发现（2026-11-30，159.0.8154.13），与 zoom
 - 下一步：用户最终审查
 - 卡住：无
 - 已完成：认领（a3e9a3ee）；对照测试（1b737ec0）；修复（1a80db00）；CHANGELOG 两语（b252457a、2e7a5c08）；多角度复审（正确性与边界、生命周期/性能/文档）后返工（06221628、8a5fb6a7），复审无问题。`box-model.conformance.test.ts` 28 例、`box-model-zoom` 46 例全过（原 2 例 todo 已去掉）；dom、dom-iframe-shadow、frame-geometry、overlay 全部对照测试通过；lint、typecheck 通过；探针没改。limitations、roadmap 无新增（都做到了）。
-- 范围外：`domains/overlay/highlights/scroll-snap.ts` 有自己一份 flatParent，不认封闭树的 slot（未实测是否与 Chrome 不同，属 overlay 卡范围，已告知主会话）。`work/dom-box-model-zoom.md` 第 52、58 行说 2 例 todo 归本卡，现已去掉 todo（该卡已认领，未直接改，已告知主会话）。
+- 范围外：`domains/overlay/highlights/scroll-snap.ts` 有自己一份 flatParent，不认封闭树的 slot（未实测是否与 Chrome 不同，属 overlay 卡范围，已告知主会话）。`work/final-review/dom-box-model-zoom.md` 第 52、58 行说 2 例 todo 归本卡，现已去掉 todo（该卡已认领，未直接改，已告知主会话）。

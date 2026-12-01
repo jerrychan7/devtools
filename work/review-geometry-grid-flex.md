@@ -44,7 +44,7 @@ F11. subgrid 父网格取 `el.parentElement`（`grid-layout.ts:585`），用 fle
 F12. `overlay.ts:365-369` 旧字段 `cssGridColor` 省略 `a` 时应按 1。
 F13. 轨道尺寸标签：简写用 `var()` 时取错声明值（`declared.ts:42-45`）；`authoredCache` 键不含声明值（`grid-layout.ts:172-186`）。
 F14. `tools.ts` 的 `dataOf`/`draw` 单个条目抛错会停掉整个 rAF 循环。注意：review-overlays 卡也要改这一处（缺配置校验），以那张卡为准做「单条目 catch」，本卡不改 `tools.ts`。
-F15. `work/overlay-flex.md` 协议字段对照表过时（悬停「忽略」、merged「跳过」、行号）；卡片提交号换成 dev/0.6.0 上的。
+F15. `work/final-review/overlay-flex.md` 协议字段对照表过时（悬停「忽略」、merged「跳过」、行号）；卡片提交号换成 dev/0.6.0 上的。
 F16（属 merged-frames，需实测）. `merged.ts:150` 只缩放 baseline，没缩放 mainGap/crossGap/baseSize：由 review-frames-drawing 卡处理，本卡不改。
 
 ## 进度

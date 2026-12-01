@@ -25,7 +25,7 @@
 9. 会话结束后 MutationObserver 与悬停、按下状态不释放（`registerInput` 无 `session.onReset`，`:107-123`）。
 10. 按下所在 iframe 被移除再插入后仍捕获（`:215-220`）。需实测。
 11. `removals` 每个被移除节点 × 目标都重算 `ancestry`（`:125-139`），大批量替换开销大。
-12. 卡片 `work/input-pointer-leave.md:79` 一节过时（shadow 树移除已实现，处理栏缺 4af5ff56）；卡片里的提交号要换成 dev/0.6.0 上的哈希。
+12. 卡片 `work/final-review/input-pointer-leave.md:79` 一节过时（shadow 树移除已实现，处理栏缺 4af5ff56）；卡片里的提交号要换成 dev/0.6.0 上的哈希。
 
 第 2、4 条落地后，考虑在 limitations 补「被移除节点的接替者只能根据 MutationObserver 记录事后判断」。
 
