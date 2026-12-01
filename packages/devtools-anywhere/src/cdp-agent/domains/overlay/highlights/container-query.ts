@@ -74,7 +74,10 @@ interface Pass {
 }
 
 /** Each container's querying descendants, when they were found, and the search for them under way. */
-const found = new WeakMap<Element, { at: number; descendants: Element[]; pass: Pass | null }>();
+const found = new WeakMap<Element, { at: number; seen: number; descendants: Element[]; pass: Pass | null }>();
+
+/** Not drawn for this long (its overlay hidden a while), a container's list is found anew at once, in ms. */
+const UNSEEN = 200;
 
 /** Time spent on searches in this frame's draw, given back once it returns. */
 let spent = 0;
@@ -113,11 +116,14 @@ function advance(container: Element, pass: Pass, queries: ContainerQueries): boo
  */
 function descendantsOf(el: Element, queries: ContainerQueries | undefined): Element[] {
   const kept = found.get(el);
-  if (!kept || !queries) {
+  const now = performance.now();
+  // Shown again after a while: what was kept may be long out of date, and its search's elements gone.
+  if (!kept || !queries || now - kept.seen > UNSEEN) {
     const descendants = queryingDescendants(el, queries);
-    found.set(el, { at: performance.now(), descendants, pass: null });
+    found.set(el, { at: now, seen: now, descendants, pass: null });
     return descendants;
   }
+  kept.seen = now;
   if (!kept.pass && performance.now() - kept.at >= KEEP_FOR)
     kept.pass = { els: Array.from(el.querySelectorAll('*')), next: 0, styled: styledTest(), found: [] };
   if (kept.pass && spent < BUDGET && advance(el, kept.pass, queries)) {
