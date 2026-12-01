@@ -2,7 +2,7 @@
 
 - 目标：`Input.dispatchMouseEvent` 把指针移出视口（及相关的边界事件、视口外输入、拖动捕获、页面变化时的悬停与按下）时，页面收到的事件与 Chrome 159 一致
 - 验收：`packages/devtools-anywhere/src/cdp-agent/domains/input/input-boundary.conformance.test.ts` 全绿；`input*.conformance.test.ts`、`overlay/overlay-isolation.conformance.test.ts` 不回归（出窗口用例改为连事件一起比）
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：input-pointer-leave
 - 基准版本：159.0.8154.13
 - 开始：2026-12-01　最后更新：2026-12-01
@@ -75,10 +75,10 @@
 - 决定：按实测实现
 
 ### 悬停的元素被移除
-- Chrome：被移除（或移到别处）的悬停元素不收 out；由它仍在文档里的最近祖先接替，leave 从该祖先起，下一个 over 的 relatedTarget 是它，即使鼠标又回到它本身（`over box < box`）。同源 iframe 里也一样；被移除的 iframe 里的文档不再收到任何事件（实测 159）
-- 我们：原来留着已移除的节点，下次移动时向它发 out，再从 document 起重发 enter
+- Chrome：悬停元素或它的任一祖先被移除（移到别处、放回原父节点也算）时，悬停元素不收 out，由最外层被移除节点当时的父节点接替；leave 从它起，下一个 over 的 relatedTarget 是它，即使鼠标又回到它本身（`over box < box`），仍在鼠标下的元素随后重新收到 over 与 enter。同源 iframe 里也一样；被移除的 iframe 里的文档不再收到任何事件（实测 159）
+- 我们：原来留着已移除的节点，下次移动时向它发 out，再从 document 起重发 enter。现在用 MutationObserver 只观察正在悬停的文档；shadow 树里的移除观察不到，那时悬停照旧跟着元素
 - 推荐：做
-- 处理：已按推荐（20a52579）
+- 处理：已按推荐（20a52579、ff363521、9fa30733）
 - 决定：按实测实现
 
 ### 按住时页面变了
@@ -95,9 +95,9 @@
 - 处理：已按推荐（20a52579）
 - 决定：按实测实现
 
-### 跨 frame 输入的两个未实测情形
+### 跨 frame 输入的两个未实测情形，与 shadow 树里的移除
 - Chrome：未实测（第二轮复审提出）：触摸转发进跨源 iframe 时父页面的鼠标悬停是否重新开始；shadow 树里同源 `<embed>` 内按下的拖动是否被捕获
-- 我们：前者不清空父页面的鼠标悬停；后者 agent 拿不到这种 embed 的文档，不捕获
+- 我们：前者不清空父页面的鼠标悬停；后者 agent 拿不到这种 embed 的文档，不捕获。另外 shadow 树里的移除 MutationObserver 观察不到，悬停照旧跟着元素（开放的 shadow root 可以补观察）
 - 能否做、成本：要用跨源与 embed 夹具实测，改动小
 - 推荐：推迟到 roadmap，理由：都要专门夹具，用户极少遇到
 - 处理：已按推荐（roadmap）
@@ -105,6 +105,7 @@
 
 ## 进度
 
-- 下一步：复审 → 返工 → 收尾
+- 下一步：用户最终审查；主会话合入 dev/0.6.0
 - 卡住：无
-- 已完成：认领（35cde948）；实测与对照测试（bab8dd20）；limitations（59b59807）；实现（5a104d5f）；隔离出窗口用例改比事件（3932cf0a）；CHANGELOG（505da5ef）；第一轮复审及返工（51c9d581、59594fbd）；按用户要求并回 input-hover-lifecycle 卡（78e01432）：实测与对照测试（c822e97c）、实现（20a52579）
+- 已完成：认领（35cde948）；实测与对照测试（bab8dd20）；limitations（59b59807）；实现（5a104d5f）；隔离出窗口用例改比事件（3932cf0a）；CHANGELOG（505da5ef）；第一轮复审及返工（51c9d581、59594fbd）；按用户要求并回 input-hover-lifecycle 卡（78e01432、78490bea）：实测与对照测试（c822e97c、7b40a5c1、abe41414）、实现（20a52579、ff363521、9fa30733）、roadmap（c1c1cd10）；第二轮复审到无问题
+- 内容去处：limitations（enter/leave 不看监听器）；roadmap（跨 frame 输入两个未实测情形、shadow 树里的移除）；CHANGELOG 一条；各差异的决定在 5a104d5f、20a52579、9fa30733 的正文
