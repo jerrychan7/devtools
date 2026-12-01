@@ -313,6 +313,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 
 - **Chrome**：传输渲染好的页面画面。
 - **devtools-anywhere**：由 [snapDOM](https://github.com/zumerlab/snapdom) 从 DOM 重绘：canvas、视频、跨源图片可能缺失；每秒最多约 2 帧。输入以 `isTrusted: false` 的事件回放。
+- **enter 与 leave 事件**：回放的鼠标输入在经过的每个文档里都派发 `mouseenter`、`mouseleave`、`pointerenter`、`pointerleave`；Chrome 只在节点上加过这类监听器的文档里派发（加在 window 上的不算）。原因：页面看不到用 `addEventListener` 添加的监听器。
 
 <a id="screenshots"></a>
 

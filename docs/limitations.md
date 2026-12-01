@@ -313,6 +313,7 @@ Not merged (off, or no probe in it):
 
 - **Chrome**: streams the rendered page.
 - **devtools-anywhere**: redrawn by [snapDOM](https://github.com/zumerlab/snapdom) from the DOM: canvas, video and cross-origin images may be missing; ≤ 2 fps. Input replayed with `isTrusted: false`.
+- **Enter and leave events**: replayed mouse input fires `mouseenter`, `mouseleave`, `pointerenter` and `pointerleave` in every document it moves through, where Chrome fires them only in a document where such a listener was added on a node (one on the window does not count). Why: listeners added with `addEventListener` cannot be seen from the page.
 
 <a id="screenshots"></a>
 
