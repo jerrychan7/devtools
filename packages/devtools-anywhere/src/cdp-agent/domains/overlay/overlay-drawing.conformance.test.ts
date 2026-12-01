@@ -461,7 +461,7 @@ test("the overlays' frame loops and window listeners go past the page's wrappers
     };
     const add = EventTarget.prototype.addEventListener;
     EventTarget.prototype.addEventListener = function (this: EventTarget, type: string, ...rest: never[]) {
-      if (this === window || this === window.visualViewport) seen.push(`addEventListener ${type}`);
+      if (this === window || this === document || this === window.visualViewport) seen.push(`addEventListener ${type}`);
       return Reflect.apply(add, this, [type, ...rest]);
     } as typeof add;
     window.__restore = () => {
@@ -483,6 +483,10 @@ test("the overlays' frame loops and window listeners go past the page's wrappers
       windowControlsOverlayConfig: { showCSS: false, selectedPlatform: 'Linux', themeColor: '#000' },
     });
     await t.ours.send('Overlay.setInspectMode', { mode: 'searchForNode', highlightConfig: { contentColor: red(0.2) } });
+    await t.ours.send('Overlay.setShowFPSCounter', { show: true });
+    await t.ours.send('Overlay.setShowLayoutShiftRegions', { result: true });
+    // A layout shift for its region to fade.
+    await t.page.evaluate(() => document.getElementById('c')?.style.setProperty('top', '390px'));
     await t.page.mouse.move(100, 100);
     await frames();
     await frames();
@@ -496,6 +500,9 @@ test("the overlays' frame loops and window listeners go past the page's wrappers
     assert.equal(await t.page.evaluate(() => window.__violations.length), rafs + 2);
   } finally {
     await t.ours.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} });
+    await t.ours.send('Overlay.setShowFPSCounter', { show: false });
+    await t.ours.send('Overlay.setShowLayoutShiftRegions', { result: false });
+    await t.page.evaluate(() => document.getElementById('c')?.style.setProperty('top', '380px'));
     await t.ours.send('Overlay.setShowWindowControlsOverlay', {});
     await t.ours.send('Overlay.setShowViewportSizeOnResize', { show: false });
     await t.ours.send('Overlay.hideHighlight');

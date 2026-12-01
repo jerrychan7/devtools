@@ -53,9 +53,9 @@ export function microtask(fn: () => void): void {
  * Calls `fn` at the next animation frame of the top window, by the browser's own
  * requestAnimationFrame, which a page's wrapper (zone.js's) does not see; returns what cancels it.
  */
-export function nextFrame(fn: () => void): () => void {
+export function nextFrame(fn: (now: number) => void): () => void {
   let live = true;
-  Reflect.apply(windowOf().raf, globalThis, [() => live && fn()]);
+  Reflect.apply(windowOf().raf, globalThis, [(now: number) => live && fn(now)]);
   return () => {
     live = false;
   };

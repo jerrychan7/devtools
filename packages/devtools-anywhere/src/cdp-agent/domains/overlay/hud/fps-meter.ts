@@ -5,6 +5,7 @@
 // when a callback runs, as dropped for each refresh interval a callback missed. Chrome counts the
 // compositor's frames, so an idle page reads near 0 fps there and at the refresh rate here.
 import { LAYER_STYLE, OwnLayer, RANK } from '../../../core/top-layer';
+import { listenNative, nextFrame } from '../../../core/natives';
 
 /** FrameSorter's ring buffer: the frames the graph and the rate are of. */
 const HISTORY = 180;
@@ -43,7 +44,8 @@ export function fpsMeter(zIndex: number) {
   let last = 0;
   let textAt = -Infinity;
   let text = 'n/a';
-  let raf = 0;
+  /** Cancels the next frame's tick, while the meter is shown. */
+  let cancelTick: (() => void) | null = null;
   let canvas: HTMLCanvasElement | null = null;
   let visibility: AbortController | null = null;
 
@@ -93,7 +95,8 @@ export function fpsMeter(zIndex: number) {
   };
 
   const tick = (now: number) => {
-    raf = requestAnimationFrame(tick);
+    // By the browser's own requestAnimationFrame: the page's wrappers (zone.js) do not see the loop.
+    cancelTick = nextFrame(tick);
     if (last) {
       const gap = now - last;
       if (gap > 0) {
@@ -121,8 +124,8 @@ export function fpsMeter(zIndex: number) {
 
   return (show: boolean) => {
     if (!show) {
-      if (raf) cancelAnimationFrame(raf);
-      raf = 0;
+      cancelTick?.();
+      cancelTick = null;
       history = [];
       gaps = [];
       interval = 0;
@@ -135,16 +138,17 @@ export function fpsMeter(zIndex: number) {
       layer.remove();
       return;
     }
-    if (raf) return;
+    if (cancelTick) return;
     const root = layer.show();
     canvas = root.ownerDocument.createElement('canvas');
     canvas.setAttribute('style', `position:absolute;left:0;top:0;width:${WIDTH}px;height:${HEIGHT}px`);
     root.replaceChildren(canvas);
     draw(canvas);
-    raf = requestAnimationFrame(tick);
+    cancelTick = nextFrame(tick);
     // A hidden page has no frames, Chrome's none either: the time hidden is not counted as dropped.
     visibility = new AbortController();
-    root.ownerDocument.addEventListener(
+    listenNative(
+      root.ownerDocument,
       'visibilitychange',
       () => {
         last = 0;

@@ -7,6 +7,7 @@
 import { frames } from '../../../core/frames/frames';
 import { rectQuad } from '../../../core/frames/geometry';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../../core/top-layer';
+import { nextFrame } from '../../../core/natives';
 
 /** Chrome's DebugColors::kFadeSteps: a shift shows for that many frames, fading out. */
 const FADE_STEPS = 50;
@@ -34,7 +35,8 @@ export function layoutShiftRegions(zIndex: number) {
   let observer: PerformanceObserver | null = null;
   /** The shifts showing, with their step: drawn at it, then one less each frame, gone at 0. */
   const shown = new Map<SVGSVGElement, number>();
-  let raf = 0;
+  /** Cancels the next frame's fade, while shifts show. */
+  let cancelFade: (() => void) | null = null;
 
   /** Fills a shift at `step`, and counts the frame it shows for. */
   const paint = (svg: SVGSVGElement, step: number) => {
@@ -45,7 +47,7 @@ export function layoutShiftRegions(zIndex: number) {
   };
 
   const fade = () => {
-    raf = 0;
+    cancelFade = null;
     for (const [svg, step] of shown) {
       if (step > 0) {
         paint(svg, step);
@@ -55,7 +57,8 @@ export function layoutShiftRegions(zIndex: number) {
       shown.delete(svg);
     }
     // The layer stays while the switch is on, empty between shifts, as Chrome's HUD does.
-    if (shown.size) raf = requestAnimationFrame(fade);
+    // By the browser's own requestAnimationFrame: the page's wrappers (zone.js) do not see the loop.
+    if (shown.size) cancelFade = nextFrame(fade);
   };
 
   /** Draws a shift's rects, in the top viewport: their union, as Chrome's region. */
@@ -74,7 +77,7 @@ export function layoutShiftRegions(zIndex: number) {
     root.append(svg);
     // At the first step in the next frame, as Chrome's; the others showing go on fading.
     paint(svg, FADE_STEPS);
-    if (!raf) raf = requestAnimationFrame(fade);
+    cancelFade ??= nextFrame(fade);
   };
 
   /** Draws each shift of the top document's, but those right after input, as Chrome. */
@@ -92,8 +95,8 @@ export function layoutShiftRegions(zIndex: number) {
   const hide = () => {
     observer?.disconnect();
     observer = null;
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
+    cancelFade?.();
+    cancelFade = null;
     shown.clear();
     layer.remove();
   };
