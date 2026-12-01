@@ -35,6 +35,8 @@ declare global {
     __ours: { method: string; params: unknown }[];
     /** The CSP directives the page violated (overlay-drawing.conformance.test.ts). */
     __violations: string[];
+    /** A root the page took out, to put back. */
+    __root: Element;
     /** Fixture elements whose aria-owns setBody puts back one at a time (test-support/accessibility.ts). */
     __axOwners?: (readonly [Element, string])[];
     /** The page's agent with stand-in cross-origin iframe agents (target.test.ts). */

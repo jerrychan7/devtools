@@ -331,3 +331,23 @@ test('the iframe goes when nothing is drawn, and comes back when the page takes 
   assert.equal(await frame(), 0);
   assert.deepEqual(await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls()), []);
 });
+
+test('a draw that fails while the page has no root is tried again once the root is back', async () => {
+  // A hinge has no element of the page: it is drawn while the page has no root, and fails.
+  await t.ours.send('Overlay.setShowHinge', { hingeConfig: { rect: { x: 10, y: 10, width: 20, height: 100 } } });
+  await drawn(1);
+  await t.page.evaluate(() => {
+    window.__root = document.documentElement;
+    document.documentElement.remove();
+  });
+  await frames();
+  await frames();
+  await t.page.evaluate(() => document.append(window.__root));
+  // Tried again a while after the failure (drawing.ts's RETRY_AFTER), not never.
+  await t.page.waitForFunction(
+    () => document.querySelector('[data-devtools-anywhere="overlay-device"]')?.shadowRoot?.firstElementChild,
+    { timeout: 6000 }
+  );
+  await t.ours.send('Overlay.setShowHinge', {});
+  await drawn(0);
+});

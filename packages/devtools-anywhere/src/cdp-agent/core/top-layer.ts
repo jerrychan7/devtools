@@ -208,7 +208,8 @@ export function keepOnTop(layer: TopLayer, rank: number): void {
   // Already there: nothing to do, as on every frame an overlay is drawn.
   if (layers.get(layer) === rank && layer.host.isConnected && (!hasTopLayer() || isOpen(layer.popover))) return;
   const doc = layer.host.ownerDocument;
-  if (!layer.host.isConnected) doc.documentElement.append(layer.host);
+  // No root (the page took it out): raise() below leaves the layer out until it is back.
+  if (!layer.host.isConnected) doc.documentElement?.append(layer.host);
   layers.set(layer, rank);
   if (listening && listening.doc !== doc) unlisten();
   if (!listening && hasTopLayer()) listen(doc);

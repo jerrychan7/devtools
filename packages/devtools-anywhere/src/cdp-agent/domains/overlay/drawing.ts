@@ -232,6 +232,8 @@ export class OverlayDrawing {
       // The iframe goes too: half installed, it would not be installed again.
       this.removeFrame();
       this.module = null;
+      // The load that gave the module is over: the next draw after a while loads it again.
+      this.loading = null;
       this.failed = performance.now();
       return;
     }
