@@ -44,7 +44,7 @@
 - 决定：按实测实现
 
 ### enter / leave 事件
-- Chrome：边界变化时按 pointerout、pointerleave（由内向外到共同祖先，离开文档时含 document）、pointerover、pointerenter（由外向内），再同样一组 mouse 事件；同源 iframe 文档同样。只在节点上加过 enter/leave 监听器的文档里派发，window 上的不算（实测 159）
+- Chrome：边界变化时按 pointerout、pointerleave（由内向外到共同祖先，离开文档时含 document）、pointerover、pointerenter（由外向内），再同样一组 mouse 事件；同源 iframe 文档同样。祖先沿扁平树（slot、shadow 树里的外层元素也收到，review-input 实测）。只在节点上加过 enter/leave 监听器的文档里派发，window 上的不算（实测 159）
 - 我们：原来完全不发 enter/leave
 - 用户可感知：页面用 mouseenter/mouseleave 做悬停效果的，投屏操作时不生效
 - 能否做、成本：能；但页面看不到 `addEventListener` 加的监听器，无法照 Chrome 只在有监听器时派发
@@ -76,9 +76,9 @@
 
 ### 悬停的元素被移除
 - Chrome：悬停元素或它的任一祖先被移除（移到别处、放回原父节点也算）时，悬停元素不收 out，由最外层被移除节点当时的父节点接替；leave 从它起，下一个 over 的 relatedTarget 是它，即使鼠标又回到它本身（`over box < box`），仍在鼠标下的元素随后重新收到 over 与 enter。同源 iframe 里也一样；被移除的 iframe 里的文档不再收到任何事件（实测 159）
-- 我们：原来留着已移除的节点，下次移动时向它发 out，再从 document 起重发 enter。现在用 MutationObserver 只观察正在悬停的文档；shadow 树里的移除观察不到，那时悬停照旧跟着元素
+- 我们：原来留着已移除的节点，下次移动时向它发 out，再从 document 起重发 enter。现在用一个 MutationObserver（浏览器原生构造）观察正在悬停的文档与悬停目标所在的 shadow 根（封闭的也算），按记录顺序在各悬停当时的祖先链上重放移除；边界事件监听器中途的移除也算（review-input）
 - 推荐：做
-- 处理：已按推荐（20a52579、ff363521、9fa30733）
+- 处理：已按推荐（20a52579、ff363521、9fa30733；shadow 树 4af5ff56、5851d352；顺序与监听器中途的移除 d88c36b7）
 - 决定：按实测实现
 
 ### 按住时页面变了
@@ -122,4 +122,5 @@
 - 下一步：用户最终审查；主会话合入 dev/0.6.0
 - 卡住：无
 - 已完成：第一轮（35cde948–798104b0）；并回 input-hover-lifecycle（78e01432–13dfed6d）；按用户要求把推迟的三条实测处理（7dba00cf–5851d352）：shadow 树里的输入已实现，触摸转发进跨源 iframe 已实现，shadow 树里的 embed 写进 limitations；三轮复审到无问题
+- 审查返工：2026-12-01 审查的 12 条由 review-input 卡处理（7f27d9fa、d88c36b7），见该卡；本卡的提交号均已在 dev/0.6.0 上（核对过）
 - 内容去处：limitations（enter/leave 不看监听器；shadow 树里 embed 的输入）；CHANGELOG 一条；roadmap 无；各差异的决定在 5a104d5f、20a52579、9fa30733、4af5ff56、5851d352 等提交正文
