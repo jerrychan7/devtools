@@ -511,7 +511,12 @@ export function registerInput({ session, frames }: Context) {
     if (p.type === 'mousePressed' || p.type === 'mouseWheel') {
       const link = linkOf(found);
       if (link && found) {
-        if (p.type === 'mousePressed') touchIn = { link, owner: found, off: link.onClose(endTouchIn) };
+        if (p.type === 'mousePressed') {
+          touchIn = { link, owner: found, off: link.onClose(endTouchIn) };
+          // As a touch in this page does (measured over a cross-origin iframe too).
+          hovered.mouse = [];
+          replaced.mouse.clear();
+        }
         return await forward(link, found, 'Input.emulateTouchFromMouseEvent', p);
       }
     }
