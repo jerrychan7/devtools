@@ -37,6 +37,7 @@
 - 支持地理位置、时区、语言区域、禁用 cookie、空闲状态、触摸和默认背景色的 `Emulation` 命令，通过包装页面的 API 实现。刷新后借助一份页面看不到的副本，在页面脚本之前生效；页面打开的标签页会像 Chrome 一样带上它的时区和语言区域（同站不同源的标签页约一秒内生效）。见[传感器、时区与语言区域](docs/limitations.zh-CN.md#page-api-emulation)。
 - 禁用 JavaScript 和 CPU 节流现在会报错，因为页面无法做到。
 - 测试默认使用 `~/.cache/chrome-for-testing` 里固定版本的 Chrome for Testing（若已安装），与 CI 一致。
+- 来自 DevTools 的鼠标输入（`Input.dispatchMouseEvent`）按 Chrome 159 派发页面的边界事件：有了 `mouseenter`、`mouseleave`、`pointerenter`、`pointerleave`（触摸模拟也有）；移出视口只离开页面，不再悬停到 document；视口外的滚轮不到页面，按下与松开发给根元素；拖动留在按下所在的文档，同源 iframe 里的也一样。页面只在 window 上监听时也会收到 enter 与 leave 事件（见[限制](docs/limitations.zh-CN.md#screencast)）。
 
 ## 0.5.0
 
