@@ -2,7 +2,7 @@
 
 - 目标：`Input.dispatchMouseEvent` 把指针移出视口（及相关的边界事件、视口外输入、拖动捕获、页面变化时的悬停与按下）时，页面收到的事件与 Chrome 159 一致
 - 验收：`packages/devtools-anywhere/src/cdp-agent/domains/input/input-boundary.conformance.test.ts` 全绿；`input*.conformance.test.ts`、`overlay/overlay-isolation.conformance.test.ts` 不回归（出窗口用例改为连事件一起比）
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：input-pointer-leave
 - 基准版本：159.0.8154.13
 - 开始：2026-12-01　最后更新：2026-12-01
@@ -99,8 +99,8 @@
 - Chrome：鼠标输入发给 shadow 树（开放或封闭）里鼠标下的元素，页面的 window 看到的是宿主；那里被移除的悬停元素由宿主接替（实测 159）
 - 我们：原来命中测试不进 shadow 树，输入一律发给宿主，shadow 树里的监听器收不到；移除也观察不到
 - 推荐：做
-- 处理：已按推荐（4af5ff56）
-- 决定：按实测实现；`hitPath` 加 `intoShadows`，只有 Input 用
+- 处理：已按推荐（4af5ff56、5851d352）
+- 决定：按实测实现；`hitPath` 加 `intoShadows`，只有 Input 用。slot 进 shadow 树的 light 元素照旧命中它本身；按下 shadow 树里不可聚焦的元素时聚焦可聚焦的宿主；宿主被移除时悬停交给宿主的父节点（都实测）
 
 ### shadow 树里的同源 `<embed>`
 - Chrome：鼠标输入送进 embed 的文档（实测 159）
@@ -121,5 +121,5 @@
 
 - 下一步：用户最终审查；主会话合入 dev/0.6.0
 - 卡住：无
-- 已完成：认领（35cde948）；实测与对照测试（bab8dd20）；limitations（59b59807）；实现（5a104d5f）；隔离出窗口用例改比事件（3932cf0a）；CHANGELOG（505da5ef）；第一轮复审及返工（51c9d581、59594fbd）；按用户要求并回 input-hover-lifecycle 卡（78e01432、78490bea）：实测与对照测试（c822e97c、7b40a5c1、abe41414）、实现（20a52579、ff363521、9fa30733）、roadmap（c1c1cd10）；第二轮复审到无问题
-- 内容去处：limitations（enter/leave 不看监听器）；roadmap（跨 frame 输入两个未实测情形、shadow 树里的移除）；CHANGELOG 一条；各差异的决定在 5a104d5f、20a52579、9fa30733 的正文
+- 已完成：第一轮（35cde948–798104b0）；并回 input-hover-lifecycle（78e01432–13dfed6d）；按用户要求把推迟的三条实测处理（7dba00cf–5851d352）：shadow 树里的输入已实现，触摸转发进跨源 iframe 已实现，shadow 树里的 embed 写进 limitations；三轮复审到无问题
+- 内容去处：limitations（enter/leave 不看监听器；shadow 树里 embed 的输入）；CHANGELOG 一条；roadmap 无；各差异的决定在 5a104d5f、20a52579、9fa30733、4af5ff56、5851d352 等提交正文
