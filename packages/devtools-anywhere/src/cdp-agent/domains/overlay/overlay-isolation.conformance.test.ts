@@ -369,13 +369,9 @@ test('a drag below zero leaves the size as Chrome leaves it', async () => {
 });
 
 test('a drag out of the window ends as in Chrome', async () => {
-  // The size only: what the page sees of a mouse out of the viewport is the Input domain's own
-  // (its boundary events there differ from Chrome's, isolated element or not).
-  const style = async (side: Side, ...args: Parameters<typeof drag> extends [Side, ...infer A] ? A : never) =>
-    (await drag(side, ...args)).style;
   for (const held of [false, true])
     await both(side =>
-      style(
+      drag(
         side,
         'bb',
         'bidirection',
@@ -389,7 +385,7 @@ test('a drag out of the window ends as in Chrome', async () => {
     );
   // Out by the left, released there.
   await both(side =>
-    style(side, 'cb', 'width', [
+    drag(side, 'cb', 'width', [
       [20, 20],
       [-200, 0],
     ])
