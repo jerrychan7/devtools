@@ -194,6 +194,37 @@ test('without a descendant border, or a transparent one, only the container is d
   }
 });
 
+/**
+ * Which line styles Blink writes into the config, and whether it then lists the descendants: only
+ * rgba(0, 0, 0, 0) is transparent (LineStyle::IsFullyTransparent, inspector_highlight.h:29), the
+ * alpha taken in 8 bits by truncation, and a line with no color is (ParseColor,
+ * inspector_overlay_agent.cc:129-149). Either way nothing visible is drawn, so this is checked
+ * against Blink's code (AppendLineStyleConfig, inspector_highlight.cc:448; include_descendants,
+ * :2851), not pixels.
+ */
+test('line styles are left out of the config as Blink leaves them out', async () => {
+  const cases: [Protocol.Overlay.LineStyle, boolean][] = [
+    [{ color: { r: 0, g: 0, b: 255, a: 0 } }, true],
+    [{ color: { r: 0, g: 0, b: 0, a: 0.003 } }, false],
+    [{ color: { r: 0, g: 0, b: 0, a: 0.004 } }, true],
+    [{ color: { r: 0, g: 0, b: 0 } }, true],
+    [{ color: none }, false],
+  ];
+  const results = [];
+  for (const [style] of cases) {
+    await persistent(['#c1'], { containerBorder: style, descendantBorder: style })(t.ours, true);
+    const [call] = await drawn(1);
+    await persistent([])(t.ours, false);
+    const data = call?.[1] ?? {};
+    const config = Object(data['containerQueryContainerHighlightConfig']);
+    results.push(['queryingDescendants' in data, 'containerBorder' in config, 'descendantBorder' in config]);
+  }
+  assert.deepEqual(
+    results,
+    cases.map(([, kept]) => [kept, kept, kept])
+  );
+});
+
 test("highlightNode's container outline looks like Chrome's", async () => {
   const show = (selector: string) => async (side: Side, on: boolean) => {
     if (!on) {

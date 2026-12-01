@@ -6,6 +6,7 @@ import { isSvgElement, styleOf } from '../../../core/realm';
 import { queryingDescendants, type ContainerQueryText } from '../../../core/style/container-query';
 import { boxModel } from '../../dom/dom';
 import { rgba, type PathCommands } from './common';
+import { isTransparent } from './scroll-snap';
 
 /** Elements laid out as boxes even when `display: inline` (measured in Chrome 159). */
 const REPLACED = new Set(
@@ -69,9 +70,13 @@ function descendantsOf(el: Element, queries: ((els: Element[]) => ContainerQuery
   return descendants;
 }
 
-/** A line style as Blink writes it into the config: none when absent or fully transparent, solid by default. */
+/**
+ * A line style as Blink writes it into the config (AppendLineStyleConfig, inspector_highlight.cc:448):
+ * none when absent, without a color or Blink's transparent (rgba(0, 0, 0, 0); a transparent blue is
+ * kept), solid by default. The descendants are listed on the same condition (:2851).
+ */
 function lineStyle(style: Protocol.Overlay.LineStyle | undefined) {
-  if (!style?.color || (style.color.a ?? 1) === 0) return undefined;
+  if (!style?.color || isTransparent(style.color)) return undefined;
   return { color: rgba(style.color), pattern: style.pattern ?? 'solid' };
 }
 

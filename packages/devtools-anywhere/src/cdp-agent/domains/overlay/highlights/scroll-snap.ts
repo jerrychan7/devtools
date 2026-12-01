@@ -167,7 +167,7 @@ function snapAxes(s: CSSStyleDeclaration): { x: boolean; y: boolean } | null {
  * Whether a color is Blink's transparent, rgba(0, 0, 0, 0), its alpha taken in 8 bits as the
  * protocol's colors are (measured in Chrome 159: a transparent blue is kept).
  */
-const isTransparent = (c: Protocol.DOM.RGBA) => !c.r && !c.g && !c.b && Math.trunc((c.a ?? 1) * 255) === 0;
+export const isTransparent = (c: Protocol.DOM.RGBA) => !c.r && !c.g && !c.b && Math.trunc((c.a ?? 1) * 255) === 0;
 
 /**
  * Whether a scrollbar is shown along an axis: always for `scroll`, for `auto` (`visible` on the
