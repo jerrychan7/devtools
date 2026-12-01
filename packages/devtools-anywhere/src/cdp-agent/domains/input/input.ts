@@ -104,7 +104,10 @@ const isEditable = (el: Element | null) =>
 export function registerInput({ session, frames }: Context) {
   const top = frames.top;
   let emitTouch = false;
-  /** What the mouse is over: the element in each document from the top one in (see `hitAt`). */
+  /**
+   * What the mouse is over: the element in each document from the top one in (see `elementsAt`);
+   * none out of the viewport.
+   */
   let hovered: Target[] = [];
   let pressed: Target | null = null;
   /** Where the current touch started, to tell a tap from a drag. */
@@ -117,13 +120,18 @@ export function registerInput({ session, frames }: Context) {
     hitPath(top.document, x, y, el => !closestOwn(el)).map(hit => hit.el);
 
   /**
-   * What is under a top viewport point, from the top document in: like Chrome, the top document
-   * where no page element is hit (outside the viewport).
+   * Where a drag goes (`hit`: what is under the mouse), measured in Chrome, which captures the
+   * mouse to the document holding the press: the element under the mouse in that document, not
+   * descending into its iframes, or its root element where the mouse is off it (another document,
+   * out of the viewport); the documents holding that one keep their iframe hovered.
    */
-  const hitAt = (x: number, y: number): Target[] => {
-    const path = elementsAt(x, y);
-    return path.length ? path : [top.document];
-  };
+  function capturedPath(held: Document, hit: Target[]): Target[] {
+    const docs: Document[] = [];
+    for (let doc: Document | null = held; doc; doc = parentFrameDocument(doc)) docs.unshift(doc);
+    const owners = docs.slice(1).flatMap(doc => realmOf(doc).frameElement ?? []);
+    const under = hit[docs.length - 1];
+    return [...owners, under && documentOf(under) === held ? under : (held.documentElement ?? held)];
+  }
 
   const innermost = (path: Target[]): Target => path[path.length - 1] ?? top.document;
 
@@ -227,11 +235,57 @@ export function registerInput({ session, frames }: Context) {
     );
   }
 
+  /** The node and its ancestors up to its document, through shadow roots to their hosts. */
+  function ancestry(node: Target): Node[] {
+    const chain: Node[] = [];
+    for (let n: Node | null = node; n; n = n.parentNode ?? (n.nodeType === 11 ? (n as ShadowRoot).host : null))
+      if (n.nodeType !== 11) chain.push(n);
+    return chain;
+  }
+
   /**
-   * Moves the hover to what is under the point, document by document like Chrome: the documents
-   * the mouse left get an out (the innermost first), then from the top document in, each
-   * document whose hovered element changed gets the pointer's out and over, then the mouse's.
-   * A tap's compatibility mouse events come without pointer events (`pointer` false).
+   * The boundary events of one document as its hovered target goes from `before` to `now` (either
+   * missing where the mouse is out of that document), as Chrome orders them: the pointer's out,
+   * leaves (from `before` out to what holds both, the document included when `now` is missing),
+   * over and enters (from there in to `now`), then the mouse's.
+   */
+  function boundary(
+    before: Target | undefined,
+    now: Target | undefined,
+    p: MouseEventRequest,
+    buttons: number,
+    pointer: boolean
+  ) {
+    const from = before ? ancestry(before) : [];
+    const to = now ? ancestry(now) : [];
+    const shared = new Set(from.filter(n => to.includes(n)));
+    const left = from.filter(n => !shared.has(n));
+    const entered = to.filter(n => !shared.has(n)).reverse();
+    const at = now ?? before;
+    if (!at) return;
+    const init = mouseInit(p, buttons, at);
+    const plain = { bubbles: false, cancelable: false };
+    for (const kind of pointer ? ['pointer', 'mouse'] : ['mouse']) {
+      const make = (target: Node, type: string, extra: MouseEventInit) =>
+        kind === 'pointer'
+          ? pointerEvent(target as Target, `pointer${type}`, mousePointer({ ...init, ...extra }))
+          : mouseEvent(target as Target, `mouse${type}`, { ...init, ...extra });
+      if (before) {
+        before.dispatchEvent(make(before, 'out', { relatedTarget: now ?? null }));
+        for (const n of left) n.dispatchEvent(make(n, 'leave', { ...plain, relatedTarget: now ?? null }));
+      }
+      if (now) {
+        now.dispatchEvent(make(now, 'over', { relatedTarget: before ?? null }));
+        for (const n of entered) n.dispatchEvent(make(n, 'enter', { ...plain, relatedTarget: before ?? null }));
+      }
+    }
+  }
+
+  /**
+   * Moves the hover to what is under the point (nothing, out of the viewport), document by
+   * document like Chrome: the documents the mouse left get their boundary events (the innermost
+   * first), then from the top document in, each document whose hovered element changed. A tap's
+   * compatibility mouse events come without pointer events (`pointer` false).
    */
   function hover(next: Target[], p: MouseEventRequest, buttons: number, pointer = true) {
     const sameDocument = (a: Target | undefined, b: Target | undefined) =>
@@ -239,21 +293,11 @@ export function registerInput({ session, frames }: Context) {
     for (let d = hovered.length - 1; d >= 0; d--) {
       const left = hovered[d];
       if (!left || sameDocument(left, next[d])) break;
-      const init = { ...mouseInit(p, buttons, left), relatedTarget: null };
-      if (pointer) left.dispatchEvent(pointerEvent(left, 'pointerout', mousePointer(init)));
-      left.dispatchEvent(mouseEvent(left, 'mouseout', init));
+      boundary(left, undefined, p, buttons, pointer);
     }
     next.forEach((now, d) => {
       const before = sameDocument(hovered[d], now) ? hovered[d] : undefined;
-      if (before === now) return;
-      const init = mouseInit(p, buttons, now);
-      if (pointer) {
-        if (before)
-          before.dispatchEvent(pointerEvent(before, 'pointerout', mousePointer({ ...init, relatedTarget: now })));
-        now.dispatchEvent(pointerEvent(now, 'pointerover', mousePointer({ ...init, relatedTarget: before ?? null })));
-      }
-      if (before) before.dispatchEvent(mouseEvent(before, 'mouseout', { ...init, relatedTarget: now }));
-      now.dispatchEvent(mouseEvent(now, 'mouseover', { ...init, relatedTarget: before ?? null }));
+      if (before !== now) boundary(before, now, p, buttons, pointer);
     });
     hovered = next;
   }
@@ -271,8 +315,25 @@ export function registerInput({ session, frames }: Context) {
   async function mouse(p: MouseEventRequest) {
     // Chrome's overlay has the mouse first: a press on an isolation resizer, the drag it starts.
     if (p.type !== 'mouseWheel' && resizersTakeMouse(p)) return undefined;
-    const path = hitAt(p.x, p.y);
+    const hit = elementsAt(p.x, p.y);
+    const button = p.button ?? 'none';
+    // A drag is the move or release of a press in this page that carries its button; a release
+    // in the top document is not captured, it goes to what is under the mouse.
+    const held = pressed && button !== 'none' ? documentOf(pressed) : null;
+    const captured = held && (p.type === 'mouseMoved' || (p.type === 'mouseReleased' && held !== top.document));
+    if (!captured && !hit.length) {
+      // Out of the viewport, Chrome's page gets no wheel and a move leaves it; a press or a release
+      // goes to the top document's root element.
+      if (p.type === 'mouseWheel') return undefined;
+      if (p.type === 'mouseMoved') {
+        hover([], p, buttonsOf(p) ?? BUTTONS[button]);
+        return undefined;
+      }
+    }
+    const path = captured ? capturedPath(held, hit) : hit.length ? hit : [top.document.documentElement ?? top.document];
     const target = innermost(path);
+    // Unlike a same-origin one, a cross-origin iframe still gets a drag over it (measured), its
+    // page the move as any other.
     const link = linkOf(target);
     if (link && isElement(target)) {
       // A merged sandboxed iframe is of this page's process in Chrome: its element is hovered in
@@ -286,10 +347,10 @@ export function registerInput({ session, frames }: Context) {
       if (p.type === 'mousePressed' && isFrameOwner(target)) contentWindowOf(target)?.focus();
       return await mouseInto(link, target, p);
     }
-    const button = p.button ?? 'none';
     switch (p.type) {
       case 'mouseMoved': {
-        const buttons = buttonsOf(p) ?? (pressed ? BUTTONS.left : 0);
+        // Like Chrome, a move without buttons has those of its button.
+        const buttons = buttonsOf(p) ?? BUTTONS[button];
         hover(path, p, buttons);
         fire(target, 'move', mouseInit(p, buttons, target));
         break;
@@ -373,13 +434,25 @@ export function registerInput({ session, frames }: Context) {
       pointerType: 'touch',
       isPrimary: true,
     };
-    if (type === 'touchstart') touched.dispatchEvent(pointerEvent(touched, 'pointerover', pointerInit));
+    // A touch's pointer enters its element from the document down, and leaves it back out.
+    const touchBoundary = (edge: 'enter' | 'leave') => {
+      const chain = edge === 'enter' ? ancestry(touched).reverse() : ancestry(touched);
+      for (const n of chain)
+        n.dispatchEvent(pointerEvent(touched, `pointer${edge}`, { ...pointerInit, bubbles: false, cancelable: false }));
+    };
+    if (type === 'touchstart') {
+      touched.dispatchEvent(pointerEvent(touched, 'pointerover', pointerInit));
+      touchBoundary('enter');
+    }
     const pointerType = type === 'touchstart' ? 'pointerdown' : type === 'touchend' ? 'pointerup' : 'pointermove';
     // Once scrolling has taken the touch over, the pointer is gone: only touch events follow.
     const cancelled = touchStart?.cancelled ?? false;
     let proceed = cancelled || touched.dispatchEvent(pointerEvent(touched, pointerType, pointerInit));
     // Like Chrome, the lifted pointer leaves before the touchend.
-    if (type === 'touchend' && !cancelled) touched.dispatchEvent(pointerEvent(touched, 'pointerout', pointerInit));
+    if (type === 'touchend' && !cancelled) {
+      touched.dispatchEvent(pointerEvent(touched, 'pointerout', pointerInit));
+      touchBoundary('leave');
+    }
     // Touch and TouchEvent cannot be constructed in every browser: missing in desktop Safari,
     // present but throwing "Illegal constructor" in iOS Safari and some WebViews. Only the
     // pointer events are sent there.
@@ -391,6 +464,7 @@ export function registerInput({ session, frames }: Context) {
         touchStart.cancelled = true;
         touched.dispatchEvent(pointerEvent(touched, 'pointercancel', pointerInit));
         touched.dispatchEvent(pointerEvent(touched, 'pointerout', pointerInit));
+        touchBoundary('leave');
       }
       // Dragging scrolls, unless the page cancelled the touch.
       scrollBy(target, touchStart.x - p.x, touchStart.y - p.y);
@@ -404,8 +478,14 @@ export function registerInput({ session, frames }: Context) {
       // click, unless cancelled.
       if (tapped && proceed) {
         const init = mouseInit({ ...p, button: 'left', clickCount: 1 }, 0, target);
+        // Measured: they start from no hover, the mouse's earlier one left without events, and a
+        // tap off the page leaves the page again once over its root element.
+        hovered = [];
         hover(found ? path : [target], p, 0, false);
-        if (touchOffPage) return undefined;
+        if (touchOffPage) {
+          hover([], p, 0, false);
+          return undefined;
+        }
         if (target.dispatchEvent(mouseEvent(target, 'mousedown', { ...init, buttons: BUTTONS.left }))) focus(target);
         target.dispatchEvent(mouseEvent(target, 'mouseup', init));
         target.dispatchEvent(mouseEvent(target, 'click', init));
