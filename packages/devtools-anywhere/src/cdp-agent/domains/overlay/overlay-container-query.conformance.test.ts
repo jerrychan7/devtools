@@ -399,3 +399,54 @@ test('elements with no style in Blink are not listed, as in Chrome', async () =>
   await t.page.evaluate(() => document.getElementById('un')?.remove());
   assert.deepEqual(lists[1], lists[0]);
 });
+
+/**
+ * A large container (a body set as one, thousands of descendants) is looked through again each
+ * second for its querying descendants in chunks of a few ms per frame, so with no long task, and one
+ * added is still drawn within a couple of seconds.
+ */
+test('looking again for the querying descendants of a large container takes no long task', async () => {
+  await t.page.evaluate(() => {
+    const big = document.createElement('div');
+    big.id = 'big';
+    big.className = 'c';
+    big.style.cssText = 'left:0;top:0;width:300px;visibility:hidden';
+    big.innerHTML = Array.from({ length: 4000 }, (_, i) => `<p class=${i % 20 ? 'x' : 'q'}><b>s</b></p>`).join('');
+    document.body.append(big);
+  });
+  const [id] = await nodeIds(t.ours, ['#big']);
+  const show = (on: boolean) =>
+    t.ours.send('Overlay.setShowContainerQueryOverlays', {
+      containerQueryHighlightConfigs: on ? [{ nodeId: id ?? 0, containerQueryContainerHighlightConfig: CONFIG }] : [],
+    });
+  await show(true);
+  await drawn(1);
+  const count = async () => {
+    const [call] = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
+    const list = Reflect.get(Object(call?.[1]), 'queryingDescendants');
+    return Array.isArray(list) ? list.length : -1;
+  };
+  const before = await count();
+  const longest = await t.page.evaluate(
+    () =>
+      new Promise<number>(resolve => {
+        let max = 0;
+        const observer = new PerformanceObserver(list => {
+          for (const entry of list.getEntries()) max = Math.max(max, entry.duration);
+        });
+        observer.observe({ type: 'longtask' });
+        const p = document.createElement('p');
+        p.className = 'q';
+        document.getElementById('big')?.append(p);
+        setTimeout(() => {
+          observer.disconnect();
+          resolve(max);
+        }, 3000);
+      })
+  );
+  const after = await count();
+  await show(false);
+  await t.page.evaluate(() => document.getElementById('big')?.remove());
+  assert.deepEqual([before, after], [200, 201]);
+  assert.equal(longest, 0, `a long task of ${longest} ms`);
+});

@@ -3,7 +3,13 @@
 // inspector_highlight.cc.
 import type { Protocol } from 'devtools-protocol';
 import { isSvgElement, styleOf } from '../../../core/realm';
-import { queryingDescendants, type ContainerQueryText } from '../../../core/style/container-query';
+import { microtask } from '../../../core/natives';
+import {
+  queriesContainer,
+  queryingDescendants,
+  styledTest,
+  type ContainerQueries,
+} from '../../../core/style/container-query';
 import { boxModel } from '../../dom/dom';
 import { rgba, type PathCommands } from './common';
 import { isTransparent } from './scroll-snap';
@@ -50,24 +56,76 @@ function contentPath(el: Element): PathCommands {
   ];
 }
 
-/** How long a container's list of querying descendants is kept, in ms. */
+/** How long after a container's list of querying descendants was found it is looked for again, in ms. */
 const KEEP_FOR = 1000;
 
-/** Each container's querying descendants, and when they were found. */
-const found = new WeakMap<Element, { at: number; descendants: Element[] }>();
+/** The time a frame's draw may spend looking for descendants again, across all containers, in ms. */
+const BUDGET = 4;
+
+/** A search for a container's querying descendants spread over frames. */
+interface Pass {
+  /** The container's descendants when it started, in tree order. */
+  els: Element[];
+  /** The first of {@link els} not looked at yet. */
+  next: number;
+  styled: (el: Element) => boolean;
+  /** The querying descendants found so far. */
+  found: Element[];
+}
+
+/** Each container's querying descendants, when they were found, and the search for them under way. */
+const found = new WeakMap<Element, { at: number; descendants: Element[]; pass: Pass | null }>();
+
+/** Time spent on searches in this frame's draw, given back once it returns. */
+let spent = 0;
+/** Time one element takes, from the last chunk: sizes the next one. */
+let perElement = 0.05;
+
+function spend(ms: number) {
+  if (!spent) microtask(() => (spent = 0));
+  spent += ms || Number.MIN_VALUE;
+}
+
+/** Goes on with a search for {@link BUDGET} ms at most (and one chunk at least); true once it is done. */
+function advance(container: Element, pass: Pass, queries: ContainerQueries): boolean {
+  do {
+    const size = Math.max(16, Math.floor((BUDGET - spent) / perElement));
+    const start = performance.now();
+    // Those removed since the search started are left out; those added are found by the next.
+    const chunk = pass.els.slice(pass.next, pass.next + size).filter(d => container.contains(d) && pass.styled(d));
+    const rules = queries(chunk);
+    chunk.forEach((d, i) => queriesContainer(container, d, rules[i]) && pass.found.push(d));
+    const took = performance.now() - start;
+    perElement = Math.max(took / Math.min(size, pass.els.length - pass.next), 0.001);
+    pass.next += size;
+    spend(took);
+  } while (pass.next < pass.els.length && spent < BUDGET);
+  return pass.next >= pass.els.length;
+}
 
 /**
- * The descendants querying a container, found again at most every {@link KEEP_FOR} ms: finding
- * them matches every descendant's rules, too slow to do on each frame for a large container, while
- * their boxes are taken on each frame.
+ * The descendants querying a container. Finding them matches every descendant's rules, about 13 ms
+ * per thousand elements: the first time all at once, so that they are drawn from the first frame
+ * as in Chrome, then again {@link KEEP_FOR} ms after they were found, in chunks taking at most
+ * {@link BUDGET} ms of each frame (as a body set as a container would otherwise take a long task
+ * each second), the list found before being drawn until the new one is complete. Their boxes are
+ * taken on each frame.
  */
-function descendantsOf(el: Element, queries: ((els: Element[]) => ContainerQueryText[][]) | undefined): Element[] {
-  const now = performance.now();
+function descendantsOf(el: Element, queries: ContainerQueries | undefined): Element[] {
   const kept = found.get(el);
-  if (kept && now - kept.at < KEEP_FOR) return kept.descendants.filter(d => el.contains(d));
-  const descendants = queryingDescendants(el, queries);
-  found.set(el, { at: now, descendants });
-  return descendants;
+  if (!kept || !queries) {
+    const descendants = queryingDescendants(el, queries);
+    found.set(el, { at: performance.now(), descendants, pass: null });
+    return descendants;
+  }
+  if (!kept.pass && performance.now() - kept.at >= KEEP_FOR)
+    kept.pass = { els: Array.from(el.querySelectorAll('*')), next: 0, styled: styledTest(), found: [] };
+  if (kept.pass && spent < BUDGET && advance(el, kept.pass, queries)) {
+    kept.descendants = kept.pass.found;
+    kept.pass = null;
+    kept.at = performance.now();
+  }
+  return kept.descendants.filter(d => el.contains(d));
 }
 
 /**
@@ -88,7 +146,7 @@ function lineStyle(style: Protocol.Overlay.LineStyle | undefined) {
 export function containerQueryHighlight(
   el: Element,
   config: Protocol.Overlay.ContainerQueryContainerHighlightConfig,
-  queries: ((els: Element[]) => ContainerQueryText[][]) | undefined
+  queries: ContainerQueries | undefined
 ) {
   if (!hasBox(el)) return null;
   const containerBorder = lineStyle(config.containerBorder);
