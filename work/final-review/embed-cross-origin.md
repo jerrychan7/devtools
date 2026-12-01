@@ -9,7 +9,7 @@
 - 状态：待最终审查
 - 负责会话：embed-cross-origin（worktree `embed-cross-origin-5523a5`）
 - 基准版本：159.0.8154.13（本轮读代码时 `chrome` 为 159.0.8154.13，前端 REVISION 3d485675；Q1–Q8 在 159.0.8154.13 实测）
-- 开始：2026-11-30　最后更新：2026-11-30
+- 开始：2026-11-30　最后更新：2026-12-01
 
 ## 复现与截图
 
@@ -99,6 +99,19 @@
 - 推荐：实测确认后做；与 embed 无关的 object、frame 部分可单独提交（或拆卡）
 - 处理：按推荐
 - 决定：做：按下对所有 frame owner 先聚焦其窗口（已做）
+
+### 同源 frame 里的跨域 iframe/embed（2026-12-01 发现，未实测）
+- Chrome：作为子 target 链接（待实测）。
+- 我们：子页的 hello 发给所在 frame 的 window，那里没有父侧监听（`frame-links/parent.ts` 只听顶层 window），推断永远链接不上。
+- 处理：待实测后定；发现于 review-frames-drawing 卡。
+
+### 不透明源的 embed（如 `data:` 页面）不并入（2026-12-01 实测 Chrome 159）
+- Chrome：父进程内的 frame，没有子 target，DOM 里有 contentDocument，在 frame 树里。
+- 我们：`frames.opaqueOf` 只认带 `sandbox` 属性的元素，embed 不会并入，只显示为元素。
+- 处理：待定（能做：并入逻辑放宽到不透明源 embed）；发现于 review-frames-drawing 卡。
+
+### 2026-12-01 审查返工（review-frames-drawing 卡 E1、E2、E7、E8）
+- 链接后重发 embed 节点（Chrome 先 childNodeRemoved 再带 frameId 的 childNodeInserted）；歧义消除后对未认出窗口防抖补发 ping（只观察顶层文档，退避，6 次不中停）；`image/svg+xml` 的 embed 计入候选、已有 frame 的 embed 改成不可加载后仍计入；不透明源 hello 先做信任检查。残余边界与 E8 取舍在 `docs/limitations.md`「cross-origin iframes」。提交见该卡。
 
 ## 方案评估（读代码与平台规则，未实测）
 
