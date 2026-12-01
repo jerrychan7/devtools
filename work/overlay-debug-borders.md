@@ -40,3 +40,12 @@
 - 推荐：C 当作做不到报错（核心是合成器的帧统计）；备选 A 用 rAF 画一个简化的帧率面板
 - 处理：待拍板
 - 决定：
+
+### 范围外：ui-entries 冒烟测试把内部域当成缺条目（2026-12-01 发现）
+- Chrome：不涉及
+- 我们：`tests/e2e/smoke/ui-entries.test.ts`「every domain the agent carries out has an entry」失败，缺 `DevtoolsAnywhere`。来源是先前卡片加的内部命令 `DevtoolsAnywhere.mergedHighlights`（`overlay/merged.ts:21`）、`DevtoolsAnywhere.scrollParent`（`core/frames/child-targets.ts:157`），基线 ac806603 已有，与本卡改动无关
+- 用户可感知：无，只是测试红
+- 能否做、成本：低：测试里排除内部域，或在 `ui-entries.ts` 给它一条说明
+- 推荐：由主会话在合入后单独修
+- 处理：待主会话决定
+- 决定：
