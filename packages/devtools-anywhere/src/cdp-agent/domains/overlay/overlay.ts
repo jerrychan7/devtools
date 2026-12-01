@@ -397,18 +397,55 @@ export function registerOverlay(
   );
   // Drawn again on resizes, as Chrome's overlay is, for the package's canvas to take the new size.
   let windowControlsCalls: DrawCall[] = [];
-  /** Bumped by every show and end of the title bar, as the highlighter's generation. */
-  let windowControlsGeneration = 0;
+  /** Bumped by every inspect tool a command installs, as the highlighter's generation. */
+  let toolGeneration = 0;
+  /**
+   * Like Chrome's InspectorOverlayAgent: one inspect tool at a time, which needs Overlay.enable
+   * (SetInspectTool), and one overlay page, set to the last tool's and to the highlight's for the
+   * hinge and the cutout; what that page cannot draw is not seen (measured in Chrome 159): the
+   * persistent overlays need a tool that draws them (theirs, highlightNode's, inspect mode's), the
+   * hinge and the cutout the highlight's page, and the title bar its page, where it stays, once
+   * hidden, while the hinge or the cutout keeps the overlay up.
+   */
+  let tool: 'none' | 'persistent' | 'highlight' | 'quad' | 'search' | 'windowControls' = 'none';
+  let overlayPage: 'highlight' | 'persistent' | 'windowControls' | 'other' = 'highlight';
+  let enabled = false;
   const redrawWindowControls = () => windowControls.draw(windowControlsCalls);
-  const showWindowControls = (calls: DrawCall[]) => {
-    windowControlsGeneration++;
-    windowControlsCalls = calls;
-    if (calls.length) addEventListener('resize', redrawWindowControls);
+  /** Shows what the tool and the overlay page draw. */
+  const applyTool = () => {
+    // The pages measured: the persistent overlays' and the title bar's draw no hinge nor cutout.
+    const device = overlayPage !== 'persistent' && overlayPage !== 'windowControls';
+    overlayTools.show(['persistent', 'highlight', 'search'].includes(tool), device);
+    const titleBar =
+      overlayPage === 'windowControls' && (tool === 'windowControls' || overlayTools.hasDevice())
+        ? windowControlsCalls
+        : [];
+    if (titleBar.length) addEventListener('resize', redrawWindowControls);
     else removeEventListener('resize', redrawWindowControls);
-    windowControls.draw(calls);
+    windowControls.draw(titleBar);
   };
-  const endWindowControls = () => showWindowControls([]);
-  session.onReset(endWindowControls);
+  /** Installs a tool (SetInspectTool), none until Overlay.enable. */
+  const setTool = (next: typeof tool) => {
+    toolGeneration++;
+    tool = enabled ? next : 'none';
+    if (tool !== 'none') overlayPage = tool === 'persistent' || tool === 'windowControls' ? tool : 'highlight';
+    applyTool();
+  };
+  /** Chrome's PickTheRightTool: inspect mode's, else the persistent overlays' if any, else none. */
+  const pickTool = () => setTool(stopInspect ? 'search' : overlayTools.hasLists() ? 'persistent' : 'none');
+  /** The viewport size's label, another page of Chrome's overlay, takes the title bar away. */
+  const endWindowControls = () => {
+    if (overlayPage !== 'windowControls') return;
+    overlayPage = 'other';
+    if (tool === 'windowControls') tool = 'none';
+    applyTool();
+  };
+  session.onReset(() => {
+    tool = 'none';
+    overlayPage = 'highlight';
+    windowControlsCalls = [];
+    applyTool();
+  });
   const highlighter = new Highlighter((el, config) =>
     gridDrawing.draw(!el ? [] : config.frame ? [frameHighlightCall(el, config.frame)] : hoverCalls(ctx, el, config))
   );
@@ -418,7 +455,7 @@ export function registerOverlay(
     hover: (el, config) => hoverCalls(ctx, el, config),
   });
   let stopInspect: (() => void) | null = null;
-  const showViewportSize = viewportSizeOnResize(() => endWindowControls());
+  const showViewportSize = viewportSizeOnResize(endWindowControls);
   const showLayoutShifts = layoutShiftRegions(Z_INDEX);
   session.onReset(() => showLayoutShifts(false));
   const showFpsMeter = fpsMeter(Z_INDEX);
@@ -587,42 +624,43 @@ export function registerOverlay(
   // inspect mode, till the mouse moves again). Once a merged iframe's agent has checked its ids,
   // for a command naming its nodes, and only if they are.
   // A highlight or a title bar shown after the command, while it waited, stays: in Chrome it came after.
-  const picked = (highlight: number, titleBar: number) => {
-    if (windowControlsGeneration === titleBar) endWindowControls();
+  const picked = (highlight: number, generation: number) => {
     if (highlighter.generation === highlight) highlighter.hide();
+    if (toolGeneration === generation) pickTool();
   };
   const thenEnd =
     <P>(run: (params: P) => unknown) =>
     (params: P) => {
       const highlight = highlighter.generation;
-      const titleBar = windowControlsGeneration;
+      const generation = toolGeneration;
       const result = run(params);
-      if (!(result instanceof Promise)) return void picked(highlight, titleBar);
-      return result.then(() => picked(highlight, titleBar));
+      if (!(result instanceof Promise)) return void picked(highlight, generation);
+      return result.then(() => picked(highlight, generation));
     };
-  const tool = overlayTools.commands;
+  const commands = overlayTools.commands;
   const persistentCommands = {
     // Showing either, Chrome's overlay switches to the highlight's, the title bar gone.
     setShowHinge(params: Protocol.Overlay.SetShowHingeRequest) {
-      tool.setShowHinge(params);
-      if (params.hingeConfig) endWindowControls();
+      commands.setShowHinge(params);
+      if (params.hingeConfig) overlayPage = 'highlight';
+      applyTool();
     },
     setShowDisplayCutout(params: Protocol.Overlay.SetShowDisplayCutoutRequest) {
-      tool.setShowDisplayCutout(params);
-      if (params.displayCutoutConfig) endWindowControls();
+      commands.setShowDisplayCutout(params);
+      if (params.displayCutoutConfig) overlayPage = 'highlight';
+      applyTool();
     },
-    setShowGridOverlays: thenEnd(tool.setShowGridOverlays),
-    setShowFlexOverlays: thenEnd(tool.setShowFlexOverlays),
-    setShowContainerQueryOverlays: thenEnd(tool.setShowContainerQueryOverlays),
-    setShowScrollSnapOverlays: thenEnd(tool.setShowScrollSnapOverlays),
-    setShowIsolatedElements: thenEnd(tool.setShowIsolatedElements),
+    setShowGridOverlays: thenEnd(commands.setShowGridOverlays),
+    setShowFlexOverlays: thenEnd(commands.setShowFlexOverlays),
+    setShowContainerQueryOverlays: thenEnd(commands.setShowContainerQueryOverlays),
+    setShowScrollSnapOverlays: thenEnd(commands.setShowScrollSnapOverlays),
+    setShowIsolatedElements: thenEnd(commands.setShowIsolatedElements),
   };
 
   /**
    * Like Chrome's InspectorOverlayAgent::SetInspectTool, which the highlight commands go through:
    * an invalid request until Overlay.enable.
    */
-  let enabled = false;
   const showTool = () => {
     if (!enabled) throw new CdpError('Overlay must be enabled before a tool can be shown', -32600);
   };
@@ -641,7 +679,8 @@ export function registerOverlay(
       showFpsMeter(false);
       showScrollBottlenecks(false);
       overlayTools.clear();
-      endWindowControls();
+      windowControlsCalls = [];
+      setTool('none');
     },
 
     ...overlayTools.commands,
@@ -651,12 +690,12 @@ export function registerOverlay(
     highlightFrame(params: Protocol.Overlay.HighlightFrameRequest) {
       const owner = frameOwner(params.frameId);
       showTool();
-      endWindowControls();
       // The top frame's picks the inspect tool anew, which takes the highlight away.
       // The tool is replaced now, as in Chrome, though drawn once the label's data is in: what
       // comes after this command and before then (a checked set* command's end) counts as after it.
       highlighter.hide();
-      if (!owner) return;
+      if (!owner) return void pickTool();
+      setTool('highlight');
       const generation = highlighter.generation;
       return accessibility(owner).then(info => {
         // Hidden or highlighted again meanwhile: that later command stands, as in Chrome.
@@ -698,12 +737,12 @@ export function registerOverlay(
       const ns = ownerOfId(params.nodeId) ?? ownerOfId(params.backendNodeId) ?? ownerOfId(params.objectId);
       if (ns !== undefined) {
         showTool();
-        endWindowControls();
+        setTool('highlight');
         return highlightMerged(ns, params);
       }
       const node = resolveNode(ctx, params);
       showTool();
-      endWindowControls();
+      setTool('highlight');
       const el = isElement(node) ? node : node.parentElement;
       if (el) highlighter.element(el, params.highlightConfig);
       return undefined;
@@ -711,7 +750,7 @@ export function registerOverlay(
 
     highlightRect(params: Protocol.Overlay.HighlightRectRequest) {
       showTool();
-      endWindowControls();
+      setTool('quad');
       highlighter.area(
         params.x,
         params.y,
@@ -726,15 +765,19 @@ export function registerOverlay(
       mandatory(params, 'quad');
       if (params.quad.length !== 8) throw new CdpError('Invalid Quad format');
       showTool();
-      endWindowControls();
+      setTool('quad');
       highlighter.areaQuad(params.quad, color(params.color, 'transparent'), color(params.outlineColor, ''));
     },
 
-    hideHighlight: () => highlighter.hide(),
+    /** Ends a highlight's tool, as Chrome's, which picks the inspect tool anew; not the others. */
+    hideHighlight() {
+      highlighter.hide();
+      if (tool === 'highlight' || tool === 'quad') pickTool();
+    },
 
     // The page never pauses in a debugger, so there is no message to show; as in Chrome, it picks
     // the inspect tool anew, which ends the window controls overlay.
-    setPausedInDebuggerMessage: () => endWindowControls(),
+    setPausedInDebuggerMessage: () => pickTool(),
 
     /**
      * A fake title bar with the platform's window buttons, drawn by Chrome's overlay code; the
@@ -747,7 +790,12 @@ export function registerOverlay(
       if (config !== undefined) deserialize(config, WINDOW_CONTROLS, 'windowControlsOverlayConfig');
       stopInspect?.();
       highlighter.hide();
-      showWindowControls(config ? [['drawWindowControlsOverlay', config]] : []);
+      // Hidden, it stays on its page while the hinge or the cutout keeps the overlay up.
+      if (!config || !enabled) setTool('none');
+      if (!config) return;
+      showTool();
+      windowControlsCalls = [['drawWindowControlsOverlay', config]];
+      setTool('windowControls');
     },
 
     setInspectMode(params: Protocol.Overlay.SetInspectModeRequest) {
@@ -756,9 +804,9 @@ export function registerOverlay(
       // Chrome asks for the config in every mode, none too (InspectorOverlayAgent::setInspectMode).
       const config = params.highlightConfig;
       if (!config) throw new CdpError('Internal error: highlight configuration parameter is missing');
-      endWindowControls();
       if (params.mode === 'none') stopInspect?.();
       else startInspect(config);
+      pickTool();
     },
   });
 }

@@ -607,6 +607,8 @@ test("the iframe's agent draws the persistent overlays its own clients ask for, 
         (async () => {
           const { root } = await send('DOM.getDocument');
           const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#iso' });
+          // As in Chrome, nothing is drawn before Overlay.enable.
+          await send('Overlay.enable');
           await send('Overlay.setShowIsolatedElements', { isolatedElementHighlightConfigs: [{ nodeId, isolationModeHighlightConfig: { maskColor: { r: 0, g: 0, b: 0, a: 0.5 } } }] });
           for (let i = 0; i < 100 && !masked(); i++) await new Promise(r => setTimeout(r, 50));
           resolve({ nodeId, masked: masked() });

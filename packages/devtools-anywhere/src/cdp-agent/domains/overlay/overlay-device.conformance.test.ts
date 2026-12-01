@@ -104,6 +104,9 @@ const CUTOUTS: [string, Protocol.Overlay.DisplayCutoutConfig][] = [
   ],
   // Radii are cut down to half the shorter side.
   ['pill, radius too big', { rect, shape: 'pill', borderRadius: 300 }],
+  // An odd shorter side: half of it, a fraction, as Chrome cuts it (no integer division).
+  ['pill, odd height', { rect: { ...rect, height: 41 }, shape: 'pill', borderRadius: 300 }],
+  ['rectangle, odd width', { rect: { ...rect, width: 41 }, shape: 'rectangle', upperRadius: 300, lowerRadius: 300 }],
   // Quadratic corners, inside the rectangle: the upper radius for the top ones.
   ['notch', { rect, shape: 'notch', upperRadius: 8, lowerRadius: 18 }],
   ['notch, radii too big', { rect, shape: 'notch', upperRadius: 100, lowerRadius: 25 }],
@@ -370,4 +373,120 @@ test('a hinge Chrome rejects leaves the cutout drawn, and disable removes both',
   );
   assert.equal(left, 0);
   await t.ours.send('Overlay.enable');
+});
+
+// Chrome's overlay has one inspect tool at a time (the persistent overlays', a highlight's, the
+// title bar's) and one overlay page, set to the tool last installed or to the highlight's for the
+// hinge and the cutout (InspectorOverlayAgent::SetInspectTool, setShowHinge, PickTheRightTool):
+// what that page cannot draw is not seen. Each step's screenshot against Chrome's.
+const ONE_MODE_STEPS: [string, (side: Side, grid: number, box: number) => Promise<unknown>][] = [
+  ['hinge', side => hinge({ rect: { x: 10, y: 10, width: 40, height: 200 } })(side)],
+  // The persistent overlays' page has no hinge.
+  ['grid over the hinge', (side, grid) => showGrid(side, grid)],
+  ['hinge over the grid', side => hinge({ rect: { x: 10, y: 10, width: 40, height: 200 } })(side)],
+  ['no grid', side => showGrid(side)],
+  ['grid again', (side, grid) => showGrid(side, grid)],
+  ['no grid, the page still the persistent overlays', side => showGrid(side)],
+  ['no hinge', side => hinge()(side)],
+  ['cutout', side => cutout({ rect: { x: 300, y: 300, width: 100, height: 30 }, shape: 'rectangle' })(side)],
+  // The title bar's page has no cutout, and stays with the cutout once the title bar is hidden.
+  ['title bar', side => wco(WCO_CONFIG)(side)],
+  ['title bar hidden', side => wco()(side)],
+  ['inspect mode none', side => side.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} })],
+  ['cutout again', side => cutout({ rect: { x: 300, y: 300, width: 100, height: 30 }, shape: 'rectangle' })(side)],
+  ['no cutout', side => cutout()(side)],
+  ['grid', (side, grid) => showGrid(side, grid)],
+  // highlightRect's tool draws no persistent overlays; highlightNode's does.
+  ['rectangle', side => side.send('Overlay.highlightRect', { x: 5, y: 5, width: 30, height: 30, color: BLUE })],
+  ['rectangle hidden', side => side.send('Overlay.hideHighlight')],
+  [
+    'node',
+    (side, _grid, box) => side.send('Overlay.highlightNode', { nodeId: box, highlightConfig: { contentColor: BLUE } }),
+  ],
+  ['node hidden', side => side.send('Overlay.hideHighlight')],
+  // The title bar's tool draws no persistent overlays, nor after it is hidden, till a tool is picked.
+  ['title bar over the grid', side => wco(WCO_CONFIG)(side)],
+  ['title bar hidden over the grid', side => wco()(side)],
+  ['inspect mode none again', side => side.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} })],
+  ['no grid at last', side => showGrid(side)],
+];
+
+const BLUE = { r: 0, g: 0, b: 255, a: 0.5 };
+const WCO_CONFIG = { showCSS: false, selectedPlatform: 'Windows', themeColor: '#1a73e8' };
+const showGrid = (side: Side, grid?: number) =>
+  side.send('Overlay.setShowGridOverlays', {
+    gridNodeHighlightConfigs: grid
+      ? [{ nodeId: grid, gridHighlightConfig: { cellBorderColor: { r: 255, g: 0, b: 0 }, gridBackgroundColor: BLUE } }]
+      : [],
+  });
+
+/** Runs `steps` on each side: the steps whose screenshot differs from Chrome's. */
+async function stepsAgainstChrome(steps: [string, (side: Side, grid: number, box: number) => Promise<unknown>][]) {
+  await t.page.evaluate(() =>
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<div id=grid style="display:grid;grid-template-columns:40px 40px;width:120px;height:60px;position:absolute;left:300px;top:150px"><i></i><i></i></div>'
+    )
+  );
+  try {
+    const seen: Pixels[][] = [];
+    for (const side of [t.chrome, t.ours]) {
+      // One document for both ids.
+      const { root } = await side.send('DOM.getDocument', { depth: -1 });
+      const id = async (selector: string) =>
+        (await side.send('DOM.querySelector', { nodeId: root.nodeId, selector })).nodeId;
+      const grid = await id('#grid');
+      const box = await id('#box');
+      const shots: Pixels[] = [];
+      for (const [, run] of steps) {
+        await run(side, grid, box).catch(() => {});
+        for (let i = 0; i < 10; i++) await frames();
+        shots.push(await shot());
+      }
+      seen.push(shots);
+    }
+    const [chrome, ours] = seen;
+    return steps.flatMap(([name], i) => {
+      const c = chrome?.[i];
+      const o = ours?.[i];
+      if (!c || !o) return [name];
+      const missed = mismatches(c, o, { x: 0, y: 0, width: c.width, height: c.height }, 64);
+      return missed ? [`${name}: ${missed}`] : [];
+    });
+  } finally {
+    await t.page.evaluate(() => document.getElementById('grid')?.remove());
+  }
+}
+
+test('one overlay mode at a time, as in Chrome', async () => {
+  assert.deepEqual(await stepsAgainstChrome(ONE_MODE_STEPS), []);
+});
+
+// Before Overlay.enable no tool is installed: the persistent overlays' lists are kept but not
+// drawn, till a tool is picked once enabled; the title bar is refused; the hinge is drawn anyway.
+test('before Overlay.enable the persistent overlays wait and the title bar is refused, as in Chrome', async () => {
+  const failures: string[][] = [];
+  for (const side of [t.chrome, t.ours]) {
+    const out: string[] = [];
+    await side.send('Overlay.disable');
+    await wco(WCO_CONFIG)(side).then(
+      () => out.push('title bar shown'),
+      (e: Error) => out.push(e.message.replace(/^.*?\): /, ''))
+    );
+    await wco()(side).then(() => out.push('title bar hidden'));
+    await side.send('Overlay.enable');
+    failures.push(out);
+  }
+  assert.deepEqual(failures[1], failures[0]);
+  const steps: [string, (side: Side, grid: number, box: number) => Promise<unknown>][] = [
+    ['disable', side => side.send('Overlay.disable')],
+    ['grid while disabled', (side, grid) => showGrid(side, grid)],
+    ['hinge while disabled', side => hinge({ rect: { x: 10, y: 10, width: 40, height: 200 } })(side)],
+    ['no hinge', side => hinge()(side)],
+    ['enable', side => side.send('Overlay.enable')],
+    // Any persistent overlay's command picks the persistent overlays' tool, with the grid's list.
+    ['flex list', side => side.send('Overlay.setShowFlexOverlays', { flexNodeHighlightConfigs: [] })],
+    ['no grid', side => showGrid(side)],
+  ];
+  assert.deepEqual(await stepsAgainstChrome(steps), []);
 });

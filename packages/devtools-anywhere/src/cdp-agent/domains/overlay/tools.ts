@@ -187,7 +187,13 @@ export function registerOverlayTools(
   let frame = 0;
   const client = () => mergedFrames.forSession(ctx.session);
 
-  const active = () => KINDS.some(kind => tools.lists[kind].length > 0) || !!tools.hinge || !!tools.cutout;
+  const hasLists = () => KINDS.some(kind => tools.lists[kind].length > 0);
+  const active = () => hasLists() || !!tools.hinge || !!tools.cutout;
+  /**
+   * What Chrome's overlay shows of them now (overlay.ts): the persistent overlays with a tool that
+   * draws them, the hinge and the cutout on the highlight's overlay page.
+   */
+  const shown = { persistent: true, device: true };
 
   /** An isolated element resized by the drawing package's resizers, as Blink does it. */
   function resized(message: unknown) {
@@ -304,11 +310,13 @@ export function registerOverlayTools(
     const matrices = new Map<number, DOMMatrixReadOnly | null>();
     // Grid, flex, scroll snap, then containers, as in Chrome: scroll snap's clearing of the paddings and border boxes clears
     // what is under it. Then isolation, whose mask covers them all, but the hole it clears.
-    for (const kind of ['grid', 'flex', 'snap', 'container'] as const)
-      for (const data of dataOf(kind, tools.lists[kind], matrices)) if (data) calls.push([DRAW[kind], data]);
     const isolated: IsolatedHighlight[] = [];
-    for (const data of dataOf('isolated', tools.lists.isolated, matrices))
-      if (data) isolated.push(data as IsolatedHighlight);
+    if (shown.persistent) {
+      for (const kind of ['grid', 'flex', 'snap', 'container'] as const)
+        for (const data of dataOf(kind, tools.lists[kind], matrices)) if (data) calls.push([DRAW[kind], data]);
+      for (const data of dataOf('isolated', tools.lists.isolated, matrices))
+        if (data) isolated.push(data as IsolatedHighlight);
+    }
     for (const data of isolated) calls.push(['drawIsolatedElementHighlight', data]);
     // The package keeps each index's resizers till it is installed again: those of a list set
     // anew would take the mouse where the earlier list's were. Not for an element of the same list
@@ -326,8 +334,8 @@ export function registerOverlayTools(
     setHoles(holesClipPath(isolated));
     const { hinge, cutout } = tools;
     const deviceCalls: DrawCall[] = [];
-    if (hinge) deviceCalls.push(['drawHighlight', hingeHighlight(hinge)]);
-    if (cutout) deviceCalls.push(['drawHighlight', cutoutHighlight(cutout)]);
+    if (hinge && shown.device) deviceCalls.push(['drawHighlight', hingeHighlight(hinge)]);
+    if (cutout && shown.device) deviceCalls.push(['drawHighlight', cutoutHighlight(cutout)]);
     device.draw(deviceCalls);
   }
 
@@ -419,6 +427,17 @@ export function registerOverlayTools(
 
   return {
     clear,
+    /** Whether any persistent overlay's list has nodes (Chrome's persistent tool is not empty). */
+    hasLists,
+    /** Whether the hinge or the cutout is shown. */
+    hasDevice: () => !!tools.hinge || !!tools.cutout,
+    /** Shows or hides the persistent overlays and the device ones, as Chrome's overlay does now. */
+    show(persistent: boolean, device: boolean) {
+      if (shown.persistent === persistent && shown.device === device) return;
+      shown.persistent = persistent;
+      shown.device = device;
+      schedule();
+    },
     commands: {
       setShowGridOverlays: (p: Protocol.Overlay.SetShowGridOverlaysRequest) =>
         set('grid', configs(p, 'grid', 'gridNodeHighlightConfigs', 'gridHighlightConfig')),
