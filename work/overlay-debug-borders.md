@@ -2,10 +2,10 @@
 
 - 目标：`Overlay.setShowDebugBorders` 等 Rendering 面板用的 Overlay 命令与 Chrome 159 一致（至少不报「wasn't found」）
 - 验收：<待定>
-- 状态：未开始
-- 负责会话：<未领取>
-- 基准版本：<开工时填>
-- 开始：<未开始>　最后更新：2026-11-30
+- 状态：进行中
+- 负责会话：overlay-debug-borders（overlay-debug-borders-9e5565）
+- 基准版本：159.0.8154.13（前端 REVISION 3d48567）
+- 开始：2026-12-01　最后更新：2026-12-01
 
 由 overlay-others 卡发现（2026-11-30），不在其范围内。
 
