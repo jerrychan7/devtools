@@ -67,6 +67,7 @@ async function answers(side: Side) {
     out[`${method} off, disabled`] = await send(method, { [key]: false });
     out[`${method} no param`] = await send(method, {});
     out[`${method} not a boolean`] = await send(method, { [key]: 1 });
+    out[`${method} null`] = await send(method, { [key]: null });
   }
   await side.send('Overlay.enable');
   for (const [method, key] of COMMANDS) {
@@ -193,6 +194,37 @@ for (const inFrame of [false, true])
       );
     }
     const ours = await shift(t.ours, inFrame, points);
-    // The fade is counted in frames, which our screenshots and Chrome's catch a frame or so apart.
-    assert.ok(close(ours, chrome, 8), JSON.stringify({ ours, chrome }));
+    // The fade is counted in frames, which our screenshots and Chrome's catch some frames apart: the
+    // first flash alike, then fading (never bluer), then gone.
+    assert.ok(close([ours[0] ?? []], [chrome[0] ?? []], 8), JSON.stringify({ ours, chrome }));
+    for (let i = 1; i < 3; i++)
+      assert.ok(close([ours[i] ?? []], [chrome[i] ?? []], 30), JSON.stringify({ ours, chrome }));
+    const red = (shots: number[][][]) => shots.map(shot => shot[0]?.[0] ?? 0);
+    for (let i = 1; i < 4; i++) assert.ok((red(ours)[i] ?? 0) >= (red(ours)[i - 1] ?? 0), JSON.stringify(ours));
+    assert.deepEqual(ours[3], after);
   });
+
+test('Overlay.disable turns the layout shift regions off, as in Chrome', async () => {
+  const run = async (side: Side) => {
+    await t.page.evaluate(box => {
+      document.body.style.cssText = 'margin:0;background:white';
+      document.body.innerHTML = box;
+    }, BOX);
+    await new Promise(r => setTimeout(r, 300));
+    await side.send('Overlay.enable');
+    await side.send('Overlay.setShowLayoutShiftRegions', { result: true });
+    await side.send('Overlay.disable');
+    await t.page.evaluate(() => {
+      (document.getElementById('gap') as HTMLElement).style.height = '40px';
+    });
+    const p = await shot();
+    await side.send('Overlay.setShowLayoutShiftRegions', { result: false });
+    return [pixel(p, [50, 10]), pixel(p, [50, 80])];
+  };
+  const chrome = await run(t.chrome);
+  assert.deepEqual(chrome, [
+    [255, 255, 255],
+    [204, 204, 204],
+  ]);
+  assert.deepEqual(await run(t.ours), chrome);
+});

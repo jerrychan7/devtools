@@ -54,8 +54,8 @@ export function layoutShiftRegions(zIndex: number) {
       svg.remove();
       shown.delete(svg);
     }
+    // The layer stays while the switch is on, empty between shifts, as Chrome's HUD does.
     if (shown.size) raf = requestAnimationFrame(fade);
-    else layer.remove();
   };
 
   /** Draws a shift's rects, in the top viewport: their union, as Chrome's region. */
