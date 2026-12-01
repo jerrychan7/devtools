@@ -633,6 +633,56 @@ test("a sandboxed iframe's persistent overlay shown stays drawn while a set* com
   assert.deepEqual(frames, Array(20).fill(1));
 });
 
+test("a sandboxed iframe's overlay of another kind set while a grid's data is asked for stays drawn", async () => {
+  // The grid's data is asked for again as soon as it is in: a flex overlay set meanwhile has its
+  // data from its check, which that answer, asked without it, must not take away for a frame.
+  const frames = await run(oursOverlays, async side => {
+    await side.send('Overlay.enable');
+    const { grid, flex } = await childNodeIds(side, 'grid', 'flex');
+    await side.send('Overlay.setShowGridOverlays', {
+      gridNodeHighlightConfigs: [{ nodeId: grid, gridHighlightConfig: { gridBorderColor: RED } }],
+    });
+    await oursDrawnAtLeast(side, 1);
+    // The data's requests and answers held 300 ms, so that one is under way when the check answers.
+    await side.send('Runtime.evaluate', {
+      expression: `(() => {
+        const proto = MessagePort.prototype;
+        proto.__send ??= proto.postMessage;
+        proto.postMessage = function (m, ...rest) {
+          if (typeof m === 'string' && m.includes('mergedHighlights') && !m.includes('"strict":true'))
+            return void setTimeout(() => proto.__send.call(this, m, ...rest), 300);
+          return proto.__send.call(this, m, ...rest);
+        };
+      })()`,
+    });
+    const sampled = await side.send('Runtime.evaluate', {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `new Promise(resolve => {
+        const seen = [];
+        const tick = () => {
+          seen.push(window.__devtoolsAnywhereTest.overlay.drawnCalls().length);
+          if (seen.length < 90) requestAnimationFrame(tick);
+          else resolve(seen);
+        };
+        window.__client.send('Overlay.setShowFlexOverlays', ${JSON.stringify({
+          flexNodeHighlightConfigs: [
+            { nodeId: flex, flexContainerHighlightConfig: { containerBorder: { color: BLUE } } },
+          ],
+        })});
+        requestAnimationFrame(tick);
+      })`,
+    });
+    await unanswered(side, '');
+    await side.send('Overlay.disable');
+    return get(get(sampled, 'result'), 'value') as number[];
+  });
+  // Once both are drawn, both stay drawn.
+  const first = frames.indexOf(2);
+  assert.ok(first >= 0, String(frames));
+  assert.deepEqual(frames.slice(first), Array(frames.length - first).fill(2));
+});
+
 test("a zoomed sandboxed iframe's flex lengths are scaled as Chrome scales them", async () => {
   // Chrome 159, the iframe zoomed 2: the paths, the baselines and an item's base size are in the
   // page's pixels, scaled, while the container's gaps are its computed ones, as they are.

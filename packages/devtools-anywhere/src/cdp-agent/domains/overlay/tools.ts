@@ -112,6 +112,8 @@ interface Remote {
   pending: boolean;
   asked?: Record<Kind, Entry[]>;
   reply?: Partial<Record<Kind, unknown[]>> | undefined;
+  /** Bumped when a set* command fills in its data from its check: an answer asked before is stale. */
+  filled?: number;
 }
 
 /** The link of merged frame `ns`, if linked. */
@@ -241,6 +243,7 @@ export function registerOverlayTools(
         KINDS.map(kind => [kind, asked[kind].map(e => ({ nodeId: 'ns' in e ? e.nodeId : 0, config: e.config }))])
       );
       remote.pending = true;
+      const filled = remote.filled;
       client()
         .ask(ns, MERGED_HIGHLIGHTS, { overlays } satisfies MergedRequest, FAN_OUT_TIMEOUT)
         .then(
@@ -248,6 +251,8 @@ export function registerOverlayTools(
             // A list set meanwhile has its data from its check already: this answer, for entries
             // gone, would leave it none till the next.
             if (!KINDS.every(kind => asked[kind].every(e => tools.lists[kind].includes(e)))) return;
+            // Another kind's list set meanwhile, filled in from its check: this answer has none of it.
+            if (remote.filled !== filled) return;
             remote.asked = asked;
             remote.reply = (reply as MergedReply | undefined)?.overlays;
           },
@@ -398,6 +403,7 @@ export function registerOverlayTools(
           const none = Object.fromEntries(KINDS.map(k => [k, []])) as unknown as Record<Kind, Entry[]>;
           remote.asked = { ...none, ...remote.asked, [kind]: applied.filter(e => 'ns' in e && e.ns === ns) };
           remote.reply = { ...remote.reply, [kind]: data };
+          remote.filled = (remote.filled ?? 0) + 1;
         }
         schedule();
       };
