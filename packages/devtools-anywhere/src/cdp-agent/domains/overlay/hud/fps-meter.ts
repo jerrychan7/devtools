@@ -16,6 +16,8 @@ const FONT = 12;
 const GRAPH_HEIGHT = 40;
 const WIDTH = HISTORY + 4 * PADDING;
 const HEIGHT = TITLE_FONT + FONT + GRAPH_HEIGHT + 6 * PADDING + 2;
+/** How many gaps the refresh interval is estimated from. */
+const GAPS = 60;
 /** How often the rate's text changes, in ms ("so text is readable"). */
 const TEXT_EVERY = 250;
 // DebugColors.
@@ -31,13 +33,19 @@ export function fpsMeter(zIndex: number) {
   const layer = new OwnLayer('overlay-fps-meter', RANK.fpsMeter, LAYER_STYLE(zIndex));
   /** The last frames, oldest first: whether each was presented. */
   let history: boolean[] = [];
-  /** The shortest gap between callbacks lately: the refresh interval, in ms. */
+  /** The last gaps between callbacks, in ms. */
+  let gaps: number[] = [];
+  /**
+   * The refresh interval, in ms: the lower quartile of the last gaps, which a stray short gap does
+   * not move and dropped frames do not, until most frames are dropped.
+   */
   let interval = 0;
   let last = 0;
   let textAt = -Infinity;
   let text = 'n/a';
   let raf = 0;
   let canvas: HTMLCanvasElement | null = null;
+  let visibility: AbortController | null = null;
 
   const draw = (canvas: HTMLCanvasElement) => {
     const ratio = canvas.ownerDocument.defaultView?.devicePixelRatio ?? 1;
@@ -88,7 +96,10 @@ export function fpsMeter(zIndex: number) {
     raf = requestAnimationFrame(tick);
     if (last) {
       const gap = now - last;
-      if (gap > 0) interval = interval ? Math.min(interval * 1.01, gap) : gap;
+      if (gap > 0) {
+        gaps = [...gaps.slice(1 - GAPS), gap];
+        interval = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 4)] ?? gap;
+      }
       const missed = interval ? Math.max(0, Math.round(gap / interval) - 1) : 0;
       for (let i = 0; i < Math.min(missed, HISTORY); i++) history.push(false);
     }
@@ -113,8 +124,11 @@ export function fpsMeter(zIndex: number) {
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
       history = [];
+      gaps = [];
       interval = 0;
       last = 0;
+      visibility?.abort();
+      visibility = null;
       textAt = -Infinity;
       text = 'n/a';
       canvas = null;
@@ -128,5 +142,14 @@ export function fpsMeter(zIndex: number) {
     root.replaceChildren(canvas);
     draw(canvas);
     raf = requestAnimationFrame(tick);
+    // A hidden page has no frames, Chrome's none either: the time hidden is not counted as dropped.
+    visibility = new AbortController();
+    root.ownerDocument.addEventListener(
+      'visibilitychange',
+      () => {
+        last = 0;
+      },
+      { signal: visibility.signal }
+    );
   };
 }

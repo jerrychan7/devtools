@@ -275,3 +275,27 @@ test('the frame rate meter shows in the top left corner over the page, as in Chr
   const ours = await run(t.ours);
   assert.ok(close(ours, chrome, 2), JSON.stringify({ ours, chrome }));
 });
+
+test('Overlay.disable turns the frame rate meter off, as in Chrome', async () => {
+  const run = async (side: Side) => {
+    await t.page.evaluate(() => {
+      document.body.style.cssText = 'margin:0;background:white';
+      document.body.innerHTML = '';
+    });
+    await side.send('Overlay.enable');
+    await side.send('Overlay.setShowFPSCounter', { show: true });
+    await new Promise(r => setTimeout(r, 300));
+    const on = pixel(await shot(), [2, 30]);
+    await side.send('Overlay.disable');
+    await new Promise(r => setTimeout(r, 100));
+    const off = pixel(await shot(), [2, 30]);
+    await side.send('Overlay.setShowFPSCounter', { show: false });
+    return [on, off];
+  };
+  const chrome = await run(t.chrome);
+  assert.deepEqual(chrome, [
+    [38, 38, 38],
+    [255, 255, 255],
+  ]);
+  assert.ok(close([await run(t.ours)], [chrome], 2));
+});
