@@ -711,7 +711,8 @@ test("a zoomed sandboxed iframe's flex lengths are scaled as Chrome scales them"
     e => oursSide(e, opts),
     async side => {
       const config = {
-        flexContainerHighlightConfig: { containerBorder: { color: GREEN } },
+        // With its cross alignment, which the baselines are given for (as Chrome's test config has).
+        flexContainerHighlightConfig: { containerBorder: { color: GREEN }, crossAlignment: { color: BLUE } },
         flexItemHighlightConfig: { baseSizeBox: { fillColor: RED } },
       };
       await side.send('Overlay.enable');
