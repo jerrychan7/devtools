@@ -57,6 +57,26 @@ const UNSUPPORTED: Record<string, Record<string, string>> = {
   Target: { setRemoteLocations: 'the browser discovers remote targets' },
 };
 
+/** Overlay switches the compositor draws: their boolean parameter, and why the page cannot. */
+const BROWSER_DRAWN: Record<string, [string, string]> = {
+  setShowPaintRects: ['result', 'repaints are seen by the browser only'],
+  setShowDebugBorders: ['show', 'compositing layers are made by the browser'],
+  setShowAdHighlights: ['show', 'ad frames are tagged by the browser'],
+  setShowScrollBottleneckRects: ['show', 'what scrolls on the main thread is known to the browser only'],
+};
+
+/** A mandatory boolean parameter, checked with the errors of Chrome's bindings. */
+function bool(params: Record<string, unknown>, name: string): boolean {
+  const value = params[name];
+  if (value === undefined || typeof value !== 'boolean')
+    throw new CdpError(
+      'Invalid parameters',
+      -32602,
+      `Failed to deserialize params.${name} - BINDINGS: ${value === undefined ? 'mandatory field missing' : 'bool value expected'}`
+    );
+  return value;
+}
+
 // What emulation applies to the page's documents applies to its merged sandboxed iframes' too, as
 // in Chrome, where they are in the page's target: their agents get it as well. The device metrics
 // are the page's alone (its viewport), as the shell's size is.
@@ -81,6 +101,19 @@ export function registerStubs(session: CdpSession) {
       )
     );
   }
+  // The Rendering panel's switches whose drawing only the browser can make. As in Chrome, they
+  // answer before Overlay.enable too; switching one off is what the page shows already.
+  session.register(
+    'Overlay',
+    Object.fromEntries(
+      Object.entries(BROWSER_DRAWN).map(([method, [name, why]]) => [
+        method,
+        (params: Record<string, unknown>) => {
+          if (bool(params, name)) throw new CdpError(`Not supported in the page: ${why}`);
+        },
+      ])
+    )
+  );
   session.register('Emulation', {
     // Not emulating is what the page does already; a page using DevTools in it loses focus to it,
     // and its :focus styles go, which nothing in the page can undo.
