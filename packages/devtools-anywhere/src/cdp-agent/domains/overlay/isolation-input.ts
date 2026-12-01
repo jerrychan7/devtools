@@ -235,7 +235,15 @@ export class IsolationInput {
     };
     if (!this.captured) {
       if (this.ending) swallow();
-      else if (e.type === 'pointerdown' && e.button === 0 && this.fire('mousedown', e.clientX, e.clientY, 0, 1)) {
+      // A touch's press does not start a drag: Chrome's overlay listens to mouse events, of which a
+      // touch drag makes none (a tap's come after its release), and this one would never end. A
+      // pen's does, as a mouse's: it makes mouse events (measured in Chrome 159).
+      else if (
+        e.type === 'pointerdown' &&
+        e.button === 0 &&
+        (e as PointerEvent).pointerType !== 'touch' &&
+        this.fire('mousedown', e.clientX, e.clientY, 0, 1)
+      ) {
         this.captured = true;
         this.last = { x: e.clientX, y: e.clientY };
         // Pressed on a resizer's element (the event's target is our layer's host), the moves are

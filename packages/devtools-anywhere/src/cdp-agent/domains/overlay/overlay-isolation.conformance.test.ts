@@ -500,3 +500,34 @@ test("the browser's own mouse dragging a resizer over an iframe of the page keep
       return { style, events };
     });
 });
+
+test("a touch dragging a resizer resizes nothing and leaves no drag going, as Chrome's", async () => {
+  // Chrome's overlay listens to mouse events, and a touch drag makes none (only a tap does, after
+  // it): the touch's pointer events reach it but do not resize. A pen's do, as a mouse's.
+  const cdp = await t.page.createCDPSession();
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', x = 0, y = 0) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  try {
+    await both(async side => {
+      await show(side, ['rot']);
+      const start = await contentPoint('rot', RESIZERS.bidirection);
+      await touch('touchStart', start.x, start.y);
+      await touch('touchMove', start.x + 15, start.y + 5);
+      await touch('touchMove', start.x + 30, start.y + 20);
+      await touch('touchEnd');
+      await frames();
+      // A click after it, off the resizers: the page's, with no resize to where it is.
+      await record();
+      await t.page.mouse.click(5, 395);
+      await frames();
+      const events = (await recorded()).filter(e => /^(mousedown|mouseup|click) /.test(e));
+      const style = await t.page.evaluate(() => document.getElementById('rot')?.style.cssText);
+      await hide(side);
+      return { events, style };
+    });
+  } finally {
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await cdp.detach();
+  }
+});
