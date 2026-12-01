@@ -2,7 +2,7 @@
 
 - 目标：`Input.dispatchMouseEvent` 把指针移出视口（及相关的边界事件、视口外输入、拖动捕获、页面变化时的悬停与按下）时，页面收到的事件与 Chrome 159 一致
 - 验收：`packages/devtools-anywhere/src/cdp-agent/domains/input/input-boundary.conformance.test.ts` 全绿；`input*.conformance.test.ts`、`overlay/overlay-isolation.conformance.test.ts` 不回归（出窗口用例改为连事件一起比）
-- 状态：待最终审查
+- 状态：进行中
 - 负责会话：input-pointer-leave
 - 基准版本：159.0.8154.13
 - 开始：2026-12-01　最后更新：2026-12-01
