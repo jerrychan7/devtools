@@ -365,3 +365,36 @@ test("a hovered element's ancestor moved elsewhere", async () => {
     move(50, 50),
   ]);
 });
+
+/**
+ * Puts #host at 500,50 with a shadow tree, open or closed, holding #shadowed (and #button in it),
+ * whose events the shadow root records too, before the window's, as `shadow:` and their own target.
+ */
+const shadowHost =
+  (mode: 'open' | 'closed'): Action =>
+  () =>
+    t.page.evaluate(
+      `(RECORDED => {
+        const host = document.createElement('div');
+        host.id = 'host';
+        host.style.cssText = 'position: absolute; left: 500px; top: 50px; width: 100px; height: 100px';
+        const root = host.attachShadow({ mode: '${mode}' });
+        root.innerHTML = '<div id="shadowed" style="width: 100px; height: 100px"><button id="button">b</button></div>';
+        window.__shadowed = root.firstChild;
+        const name = n => (n ? n.id || n.localName : null);
+        for (const type of RECORDED)
+          root.addEventListener(type, e => window.__inputEvents.push('shadow:' + type + ' ' + name(e.target) + ' < ' + name(e.relatedTarget)), true);
+        document.getElementById('box').append(host);
+      })(${JSON.stringify(RECORDED)})`
+    );
+const removeShadowed = inPage(() => (window as unknown as { __shadowed: Element }).__shadowed.remove());
+
+test('input in a shadow tree goes to its element', async () => {
+  for (const mode of ['open', 'closed'] as const)
+    await same([shadowHost(mode), move(550, 100), press(510, 55), release(510, 55), move(50, 50)]);
+});
+
+test('a hovered element removed in a shadow tree gives way to its host', async () => {
+  for (const mode of ['open', 'closed'] as const)
+    await same([shadowHost(mode), move(550, 100), removeShadowed, move(555, 105), move(50, 50)]);
+});
