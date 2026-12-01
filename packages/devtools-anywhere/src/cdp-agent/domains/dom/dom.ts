@@ -311,6 +311,20 @@ export function registerDom(ctx: Context) {
   }
   let stopFrames: (() => void) | null = null;
 
+  /**
+   * Sends a frame owner the client knows again when it holds a cross-origin frame and was sent
+   * without one, or the other way round: a cross-origin `<embed>` is only known to hold one once
+   * it links, or its windows can be told apart, which comes after its frame is made. Chrome sends
+   * the element again once its frame is made, its frame id without a document.
+   */
+  function resendCrossOrigin(owner: Element) {
+    if (!observer || !isFrameOwner(owner) || ctx.frames.ofOwner(owner)) return;
+    if (nodes.knownId(owner) === undefined || isCrossOrigin(owner) === nodes.sentAsCrossOrigin(owner)) return;
+    flushMutations();
+    resendFrameOwner(owner, true);
+  }
+  let stopLinks: (() => void) | null = null;
+
   /** Reports DOM changes for the parts of the tree the client has received. */
   function onMutations(records: MutationRecord[]) {
     // Iframes added or removed are registered now, so that they are sent with their frame.
@@ -428,6 +442,14 @@ export function registerDom(ctx: Context) {
     unsinkMutations = sinkMutations(observer, onMutations);
     observer.observe(ctx.frames.top.document, OBSERVE);
     stopFrames ??= ctx.frames.onChange(onFrameChange);
+    if (!stopLinks) {
+      const offChild = childTargets.onChild(link => resendCrossOrigin(link.owner));
+      const offGone = childTargets.onGone(link => resendCrossOrigin(link.owner));
+      stopLinks = () => {
+        offChild();
+        offGone();
+      };
+    }
     // A merged frame's document is its agent's: sent again when the frame links again (reloaded).
     merged.follow(owner => {
       flushMutations();
@@ -466,6 +488,8 @@ export function registerDom(ctx: Context) {
       unsinkMutations = null;
       stopFrames?.();
       stopFrames = null;
+      stopLinks?.();
+      stopLinks = null;
       changedFrames = null;
       attachShadow.unpatch();
       merged.unfollow();

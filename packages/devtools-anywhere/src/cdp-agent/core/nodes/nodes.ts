@@ -173,6 +173,8 @@ export class NodeRegistry {
   private templateOf = new WeakMap<DocumentFragment, HTMLTemplateElement>();
   /** The document sent as each frame owner's `contentDocument`, to forget it with the owner. */
   private contentDocuments = new WeakMap<Element, Document>();
+  /** The frame owners last sent as holding a cross-origin frame: a frame id without a document. */
+  private crossOriginSent = new WeakSet<Element>();
   /** Called for every iframe document sent to the client, e.g. to observe its mutations. */
   onContentDocument: ((doc: Document) => void) | null = null;
   /**
@@ -354,6 +356,7 @@ export class NodeRegistry {
       if (frame && node === node.ownerDocument.documentElement) result.frameId = frame.id;
       if (isFrameOwner(node)) {
         this.contentDocuments.delete(node);
+        this.crossOriginSent.delete(node);
         if (!frameless) this.serializeFrame(node, result, depth, pierce);
       }
       // Like Chrome, a template's content is listed (without children) apart from its children.
@@ -391,6 +394,14 @@ export class NodeRegistry {
     return result;
   }
 
+  /**
+   * Whether a frame owner was last sent as holding a cross-origin frame. A cross-origin `<embed>`
+   * is told to hold one only once its window is known, which may be after it was sent.
+   */
+  sentAsCrossOrigin(owner: Element): boolean {
+    return this.crossOriginSent.has(owner);
+  }
+
   /** The document last sent as an iframe's `contentDocument`, if it was sent with one. */
   contentDocumentOf(owner: Element): Document | undefined {
     return this.contentDocuments.get(owner);
@@ -409,6 +420,7 @@ export class NodeRegistry {
     if (!frame) {
       if (!isCrossOrigin(owner)) return;
       result.frameId = childTargets.frameIdOf(owner);
+      this.crossOriginSent.add(owner);
       const merged = this.mergedDocument?.(owner, pierce ? depth : 0);
       if (merged) result.contentDocument = merged;
       return;

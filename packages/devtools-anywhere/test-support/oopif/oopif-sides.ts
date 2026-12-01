@@ -38,15 +38,18 @@ export type ChildOwner = 'iframe' | 'embed' | 'object' | 'frame';
 export interface SideOptions {
   nested?: boolean;
   owner?: ChildOwner;
+  /** The child's element without its document until the page's loadChild() is run: nothing linked yet. */
+  later?: boolean;
 }
 
 /**
  * The pages compared: the parent on localhost, its iframe on 127.0.0.1, both with the probe, trusting
  * each other. With `nested`, the iframe has one of its own on THIRD_HOST, the same page, which it
  * trusts both ways; the parent trusts that origin too, for the iframe to be pointed at it.
- * With `owner`, the child page is held by an `<embed>` or `<object>` instead of the iframe.
+ * With `owner`, the child page is held by an `<embed>` or `<object>` instead of the iframe; with
+ * `later`, the element is there without its document until the page's loadChild() runs.
  */
-export function linkedUrl(env: Env, { nested = false, owner = 'iframe' }: SideOptions = {}): string {
+export function linkedUrl(env: Env, { nested = false, owner = 'iframe', later = false }: SideOptions = {}): string {
   const childUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html', '127.0.0.1'));
   const parentOrigin = new URL(fixtureUrl(env, '')).origin;
   const thirdOrigin = new URL(fixtureUrl(env, '', THIRD_HOST)).origin;
@@ -63,14 +66,15 @@ export function linkedUrl(env: Env, { nested = false, owner = 'iframe' }: SideOp
   parentUrl.searchParams.set('frameOrigins', nested ? `${childUrl.origin} ${thirdOrigin}` : childUrl.origin);
   parentUrl.searchParams.set('child', childUrl.href);
   if (owner === 'embed' || owner === 'object') parentUrl.searchParams.set('owner', owner);
+  if (later) parentUrl.searchParams.set('later', '');
   return parentUrl.href;
 }
 
 /** Chrome, through OopifPage, which sets up the child as the frontend does. */
 export async function chromeSide(env: Env, options: SideOptions = {}): Promise<Side> {
   const page = await OopifPage.open(env, linkedUrl(env, options));
-  await page.child('frame-link-child');
-  if (options.nested) await page.child(THIRD_HOST);
+  if (!options.later) await page.child('frame-link-child');
+  if (options.nested && !options.later) await page.child(THIRD_HOST);
   // The page's own iframe: the grandchild is the same page, on its session.
   const own = page.children.find(c => c.parent === page.sessionId);
   const child = own?.sessionId ?? '';
@@ -155,11 +159,11 @@ export async function oursSide(env: Env, options: SideOptions = {}): Promise<Sid
   await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
   await send('Target.getTargetInfo');
   let attached: Received | undefined;
-  for (const start = Date.now(); !attached; await new Promise(r => setTimeout(r, 20))) {
+  for (const start = Date.now(); !attached && !options.later; await new Promise(r => setTimeout(r, 20))) {
     attached = (await events()).find(e => e.sessionId === '' && e.method === 'Target.attachedToTarget');
     if (Date.now() - start > 5000) throw new Error('the iframe was not attached');
   }
-  const child = String(attached.params['sessionId']);
+  const child = String(attached?.params['sessionId'] ?? '');
   // Settled: no event for a while.
   for (let seen = -1, now = 0; seen !== now; await new Promise(r => setTimeout(r, 300))) {
     seen = now;
@@ -169,7 +173,7 @@ export async function oursSide(env: Env, options: SideOptions = {}): Promise<Sid
   return {
     root,
     child,
-    childTarget: String(get(attached.params['targetInfo'], 'targetId')),
+    childTarget: String(get(attached?.params['targetInfo'], 'targetId') ?? ''),
     send,
     events,
     run: (expression, inChild = false) => {

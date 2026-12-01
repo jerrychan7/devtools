@@ -28,8 +28,10 @@
       // A zoomed owner when the query has `zoom` (its value the property's).
       if (query.get('zoom')) document.getElementById('child').style.zoom = query.get('zoom');
       if (query.get('sandbox') !== null) document.getElementById('child').setAttribute('sandbox', query.get('sandbox'));
-      if (query.get('child'))
+      // The child loaded at once, or, when the query has `later`, once the test calls loadChild().
+      const loadChild = () =>
         document.getElementById('child').setAttribute(owner === 'object' ? 'data' : 'src', query.get('child'));
+      if (query.get('child') && query.get('later') === null) loadChild();
     </script>
   </body>
 </html>

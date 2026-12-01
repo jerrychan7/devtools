@@ -7,7 +7,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { type Env, setUpAndTearDown } from '../../../../test-support/conformance.ts';
-import { chromeSide, get, linkedUrl, oursSide, type Side } from '../../../../test-support/oopif/oopif-sides.ts';
+import {
+  chromeSide,
+  get,
+  linkedUrl,
+  oursSide,
+  type Received,
+  type Side,
+} from '../../../../test-support/oopif/oopif-sides.ts';
 import { fixtureUrl, launchOopif, OopifPage } from '../../../../test-support/oopif/oopif.ts';
 
 let env: Env | undefined;
@@ -324,4 +331,55 @@ test('ours: a cross-origin <embed> linked is a child target, its node a frame ow
     contentDocument: false,
     owner: true,
   });
+});
+
+/**
+ * What a side's client is told of the EMBED, sent without a frame, once its cross-origin document
+ * loads: the DOM events about it since `from`, each with whether it carries a frame id and a
+ * content document, waiting till one carries the frame id (or 5 s).
+ */
+async function embedResent(side: Side, from: number) {
+  const about = (all: Received[]) =>
+    all.slice(from).filter(e => /^DOM\.childNode(Inserted|Removed)$/.test(e.method) && e.sessionId === '');
+  let found: Received[] = [];
+  for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
+    found = about(await side.events());
+    if (found.some(e => (get(e.params, 'node') as Protocol.DOM.Node | undefined)?.frameId)) break;
+  }
+  return found.map(e => {
+    const node = get(e.params, 'node') as Protocol.DOM.Node | undefined;
+    return node
+      ? {
+          method: e.method,
+          nodeName: node.nodeName,
+          frameId: node.frameId !== undefined,
+          contentDocument: node.contentDocument !== undefined,
+        }
+      : { method: e.method };
+  });
+}
+
+// Chrome sends the element again when its frame is made after it was sent (its src set, or shown),
+// as when a frame is swapped for a cross-origin one.
+test('ours: an embed sent before its cross-origin document loads is sent again with its frame id, as in Chrome', async () => {
+  assert.ok(env);
+  const sent = [];
+  for (const open of [chromeSide, oursSide]) {
+    const side = await open(env, { owner: 'embed', later: true });
+    try {
+      const root = get(await side.send('DOM.getDocument', { depth: -1 }), 'root') as Protocol.DOM.Node;
+      assert.equal(nodes(root).find(n => n.nodeName === 'EMBED')?.frameId, undefined);
+      const from = (await side.events()).length;
+      await side.run('loadChild()');
+      sent.push(await embedResent(side, from));
+    } finally {
+      await side.close();
+    }
+  }
+  const [expected, actual] = sent;
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(expected, [
+    { method: 'DOM.childNodeRemoved' },
+    { method: 'DOM.childNodeInserted', nodeName: 'EMBED', frameId: true, contentDocument: false },
+  ]);
 });
