@@ -20,6 +20,7 @@ import {
 import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
 import { bool, mandatory } from './params';
 import { layoutShiftRegions, layoutShiftsObservable } from './layout-shifts';
+import { fpsMeter } from './fps-meter';
 import { frameAccessibility, frameHighlightCall, type FrameHighlight } from './highlights/frame';
 import type { AccessibilityLoader } from '../accessibility/accessibility';
 import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
@@ -432,6 +433,8 @@ export function registerOverlay(
   const showViewportSize = viewportSizeOnResize(() => endWindowControls());
   const showLayoutShifts = layoutShiftRegions(Z_INDEX);
   session.onReset(() => showLayoutShifts(false));
+  const showFpsMeter = fpsMeter(Z_INDEX);
+  session.onReset(() => showFpsMeter(false));
   // Isolation's holes clear the highlight under them, which Chrome draws on the same canvas first.
   const overlayTools = registerOverlayTools(ctx, Z_INDEX, loadInspectorOverlay, holes => {
     highlighter.clip(holes);
@@ -645,6 +648,7 @@ export function registerOverlay(
       showViewportSize(false);
       // Chrome puts the layer tree's debug state back as it was before the agent.
       showLayoutShifts(false);
+      showFpsMeter(false);
       overlayTools.clear();
       endWindowControls();
     },
@@ -687,6 +691,9 @@ export function registerOverlay(
         throw new CdpError('Not supported in the page: the browser does not report layout shifts');
       showLayoutShifts(show);
     },
+
+    /** The frame rate and its graph, from the page's animation frames; before Overlay.enable too. */
+    setShowFPSCounter: (params: Protocol.Overlay.SetShowFPSCounterRequest) => showFpsMeter(bool(params, 'show')),
 
     setShowViewportSizeOnResize: (params: Protocol.Overlay.SetShowViewportSizeOnResizeRequest) =>
       showViewportSize(params.show),

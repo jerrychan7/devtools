@@ -46,6 +46,8 @@ export const RANK = {
   viewportSize: 6,
   /** Chrome's compositor draws its debug rects over everything the page and the overlay draw. */
   layoutShifts: 7,
+  /** Chrome's HUD draws its frame rate over its debug rects. */
+  fpsMeter: 8,
 } as const;
 
 /** One of our layers: the popover, and the element holding it in the page (its shadow host). */

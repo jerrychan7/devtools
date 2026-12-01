@@ -50,12 +50,13 @@ async function answer(run: () => Promise<unknown>): Promise<unknown> {
 }
 
 // The Rendering panel's switches (OverlayModel#wireAgentToSettings): paint flashing, layout shift
-// regions, ad highlights, layer borders and scrolling performance issues.
+// regions, ad highlights, layer borders, frame rendering stats and scrolling performance issues.
 const COMMANDS = [
   ['Overlay.setShowPaintRects', 'result'],
   ['Overlay.setShowLayoutShiftRegions', 'result'],
   ['Overlay.setShowAdHighlights', 'show'],
   ['Overlay.setShowDebugBorders', 'show'],
+  ['Overlay.setShowFPSCounter', 'show'],
   ['Overlay.setShowScrollBottleneckRects', 'show'],
 ] as const;
 
@@ -235,4 +236,42 @@ test('Overlay.disable turns the layout shift regions off, as in Chrome', async (
     [204, 204, 204],
   ]);
   assert.deepEqual(await run(t.ours, true), chrome);
+});
+
+test('the frame rate meter shows in the top left corner over the page, as in Chrome', async () => {
+  // Inside the frame rate section (its background, left of the text), and right of it.
+  const points = [
+    [2, 30],
+    [100, 30],
+    [300, 30],
+  ];
+  const run = async (side: Side) => {
+    await t.page.evaluate(() => {
+      document.body.style.cssText = 'margin:0;background:white';
+      document.body.innerHTML = '';
+    });
+    await side.send('Overlay.setShowFPSCounter', { show: true });
+    await new Promise(r => setTimeout(r, 500));
+    const on = await shot();
+    await side.send('Overlay.setShowFPSCounter', { show: false });
+    await new Promise(r => setTimeout(r, 100));
+    const off = await shot();
+    return [points.map(point => pixel(on, point)), points.map(point => pixel(off, point))];
+  };
+  const chrome = await run(t.chrome);
+  // Chrome's HUD background, black at 217/255, over white; nothing once off.
+  assert.deepEqual(chrome, [
+    [
+      [38, 38, 38],
+      [38, 38, 38],
+      [255, 255, 255],
+    ],
+    [
+      [255, 255, 255],
+      [255, 255, 255],
+      [255, 255, 255],
+    ],
+  ]);
+  const ours = await run(t.ours);
+  assert.ok(close(ours, chrome, 2), JSON.stringify({ ours, chrome }));
 });
