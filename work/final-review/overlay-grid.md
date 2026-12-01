@@ -107,6 +107,9 @@
 
 ## 进度
 
+- 审查返工（2026-12-01，review-geometry-grid-flex 卡，8dc7c705）：滚动/zoom/变换的父网格与经 `display: contents` 的子网格、左侧滚动槽、替换元素/SVG/progress/select 不算 grid（fieldset 只有常驻层算）、`var()` 简写的声明尺寸、声明值缓存每秒重读（Firefox 的模板也走缓存）、`cssGridColor` 缺 alpha。
+- 遗留（原来就有，2026-12-01 实测）：`writing-mode: vertical-rl` 的显示滚动条的 grid 滚动容器，行内轴（列）位置比 Chrome 少 15px（一条滚动条宽）；未查明 Blink 在竖排下怎么扣横向滚动条。
+
 - 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0
 - 卡住：无
 - 已完成（2026-11-30）：多角度审查（正确性、生命周期与性能、文档与提交）两轮，返工后复审无问题；实测 33 种 grid 与 Blink 源码对照；`grid.ts` 移植、`grid-layout.ts` 布局输入、`Context.declaredValue`；悬停 grid；子网格边缘；性能收口；CHANGELOG、limitations、roadmap；overlay-flex、overlay-merged-frames、overlay-top-layer 卡已更新

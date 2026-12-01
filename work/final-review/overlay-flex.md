@@ -32,23 +32,23 @@
 
 | 字段 | 前端常驻 | 前端悬停（模式） | 我们 |
 |---|---|---|---|
-| `FlexNodeHighlightConfig.nodeId` | 是 | — | 支持：未知 id 报错同 Chrome（`overlay-tools.conformance.test.ts:79-84`）；任一 id 失败整条不生效（`tools.ts:362-373`）；非元素跳过（`:369-370`）；非 flex 元素不画（`:129`）；合并沙箱 iframe 的节点跳过（`:366-367`，归 overlay-others 卡） |
-| `containerBorder`（LineStyle） | dashed | all、gap 系、justify-content、align-content、align-items | 常驻：包画（数据 `highlights/flex.ts`）；悬停：忽略 |
-| `lineSeparator`（LineStyle） | dashed | all、align-items | 常驻：原样转给包画；悬停：忽略 |
-| `itemSeparator`（LineStyle） | dotted | all | 常驻：包画，画法同 Chrome；悬停：忽略 |
-| `mainDistributedSpace`（BoxStyle） | 只给 hatchColor | all、justify-content | 常驻：原样转给包画；悬停：忽略 |
-| `crossDistributedSpace`（BoxStyle） | 只给 hatchColor | all、align-content | 常驻：原样转给包画；悬停：忽略 |
-| `rowGapSpace`（BoxStyle） | 不发 | all、gap、row-gap | 常驻：原样转给包画；悬停：忽略 |
-| `columnGapSpace`（BoxStyle） | 不发 | all、gap、column-gap | 常驻：原样转给包画；悬停：忽略 |
-| `crossAlignment`（LineStyle） | 不发 | align-items | 常驻：原样转给包画；悬停：忽略 |
-| `FlexItemHighlightConfig.baseSizeBox`（BoxStyle） | 无此配置 | all、flexibility（都只给 hatchColor） | 忽略 |
-| `FlexItemHighlightConfig.baseSizeBorder`（LineStyle） | 无此配置 | all、flexibility（dotted） | 忽略 |
-| `FlexItemHighlightConfig.flexibilityArrow`（LineStyle） | 无此配置 | all、flexibility | 忽略 |
-| `LineStyle.color` | | | 支持（`tools.ts:14`，`a` 缺省为 1）；不给颜色就不画，同 Chrome（`inspector_overlay/highlight_common.ts:38`） |
+| `FlexNodeHighlightConfig.nodeId` | 是 | — | 支持：未知 id 报错同 Chrome（`overlay-tools.conformance.test.ts`）；校验与失败规则见 `tools.ts`（review-overlays 卡在改）；非元素跳过；非 flex 容器（含替换元素、SVG、progress，见 `highlights/common.ts` 的 `laysOutItems`）不画；并入的沙箱 iframe 里的节点由该 frame 的 agent 算、在页面上画（overlay-merged-frames 卡） |
+| `containerBorder`（LineStyle） | dashed | all、gap 系、justify-content、align-content、align-items | 常驻：包画（数据 `highlights/flex.ts`）；悬停：同常驻，经 `highlights/flex-highlight.ts` |
+| `lineSeparator`（LineStyle） | dashed | all、align-items | 常驻：原样转给包画；悬停：同常驻，经 `highlights/flex-highlight.ts` |
+| `itemSeparator`（LineStyle） | dotted | all | 常驻：包画，画法同 Chrome；悬停：同常驻，经 `highlights/flex-highlight.ts` |
+| `mainDistributedSpace`（BoxStyle） | 只给 hatchColor | all、justify-content | 常驻：原样转给包画；悬停：同常驻，经 `highlights/flex-highlight.ts` |
+| `crossDistributedSpace`（BoxStyle） | 只给 hatchColor | all、align-content | 常驻：原样转给包画；悬停：同常驻，经 `highlights/flex-highlight.ts` |
+| `rowGapSpace`（BoxStyle） | 不发 | all、gap、row-gap | 常驻：原样转给包画；悬停：同常驻，经 `highlights/flex-highlight.ts` |
+| `columnGapSpace`（BoxStyle） | 不发 | all、gap、column-gap | 常驻：原样转给包画；悬停：同常驻，经 `highlights/flex-highlight.ts` |
+| `crossAlignment`（LineStyle） | 不发 | align-items | 常驻：原样转给包画；悬停：同常驻，经 `highlights/flex-highlight.ts` |
+| `FlexItemHighlightConfig.baseSizeBox`（BoxStyle） | 无此配置 | all、flexibility（都只给 hatchColor） | 悬停：包画（`flexItemHighlight` 给 baseSize 等数据） |
+| `FlexItemHighlightConfig.baseSizeBorder`（LineStyle） | 无此配置 | all、flexibility（dotted） | 悬停：包画（`flexItemHighlight` 给 baseSize 等数据） |
+| `FlexItemHighlightConfig.flexibilityArrow`（LineStyle） | 无此配置 | all、flexibility | 悬停：包画（`flexItemHighlight` 给 baseSize 等数据） |
+| `LineStyle.color` | | | 支持（`a` 缺省为 1）；不给颜色就不画，同 Chrome（`inspector_overlay/highlight_common.ts:38`） |
 | `LineStyle.pattern` | | | 常驻：包画，dashed `3 3`、dotted `2 2` 同 Chrome |
-| `BoxStyle.fillColor` / `hatchColor` | | | 常驻：包画；悬停：没有实现 |
+| `BoxStyle.fillColor` / `hatchColor` | | | 常驻、悬停：包画 |
 
-`FlexItemHighlightConfig` 只在 `HighlightConfig` 里有，`setShowFlexOverlays` 的配置只含 `flexContainerHighlightConfig`（`Overlay.pdl:200`）。`HighlightConfig.flexContainerHighlightConfig` 与 `flexItemHighlightConfig` 我们整个忽略：悬停只画四个盒子和尺寸标签（`overlay.ts:160-184`）。
+`FlexItemHighlightConfig` 只在 `HighlightConfig` 里有，`setShowFlexOverlays` 的配置只含 `flexContainerHighlightConfig`（`Overlay.pdl:200`）。`HighlightConfig.flexContainerHighlightConfig` 与 `flexItemHighlightConfig` 现在都画（见下「悬停高亮里的 flex 容器 / flex 项」）。
 
 ## 差异
 
@@ -57,23 +57,23 @@
 ### flex 项的认定（伪元素、匿名文本、display: contents、order）
 - Chrome（实测）：`display: contents` 子元素的子元素是项；成段文字是一个匿名项（宽度：不换行时为文字宽，换行时延伸到下一项；交叉轴按 line-height 计行高，默认 stretch 撑满行）；`::before` / `::after` 是项，按 `order` 排；反向主轴（`row-reverse` 等）时每行的项倒序列出。
 - 我们：全部照做（`highlights/flex-items.ts`）。伪元素没有可量的盒子：取计算样式里的用值尺寸，挨着最近的项按 justify-content 的间距放，单行准确，换行时近似。
-- 处理：已实现（ad890b82）；伪元素换行时的近似写进 limitations（cd8e400d）。
+- 处理：已实现（5d0a80c8）；伪元素换行时的近似写进 limitations（1ed0206c）。
 - 决定：按 Chrome 实测实现。
 
 ### 基线（lines[].baseline）
 - Chrome（实测）：每项给整数基线，自该项 margin 盒块向起始边量起；第一段文字的字母基线（文字行盒顶 + 字体取整后的 ascent，再四舍五入）；竖排取中央基线；图片取底边；表单控件按内容盒居中；没有内容时由 border 盒合成；`last baseline` 从块向末端量；column 方向一律 0。
-- 我们：照此推算（行盒用 Range，ascent 用 OffscreenCanvas 的 `measureText`），对照测试全部一致。页面没有直接取基线的接口，只能推算：写进 limitations（cd8e400d）。
-- 处理：已实现（ad890b82）。
+- 我们：照此推算（行盒用 Range，ascent 用 OffscreenCanvas 的 `measureText`），对照测试全部一致。页面没有直接取基线的接口，只能推算：写进 limitations（1ed0206c）。
+- 处理：已实现（5d0a80c8）。
 - 决定：按 Chrome 实测实现。
 
 ### 行分隔与分行
 - Chrome（实测）：项的 margin 盒沿主轴首尾相接，负 margin 也一样；交叉轴负 margin 让两行重叠时仍是两行。
-- 我们：原来要求「主轴回退且交叉轴越过当前行」才换行，交叉轴负 margin 重叠时两行被并成一行；改为主轴回退即换行（ad890b82）。
+- 我们：原来要求「主轴回退且交叉轴越过当前行」才换行，交叉轴负 margin 重叠时两行被并成一行；改为主轴回退即换行（5d0a80c8）。
 - 决定：按 Chrome 实测实现。
 
 ### flex 容器的认定与取的盒子
 - Chrome（实测）：`-webkit-box` 不是；`display: flex` 的 `img`、`input`、`fieldset` 不是；`<button style="display:flex">` 是，项是它的子元素；经典滚动条：Blink 的内容盒扣掉滚动条条带（`layout_box.cc` 的 PhysicalContractedBoxRect，显示滚动条后实测；早先「不缩小」的结论是测试浏览器隐藏滚动条所致）；`margin: auto` 的项框占满剩余空间（计算样式给的就是用值）；`<select style="display:flex">` 是容器，唯一的项在它的 UA shadow 树里。
-- 我们：除 `<select>` 外一致（4c36dad6）；`<select>` 的项页面拿不到，画出容器、没有项，写进 limitations（cd8e400d）。
+- 我们：除 `<select>` 外一致（e84f8867）；`<select>` 的项页面拿不到，画出容器、没有项，写进 limitations（1ed0206c）。
 - 决定：按 Chrome 实测实现；`<select>` 做不到。
 
 ### 悬停高亮里的 flex 容器（HighlightConfig.flexContainerHighlightConfig）
@@ -88,9 +88,10 @@
 
 ## 进度
 
-- 下一步：用户最终审查；主会话 cherry-pick 合入 dev/0.6.0。
+- 下一步：用户最终审查。
+- 审查返工（2026-12-01，review-geometry-grid-flex 卡，60f14240）：列方向 `::before/::after` 对齐与基线、zoom 下的基线与 baseSize、滚动的 content-box 项、替换元素/SVG/progress 的认定、按需算基线、分 realm 量字体，均已实测并修；gap 判定不改（Chrome 给未缩放值，百分比给裸数，含百分比的 calc 给 0）。meter、details 的项在 UA shadow 树里，记 limitations。
 - 卡住：无
-- 复审（2026-11-30）：正确性、生命周期与 Chrome 对照、文档与提交三个角度。返工 b6054037、3412a3b3、634f4822（第二轮复审的三点；测试通过，未再派审）（flat tree／shadow DOM、项按布局位置不含自身 transform 与 relative 偏移、单行只有一行、scale(0) 容器、字体度量缓存）、b2ae9d77（文档）。未改、原来就有的：元素被移除后高亮层（盒子与 flex 层）停在原处直到下次高亮；页面删掉高亮的 div 层后重建时，盒子层会排到 flex iframe 之后（同 z-index，盒子盖住 flex 线），正常路径不触发。
+- 复审（2026-11-30）：正确性、生命周期与 Chrome 对照、文档与提交三个角度。返工 4d332545、6adcb6ef、72ebedac（第二轮复审的三点；测试通过，未再派审）（flat tree／shadow DOM、项按布局位置不含自身 transform 与 relative 偏移、单行只有一行、scale(0) 容器、字体度量缓存）、add5f42b（文档）。未改、原来就有的：元素被移除后高亮层（盒子与 flex 层）停在原处直到下次高亮；页面删掉高亮的 div 层后重建时，盒子层会排到 flex iframe 之后（同 z-index，盒子盖住 flex 线），正常路径不触发。
 - 滚动条：容器框按 offset/client 尺寸扣掉经典滚动条（clientLeft 超出左边框的部分在左，其余在右，横向在底），有显示滚动条的对照测试（普通、rtl、both-edges gutter）；scroll-snap 顺序用例的 flex 容器不再用 `overflow: hidden` 绕开。
 - 合并（2026-11-30）：按主会话要求 rebase 到 dev/0.6.0（含 overlay-grid、overlay-top-layer、overlay-container-query、overlay-scroll-snap）。悬停的 flex 部分不再单独开 iframe：并入 `registerOverlay` 里统一的悬停绘制层（`overlay-highlight-drawing`，`RANK.highlightDrawing`），该层改跑包的 highlight 叠加层（`OverlayDrawing` 末参 `'highlight'`），grid、容器框的调用照旧转给同一份代码，flex 以 `drawHighlight` 排在 grid 之后。
-- 已完成：实测与对照测试（overlay-flex.conformance.test.ts）；ad890b82 项与基线；60a448dd 悬停里的 flex；4c36dad6 容器认定；cd8e400d limitations；091c4ab1 CHANGELOG 与 roadmap。
+- 已完成：实测与对照测试（overlay-flex.conformance.test.ts）；5d0a80c8 项与基线；60a448dd 悬停里的 flex；e84f8867 容器认定；1ed0206c limitations；9836fa46 CHANGELOG 与 roadmap。
