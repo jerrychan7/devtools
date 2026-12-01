@@ -2,7 +2,7 @@
 
 - 目标：修掉 2026-12-01 多角度审查在 input-pointer-leave 相关代码里发现的问题
 - 验收：下列各条按实测处理完（修复配对照测试，或写进 limitations/roadmap，或判定不改并写明依据）；相关测试、lint、typecheck 通过
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：review-input
 - 基准版本：159.0.8154.13
 - 开始：2026-12-01　最后更新：2026-12-01
@@ -54,6 +54,8 @@
 
 ## 进度
 
-- 下一步：多角度复审
+- 下一步：用户最终审查；主会话合入 dev/0.6.0
 - 卡住：无
-- 已完成：12 条逐条实测并处理（7f27d9fa 对照测试、d88c36b7 修复）；input-pointer-leave 卡已更新；范围外两张新卡
+- 已完成：12 条逐条实测并处理（7f27d9fa 对照测试、d88c36b7 修复）；三个角度复审（正确性与生命周期、Chrome 对照与测试、文档与提交）后返工 ef768716、1bca9390，复审通过。接受的余项：悬停文档被移走或触摸清空鼠标悬停后，旧文档的 observer 根要到下一次 hover 才释放（只多持有引用，无错误事件）
+- 内容去处：CHANGELOG 一句（d88c36b7）；limitations、roadmap 无；各条决定与依据在本卡与 d88c36b7、ef768716 正文；范围外差异在 `work/input-hover-after-layout.md`、`work/input-touch-pointer-memory.md`
+- 测试：input*.conformance（5 个文件）与 overlay-isolation 103 条全绿；lint、typecheck 通过；探针未改
