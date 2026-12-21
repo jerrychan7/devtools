@@ -25,7 +25,7 @@
 
 | 项目 | 现状 | 页面内的做法 |
 |---|---|---|
-| 常驻叠加层的剩余差距 | Grid 和 Flex 由 Chrome 的叠加层代码绘制，但数据不全：grid 同一条线有多个名字时按我们的顺序列出，不是 Blink 的（它哈希表的顺序），一个标签里的多个线名可能排得不一样；容器查询叠加层标出的后代、scroll-snap 叠加层画的 snap area 每秒重找一次，是哪些有变化时最多晚一秒才画出来，大容器的后代分块重找（每帧最多 4 ms），还要再晚几帧（它们的框每帧都跟） | Grid、Flex：补算 Chrome 叠加层代码要的字段；容器查询、scroll-snap：在布局变化时重找，而不是每秒一次 |
+| 常驻叠加层的剩余差距 | Grid 和 Flex 由 Chrome 的叠加层代码绘制，但数据不全：grid 同一条线有多个名字时按我们的顺序列出，不是 Blink 的（它哈希表的顺序），一个标签里的多个线名可能排得不一样 | Grid：按 Blink 的顺序列出一条线的多个名字 |
 | 高亮里的 `shape-outside` | 浮动元素 `shape-outside` 的形状和 `shape-margin` 不画进高亮（配置的 `shapeColor`、`shapeMarginColor`，DevTools 悬停节点时会设）；Chrome 把它们加进路径（AppendPathsForShapeOutside） | 按计算出的 `shape-outside`、`shape-margin` 和浮动元素的盒算出形状（基本形状和盒关键字；图片按页面读得到的 alpha 通道），加在盒的路径之前 |
 | 区域截图 | `Overlay.setInspectMode` 的 `captureAreaScreenshot`（命令菜单的「Capture area screenshot」）返回成功但什么也不做：没有拖选，不发 `Overlay.screenshotRequested`；Chrome 的工具接管输入、画出拖出的区域并请求截图 | 模式开着时在页面上加一层接管输入，由 Chrome 的叠加层代码（`screenshot` 页）绘制，带区域发 `Overlay.screenshotRequested`，`Page.captureScreenshot` 再按它裁剪 |
 | 外壳模式下的 PWA 安装 | 外壳模式把顶层文档换成外壳，页面的 `<link rel="manifest">`、`theme-color`、图标只在页面 iframe 里；Chrome 只按顶层文档判断能否安装，所以地址栏的安装图标和安装提示不出现，`beforeinstallprompt`、`appinstalled` 只发给顶层 window，页面自己的安装按钮收不到 | 外壳按白名单（`link[rel=manifest]`、`meta[name=theme-color]`、`link[rel~=icon]`、`apple-touch-icon`、`mask-icon`、`application-name`、`apple-mobile-web-app-*`、`mobile-web-app-capable`、`color-scheme`）把页面 iframe 里的这些标签复制到自己的 `<head>`，地址按页面文档转为绝对地址，用 MutationObserver 跟上改动，页面跳转后整体换掉；外壳拦下顶层的 `beforeinstallprompt`，在页面里派发同名事件，`prompt()` 转回顶层的真实事件，`appinstalled` 同样转发。需实测：在 iframe 里点击后顶层 `prompt()` 能否拿到用户激活 |
