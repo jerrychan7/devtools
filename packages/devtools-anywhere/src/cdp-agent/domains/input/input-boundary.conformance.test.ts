@@ -97,6 +97,7 @@ type Step = {
   button?: string;
   buttons?: number;
   clickCount?: number;
+  modifiers?: number;
   deltaX?: number;
   deltaY?: number;
 };
@@ -133,15 +134,16 @@ async function run(side: Side, steps: (Step | Action)[]) {
     await (typeof step === 'function' ? step(side) : side.send('Input.dispatchMouseEvent', step as never));
   // Give an asynchronous wheel time to arrive.
   await new Promise(r => setTimeout(r, 200));
-  return t.page.evaluate(() => window.__inputEvents?.slice() ?? []);
+  const events = await t.page.evaluate(() => window.__inputEvents?.slice() ?? []);
+  // Off the page, so that this side's hover does not follow the page's changes while the other runs.
+  await side.send('Input.dispatchMouseEvent', move(-1, -1) as never);
+  return events;
 }
 
 let changed = false;
 
 async function same(steps: (Step | Action)[]) {
   const chrome = await run(t.chrome, steps);
-  // Chrome's own hover would follow the page's changes on our side: park it off the page.
-  await t.chrome.send('Input.dispatchMouseEvent', move(-1, -1) as never);
   const ours = await run(t.ours, steps);
   assert.deepEqual(ours, chrome);
   return ours;
@@ -232,6 +234,17 @@ test('a drag inside a same-origin iframe, out of it and back', async () => {
     release(300, 300),
   ]);
 });
+
+/**
+ * Lets three frames go by: Chrome updates the hover at the start of the frame after the one that
+ * lays a change out.
+ */
+const frames = inPage(
+  () =>
+    new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    ) as unknown as void
+);
 
 const removeInner = inPage(() => document.getElementById('inner')?.remove());
 const removeFrame = inPage(() => document.getElementById('frame')?.remove());
@@ -369,7 +382,6 @@ test('the fields of pointer events of a tap and its mouse events', async () => {
     inPage(() => (window as unknown as { __stopFields: AbortController }).__stopFields.abort()),
   ];
   const chrome = only(await run(t.chrome, steps));
-  await t.chrome.send('Input.dispatchMouseEvent', move(-1, -1) as never);
   assert.deepEqual(only(await run(t.ours, steps)), chrome);
   assert.ok(chrome.length);
 });
@@ -400,12 +412,7 @@ test('each touch starts its pointer over', async () => {
     emulation(false),
   ]);
   assert.ok(scrolled.some(e => e.startsWith('pointercancel inner < null 0,0 0')));
-  // Only the touch's: Chrome's mouse hover follows the removal after layout (work/input-hover-after-layout.md).
-  const pointer = (events: string[]) => events.filter(e => /^(pointer|touch)/.test(e));
-  const steps = [tap(150, 150), removeInner, tap(160, 160)];
-  const chrome = pointer(await run(t.chrome, steps));
-  await t.chrome.send('Input.dispatchMouseEvent', move(-1, -1) as never);
-  assert.deepEqual(pointer(await run(t.ours, steps)), chrome);
+  await same([tap(150, 150), removeInner, frames, tap(160, 160)]);
 });
 
 test('each touch is a new pointer, with an id of its own', async () => {
@@ -436,9 +443,107 @@ test('each touch is a new pointer, with an id of its own', async () => {
     inPage(() => (window as unknown as { __stopFields: AbortController }).__stopFields.abort()),
   ];
   const chrome = ids(await run(t.chrome, steps));
-  await t.chrome.send('Input.dispatchMouseEvent', move(-1, -1) as never);
   assert.deepEqual(ids(await run(t.ours, steps)), chrome);
   assert.ok(chrome.includes('click touch 2'));
+});
+
+const style = (id: string, css: Partial<CSSStyleDeclaration>) =>
+  t.page.evaluate(
+    (id, css) => Object.assign((document.getElementById(id) as HTMLElement).style, css),
+    id,
+    css as never
+  );
+/** #inner moved off the point 150,150, or onto 50,50. */
+const innerAway: Action = () => style('inner', { left: '300px' });
+const innerUnder: Action = () => style('inner', { left: '0px', top: '0px' });
+/** Runs a function in the iframe's document. */
+const inFrame =
+  (fn: (doc: Document) => void): Action =>
+  () =>
+    t.page.evaluate(`(${fn.toString()})(document.getElementById('frame').contentDocument)`);
+
+// Measured in Chrome 159: once the page changed under a still mouse, a layout (not a change of style
+// alone, such as pointer-events or visibility), a removal or a scroll, Chrome hit-tests again at the
+// last point of the mouse's commands (not a wheel's, nor a tap's), at the start of the frame after the
+// one that laid the change out: boundary events only, without modifiers, with the buttons held.
+test('the hover follows the page changing under a still mouse', async () => {
+  await same([move(150, 150), innerAway, frames, move(50, 50)]);
+  await same([innerUnder, frames]);
+  await same([move(150, 150), removeInner, frames]);
+  await same([
+    move(150, 150),
+    inPage(() => {
+      const wrapper = document.createElement('div');
+      wrapper.id = 'wrapper';
+      document.body.prepend(wrapper);
+      wrapper.append(document.getElementById('box') ?? '');
+    }),
+    frames,
+  ]);
+  await same([
+    inPage(() => {
+      const cover = document.createElement('div');
+      cover.id = 'cover';
+      cover.style.cssText = 'position: absolute; left: 0; top: 0; width: 100px; height: 100px';
+      document.getElementById('box')?.append(cover);
+    }),
+    frames,
+  ]);
+  await same([move(150, 150), () => style('inner', { display: 'none' }), frames]);
+  await same([move(150, 150, { modifiers: 8 }), innerAway, frames]);
+});
+
+test('the hover follows a still mouse into, inside and out of a same-origin iframe', async () => {
+  await same([
+    move(300, 300),
+    inFrame(doc => ((doc.getElementById('frame-inner') as HTMLElement).style.marginTop = '200px')),
+    frames,
+  ]);
+  await same([move(300, 300), inFrame(doc => doc.defaultView?.scrollTo(0, 100)), frames]);
+  await same([move(300, 300), () => style('frame', { left: '500px' }), frames, move(50, 50)]);
+  await same([move(450, 300), () => style('frame', { left: '400px' }), frames, move(50, 50)]);
+});
+
+test('the hover follows the page changing under a still mouse with a button held', async () => {
+  await same([move(150, 150), press(150, 150), innerAway, frames, release(150, 150)]);
+  await same([move(300, 300), press(300, 300), () => style('frame', { left: '500px' }), frames, release(300, 300)]);
+  // Out of the viewport the press holds the root element; once released, the page is left.
+  await same([press(-10, 50), innerUnder, frames, release(-10, 50), innerAway, frames]);
+});
+
+test('the hover after a change is at the last point of the mouse, not of a wheel or a tap', async () => {
+  // Chrome's wheel comes later: waited for before the change.
+  await same([{ type: 'mouseWheel', x: 150, y: 150, deltaX: 0, deltaY: 0 }, frames, innerUnder, frames]);
+  await same([tap(150, 150), frames, innerAway, frames]);
+  await same([emulation(true), touchAlong([150, 150]), frames, innerAway, frames, emulation(false)]);
+  await same([emulation(true), innerUnder, frames, emulation(false)]);
+});
+
+// Measured in Chrome 159: mostly after the frame callbacks of the frame that lays the change out, and
+// before those of the next; at times (the first case after others) already in the first.
+test('the hover is updated in the frame after the one that lays the change out', async () => {
+  const steps = [
+    move(150, 150),
+    inPage(() => {
+      (document.getElementById('inner') as HTMLElement).style.left = '300px';
+      const events = window.__inputEvents ?? [];
+      requestAnimationFrame(() => {
+        events.push('frame 1');
+        requestAnimationFrame(() => requestAnimationFrame(() => events.push('frame 3')));
+      });
+    }),
+    frames,
+    frames,
+  ];
+  const marks = /^frame /;
+  const chrome = (await run(t.chrome, steps)).filter(e => !marks.test(e));
+  const ours = await run(t.ours, steps);
+  assert.deepEqual(
+    ours.filter(e => !marks.test(e)),
+    chrome
+  );
+  const over = ours.indexOf('mouseover box < inner 150,150 0');
+  assert.ok(ours.indexOf('frame 1') < over && over < ours.indexOf('frame 3'), ours.join('\n'));
 });
 
 // Measured in Chrome 159: switching touch emulation on starts the mouse's hover over, without
@@ -537,6 +642,16 @@ const removeShadowed = inPage(() => (window as unknown as { __shadowed: Element 
 test('input in a shadow tree goes to its element', async () => {
   for (const mode of ['open', 'closed'] as const)
     await same([shadowHost(mode), move(550, 100), press(510, 55), release(510, 55), move(50, 50)]);
+});
+
+test('the hover follows an element of a shadow tree elsewhere moved under a still mouse', async () => {
+  for (const mode of ['open', 'closed'] as const)
+    await same([
+      shadowHost(mode),
+      move(60, 100),
+      inPage(() => ((window as unknown as { __shadowed: HTMLElement }).__shadowed.style.marginLeft = '-480px')),
+      frames,
+    ]);
 });
 
 test('a hovered element removed in a shadow tree gives way to its host', async () => {
@@ -741,9 +856,9 @@ test('a tap in an iframe at the edge lifted out of the viewport', async () => {
   await t.ours.send('Input.dispatchMouseEvent', release(-5, 300) as never);
   await t.ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
   await t.ours.send('Input.dispatchMouseEvent', move(50, 50) as never);
-  const events = (await t.page.evaluate(() => window.__inputEvents?.slice() ?? []))
-    .filter(e => !/^(pointer|touch)/.test(e))
-    .map(e => e.replace(/ -?\d+,(-?\d+) /, ' x,$1 '));
+  const recorded = await t.page.evaluate(() => window.__inputEvents?.slice() ?? []);
+  await t.ours.send('Input.dispatchMouseEvent', move(-1, -1) as never);
+  const events = recorded.filter(e => !/^(pointer|touch)/.test(e)).map(e => e.replace(/ -?\d+,(-?\d+) /, ' x,$1 '));
   assert.deepEqual(events, [
     // From the mouse's hover, as only setEmitTouchEventsForMouse was switched, which keeps it (as
     // measured in Chrome, where touch emulation left on keeps it the same way).

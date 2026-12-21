@@ -484,3 +484,35 @@ test('ours: a tap started next to a cross-origin iframe and lifted across its ed
     assert.deepEqual(where(actual), where(expected));
   }
 });
+
+/**
+ * The iframe's page changing under a still mouse: while the mouse is over it, and once it has left
+ * for the parent (whose page the iframe's is not told of).
+ */
+async function changes(side: Side) {
+  await setUp(side);
+  const { parent, target } = await places(side);
+  const steps: Record<string, unknown> = {};
+  const push = (margin: string) =>
+    evaluate(side, `document.getElementById('target').style.marginTop = '${margin}'`, side.child);
+  await mouse(side, 'mouseMoved', target.x, target.y);
+  await take(side);
+  await push('200px');
+  await drawn(side);
+  steps['moved away in the iframe'] = await take(side);
+  await push('');
+  await drawn(side);
+  steps['moved back in the iframe'] = await take(side);
+  await mouse(side, 'mouseMoved', parent.left + 5, parent.top + 5);
+  await take(side);
+  await push('200px');
+  await drawn(side);
+  steps['moved away in the iframe, the mouse out of it'] = await take(side);
+  return steps;
+}
+
+test('ours: the hover in a cross-origin iframe follows its page changing under a still mouse, as in Chrome', async () => {
+  const expected = await run(chromeSide, changes);
+  assert.deepEqual(await run(oursSide, changes), expected);
+  assert.notDeepEqual(get(expected['moved away in the iframe'], 'child'), []);
+});

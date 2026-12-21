@@ -3,6 +3,7 @@ import type { Context } from '../../core/context';
 import { closestOwn } from '../../core/nodes/nodes';
 import { resizersTakeMouse } from '../overlay/isolation-input';
 import { onTouchSwitchedOn } from '../emulation/page-api/touch';
+import { hoverAfterChange } from './hover-after-change';
 import { askChild, type ChildLink, childTargets } from '../../core/frames/child-targets';
 import { disconnect, newObserver, observe, takeRecords } from '../../core/natives';
 import {
@@ -134,7 +135,7 @@ const isEditable = (el: Element | null) =>
  * this agent's own, which the client does not see, and is answered once the iframe's agent has
  * carried it out.
  */
-export function registerInput({ session, frames }: Context) {
+export function registerInput({ session, frames, probe, shadowRoots }: Context) {
   const top = frames.top;
   let emitTouch = false;
   /**
@@ -147,6 +148,15 @@ export function registerInput({ session, frames }: Context) {
   let watcher: MutationObserver | null = null;
   /** The hovered documents and the shadow roots the hovered targets are in, which `watcher` observes. */
   let watched = new Set<Node>();
+  /**
+   * The mouse's last point (that of its last command: a wheel's or a tap's do not count, as in
+   * Chrome), the buttons it held and whether a press there captures it, where the hover is taken
+   * again once the page changed under it (see `rehover`).
+   */
+  let last: { x: number; y: number; buttons: number; captured: boolean } | null = null;
+  const changes = hoverAfterChange(() => rehover(), top.window);
+  // Animations made or played by script, which no event announces (`element.animate()`).
+  probe.onAnimation(() => changes.changed());
 
   /**
    * Replays removals on the hovers, in the order they happened: a hover whose chain held a removed
@@ -172,14 +182,28 @@ export function registerInput({ session, frames }: Context) {
       }
   }
 
-  /** Takes the removals not seen yet into account. */
+  /**
+   * Takes the removals into account, and has the hover taken again after the next layout when the
+   * page changed (DevTools' own elements apart).
+   */
+  function mutated(records: MutationRecord[]) {
+    if (records.some(record => record.type === 'childList')) removals(records);
+    if (records.some(record => !closestOwn(record.target))) changes.changed();
+  }
+
+  /** Takes the mutations not seen yet into account. */
   const flush = () => {
-    if (watcher) removals(takeRecords(watcher));
+    if (watcher) mutated(takeRecords(watcher));
   };
 
+  /** Keeps `shadowRoots`' list up to date while something is hovered. */
+  let releaseShadowRoots: (() => void) | null = null;
+  let stopStale: (() => void) | null = null;
+
   /**
-   * Observes for removals the documents of `targets` and the shadow roots they are in (closed ones
-   * too, reached as their children's parent), and only them.
+   * Observes the documents of `targets` and the shadow roots they are in (closed ones too, reached as
+   * their children's parent), for removals, and with the other shadow roots of those documents for
+   * changes that may move what is under the mouse; and only them.
    */
   function watch(targets: Target[]) {
     const roots = new Set<Node>();
@@ -188,13 +212,24 @@ export function registerInput({ session, frames }: Context) {
       for (let n: Node | null = target; n; n = n.parentNode ?? (n.nodeType === 11 ? (n as ShadowRoot).host : null))
         if (n.nodeType === 11) roots.add(n);
     }
+    if (roots.size && !releaseShadowRoots) {
+      releaseShadowRoots = shadowRoots.acquire();
+      stopStale = shadowRoots.onStale(() => watch([...hovered.pointer, ...hovered.mouse].map(h => h.now)));
+    } else if (!roots.size && releaseShadowRoots) {
+      stopStale?.();
+      releaseShadowRoots();
+      releaseShadowRoots = stopStale = null;
+    }
+    if (roots.size) for (const root of shadowRoots.roots()) if (roots.has(root.ownerDocument)) roots.add(root);
     if (roots.size === watched.size && [...roots].every(root => watched.has(root))) return;
     // Disconnecting drops the records not taken yet.
     flush();
-    watcher ??= newObserver(removals);
+    watcher ??= newObserver(mutated);
     disconnect(watcher);
-    for (const root of roots) observe(watcher, root, { childList: true, subtree: true });
+    for (const root of roots)
+      observe(watcher, root, { childList: true, attributes: true, characterData: true, subtree: true });
     watched = roots;
+    changes.watch(roots);
   }
 
   const hoverOf = (target: Target): Hover => ({ now: target, chain: ancestry(target), removed: false });
@@ -500,6 +535,22 @@ export function registerInput({ session, frames }: Context) {
     watch([...hovered.pointer, ...hovered.mouse].map(h => h.now));
   }
 
+  /**
+   * Takes the hover again at the mouse's last point, once the page changed under it: as measured in
+   * Chrome 159, boundary events alone, without modifiers, with the buttons held, a drag captured as a
+   * move of it is; over a cross-origin iframe this page's documents keep their hover (see `mouseInto`).
+   */
+  function rehover() {
+    if (!last) return;
+    const p: MouseEventRequest = { type: 'mouseMoved', x: last.x, y: last.y };
+    const hit = elementsAt(p.x, p.y);
+    const held = last.captured ? heldDocument() : null;
+    const path = held ? capturedPath(held, hit) : hit;
+    const target = path[path.length - 1];
+    if (target && isElement(target) && linkOf(target) && !childTargets.linkOf(target)?.merged) return;
+    hover(path, p, last.buttons);
+  }
+
   /** A wheel event, and the scroll unless cancelled; see {@link scrolled} for the answer. */
   function wheel(target: Target, p: MouseEventRequest) {
     const init = { ...mouseInit(p, 0, target), deltaX: p.deltaX ?? 0, deltaY: p.deltaY ?? 0, deltaMode: 0 };
@@ -515,6 +566,14 @@ export function registerInput({ session, frames }: Context) {
     if (p.type !== 'mouseWheel' && resizersTakeMouse(p)) return undefined;
     const hit = elementsAt(p.x, p.y);
     const button = p.button ?? 'none';
+    if (p.type !== 'mouseWheel') changes.taken();
+    if (p.type !== 'mouseWheel')
+      last = {
+        x: p.x,
+        y: p.y,
+        buttons: buttonsOf(p) ?? (p.type === 'mouseReleased' ? 0 : BUTTONS[button]),
+        captured: p.type === 'mousePressed' || (p.type === 'mouseMoved' && button !== 'none'),
+      };
     // A drag is the move or release of a press in this page that carries its button; a release
     // in the top document is not captured, it goes to what is under the mouse.
     const held = button !== 'none' ? heldDocument() : null;
@@ -809,6 +868,11 @@ export function registerInput({ session, frames }: Context) {
   session.onReset(() => {
     if (watcher) disconnect(watcher);
     watched = new Set();
+    stopStale?.();
+    releaseShadowRoots?.();
+    releaseShadowRoots = stopStale = null;
+    changes.watch([]);
+    last = null;
     hovered = { pointer: [], mouse: [] };
     setPressed(null);
     touchStart = null;
