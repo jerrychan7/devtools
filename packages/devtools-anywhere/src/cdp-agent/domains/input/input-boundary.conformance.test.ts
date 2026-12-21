@@ -393,7 +393,13 @@ test('each touch starts its pointer over', async () => {
   await same([tap(150, 150), tap(50, 50)]);
   await same([tap(300, 300), tap(50, 50)]);
   await same([tap(50, 50), tap(300, 300), tap(260, 260)]);
-  await same([emulation(true), touchAlong([150, 150], [150, 100], [150, 50]), touchAlong([50, 50]), emulation(false)]);
+  const scrolled = await same([
+    emulation(true),
+    touchAlong([150, 150], [150, 100], [150, 50]),
+    touchAlong([50, 50]),
+    emulation(false),
+  ]);
+  assert.ok(scrolled.some(e => e.startsWith('pointercancel inner < null 0,0 0')));
   // Only the touch's: Chrome's mouse hover follows the removal after layout (work/input-hover-after-layout.md).
   const pointer = (events: string[]) => events.filter(e => /^(pointer|touch)/.test(e));
   const steps = [tap(150, 150), removeInner, tap(160, 160)];
@@ -447,6 +453,8 @@ test("switching touch emulation on starts the mouse's hover over, a touch does n
   await same([move(300, 300), emulation(true), touchAlong([260, 260]), emulation(false), move(50, 50)]);
 });
 
+// Chrome keeps this touch going into the next one (work/input-touch-pointer-memory.md, a held
+// touch): compared taps go before this case.
 // Touch emulation switched off mid-touch: the mouse's hover started over as it was switched on, and the
 // release clicks nothing, as the touch's press is no mouse press.
 test('a mouse drag after a touch left held', async () => {
@@ -737,7 +745,8 @@ test('a tap in an iframe at the edge lifted out of the viewport', async () => {
     .filter(e => !/^(pointer|touch)/.test(e))
     .map(e => e.replace(/ -?\d+,(-?\d+) /, ' x,$1 '));
   assert.deepEqual(events, [
-    // From the mouse's hover: touch emulation was on before the mouse moved (as measured in Chrome).
+    // From the mouse's hover, as only setEmitTouchEventsForMouse was switched, which keeps it (as
+    // measured in Chrome, where touch emulation left on keeps it the same way).
     'mouseout box < frame x,300 0',
     'mouseover frame < box x,300 0',
     'mouseenter frame < box x,300 0',
