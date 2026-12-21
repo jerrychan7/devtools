@@ -327,6 +327,12 @@ Not merged (off, or no probe in it):
 - Past the canvas limits (32767 px a side, 16384 on Safari, 16384 × 16384 in area) the image is scaled down; snapDOM warns in the console.
 - WebP falls back to PNG where it cannot be encoded (Safari).
 
+The Command menu's "Capture area screenshot" (`Overlay.setInspectMode` with `captureAreaScreenshot`) saves such a screenshot of the area dragged out, which Chrome's own overlay page draws:
+
+- That page is in an iframe of ours over the page, which takes the browser's own mouse while the mode is on: meanwhile the page gets none of the pointer's moves, so hover styles and `mousemove` listeners do not follow it, where Chrome's page gets the moves made without the left button held. Moves sent by `Input.dispatchMouseEvent` reach the page as in Chrome. Why: the page cannot pass the browser's own events on to what is under the iframe.
+- Out of shell mode DevTools has no device mode (see [Device mode](#device-mode)), and saves the area's screenshot without it.
+- Escape ends inspect mode under any tool, as in Chrome, but not while the focus is in one of the page's iframes, whose keys the top window does not hear.
+
 <a id="device-mode"></a>
 
 ### Device mode

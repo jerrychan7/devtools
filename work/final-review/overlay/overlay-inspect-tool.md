@@ -51,7 +51,7 @@
 - Chrome：`setInspectMode` 的 `captureAreaScreenshot` 装 ScreenshotTool：拖出区域后发 `Overlay.screenshotRequested`，前端再截图（`inspect_tools.cc` 697 起）。前端的 emulation-meta 已加载，命令菜单里的「Capture area screenshot」会发它。
 - 我们：和 `searchForNode` 一样开始检查，点击发 `inspectNodeRequested`，前端会跳到 Elements 选中节点。
 - 能否做、成本：能，中（要一个接管输入的拖选层和 `screenshotRequested`，再接 `Page.captureScreenshot` 的 clip）
-- 处理：本卡先让它不再检查（返回成功、不装工具、不拦输入；pick 时不选常驻层工具，Chrome 的 ScreenshotTool 排在它前面），区域截图工具记 roadmap。
+- 处理：本卡先让它不再检查（返回成功、不装工具、不拦输入；pick 时不选常驻层工具，Chrome 的 ScreenshotTool 排在它前面），区域截图工具记 roadmap；后由 overlay-area-screenshot 卡实现（screenshot-tool.ts），roadmap 一行已删。
 - 决定：按「能做没做：返回成功并记路线图」处理。
 
 ## 进度

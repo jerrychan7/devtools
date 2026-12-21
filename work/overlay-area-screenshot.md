@@ -1,35 +1,42 @@
 # overlay-area-screenshot
 
 - 目标：命令菜单「Capture area screenshot」（`Overlay.setInspectMode` 的 `captureAreaScreenshot`）与 Chrome 一致：拖选区域、画出选框、发 `Overlay.screenshotRequested`，前端随后的 `Page.captureScreenshot` 按区域出图
-- 验收：overlay 目录下新增的区域截图对照测试（拖选的输入、选框截图、`screenshotRequested` 的 viewport 参数）全绿；`tests/e2e/overlay-panel.test.ts` 或 smoke 里补一条真实前端里从命令菜单截区域的冒烟测试
-- 状态：未开始
-- 负责会话：<未领取>
-- 基准版本：<开工时填>
-- 开始：<未开始>　最后更新：2026-12-22
+- 验收：`overlay-screenshot.conformance.test.ts`（拖选的输入、选框截图、`screenshotRequested` 的 viewport 参数、Escape）全绿；`tests/e2e/real-frontend.test.ts` 的「Capture area screenshot」冒烟测试（真实前端执行命令、浏览器鼠标拖选、保存的图 200×100）通过
+- 状态：进行中
+- 负责会话：overlay-area-screenshot（worktree overlay-area-screenshot-973b5b）
+- 基准版本：Chrome 159.0.8154.13
+- 开始：2026-12-22　最后更新：2026-12-22
 
 ## 复现与截图
 
 截图不入库，只记生成步骤。
 
-- 测试页：`overlay.conformance.test.ts` 的页面
-- Chrome 与我们：`setInspectMode({mode:'captureAreaScreenshot'})` 后用 `Input.dispatchMouseEvent` 拖一个矩形，比较拖动中的选框截图与 `Overlay.screenshotRequested`
+- 测试页与步骤都在 `overlay-screenshot.conformance.test.ts`：`setInspectMode({mode:'captureAreaScreenshot'})` 后用 `Input.dispatchMouseEvent` 或浏览器鼠标拖一个矩形，比较拖动中的选框截图、`Overlay.screenshotRequested` 与页面收到的事件
 
 ## 差异
 
 ### 区域截图没有效果
-- Chrome：截图工具（ScreenshotTool，`inspect_tools.cc`）接管输入，由叠加层的 `screenshot` 页画出拖选的区域，松开时发 `Overlay.screenshotRequested`（viewport 为拖出的区域）；前端再带 clip 调 `Page.captureScreenshot`。<待实测：按键取消、拖出视口、零面积、缩放下的坐标>
+- Chrome（实测 159；`inspect_tools.cc` 697–785、`inspector_overlay_agent.cc` 1343–1393）：ScreenshotTool 把输入转给叠加层的 `screenshot` 页（十字光标）。该页 mousedown 记锚点，按住左键（`buttons===1`）的 mousemove 更新，mouseup 时宽高都不小于 5 才 `InspectorOverlayHost.send`；Blink 按 IDLLong 截断，加布局视口滚动（floor），发 `Overlay.screenshotRequested`，scale 为页面缩放（仿真缩放 0.5 时坐标乘 2；CSS zoom、DPR 不影响）。页面收不到按下、左键拖动和松开，收得到不按左键的移动、滚轮和按键；拖动中的 Escape 被吞并取消拖动；拖出视口照常算；工具在请求后保留，直到换模式。前端由 DeviceModeView 接请求截图保存（Chrome 始终有 AdvancedApp），并因 `EXITED_INSPECT_MODE` 把模式设回 none。
 - 我们：返回成功但什么也不做（overlay-inspect-tool 卡已让它不再被当成检查模式；roadmap「区域截图」一条）
 - 用户可感知：命令菜单点「Capture area screenshot」毫无反应
-- 能否做、成本：能，中：叠加层代码已接入（`drawing.ts`、`inspector-overlay/`），snapDOM 已支持 clip（`domains/page/render.ts`）；新增一个接管输入的工具，参照隔离模式手柄的 `isolation-input.ts`
+- 能否做、成本：能，中
 - 做错的代价：低
 - 推荐：做，先实测
-- 处理：已按推荐（用户 2026-12-22 定为 0.6.0 内做）
+- 处理：已按推荐（用户 2026-12-22 定为 0.6.0 内做）。`screenshot-tool.ts`：绘制层 iframe 加载 `screenshot` 页，工具开着时接管浏览器鼠标（`drawing.ts` 的 takesInput）；Input.dispatchMouseEvent 交给它（按下、左键拖动、松开被吞），请求按 Blink 换算。前端：壳模式外没有 DeviceModeView，`anywhere_app.ts` 自己接 `SCREENSHOT_REQUESTED` 截图保存（不经设备模式）。浏览器鼠标的悬停移动在工具开着时到不了页面：写进 limitations。roadmap 一行已删，CHANGELOG 已写。
 - 决定：做，排入 0.6.0
 
-完成后删掉 roadmap（中英）里「区域截图」一行，写进 CHANGELOG。
+### Escape 不结束检查模式（顺带发现）
+- Chrome：任何工具开着时（检查、高亮、常驻、视口尺寸、暂停工具），没被工具页吞掉的 rawKeyDown Escape 发 `Overlay.inspectModeCanceled`，按键照常给页面，工具不变；无工具不发；Input 的 keyDown 型或不带键码的 Escape 不发（实测 159）
+- 我们：从不发
+- 用户可感知：检查模式下按 Escape，前端的检查按钮不复位
+- 能否做、成本：能，低
+- 做错的代价：低
+- 推荐：做
+- 处理：`tool-keys.ts`：工具开着时按键（Input 与浏览器自己的）先给工具页，未吞的 Escape 发事件。焦点在页面 iframe 里时顶层听不到：写进 limitations。
+- 决定：按推荐
 
 ## 进度
 
-- 下一步：实测 Chrome 159 的截图工具
+- 下一步：多角度复审
 - 卡住：无
-- 已完成：无
+- 已完成：实测与对照测试（14 条全绿）、实现、真实前端冒烟、limitations / roadmap / CHANGELOG
