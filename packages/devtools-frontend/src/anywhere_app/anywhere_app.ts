@@ -206,7 +206,8 @@ async function saveAreaScreenshot(clip: Protocol.Page.Viewport): Promise<void> {
   }
   const url = target?.inspectedURL();
   const fileName = url ? Platform.StringUtilities.trimURL(Platform.StringUtilities.removeURLFragment(url)) : '';
-  // Copied too, as Chrome does; without the clipboard's permission, only saved.
+  // Copied too, as Chrome does, without device mode's notice of how that went, whose snackbar the
+  // entrypoint cannot use.
   void Platform.HostRuntime.HOST_RUNTIME.copyScreenshot({base64Png: screenshot, fileName}).catch(() => {});
   await Platform.HostRuntime.HOST_RUNTIME.saveScreenshot({base64Png: screenshot, fileName});
 }

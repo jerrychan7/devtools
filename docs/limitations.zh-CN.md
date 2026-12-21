@@ -329,8 +329,8 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 
 命令菜单的「Capture area screenshot」（`Overlay.setInspectMode` 的 `captureAreaScreenshot`）把拖出的区域存成这样的截图，区域由 Chrome 自己的叠加层页面绘制：
 
-- 这个页面放在我们盖在页面上方的 iframe 里，模式开着时它接管浏览器自己的鼠标：期间页面收不到指针的移动，悬停样式和 `mousemove` 监听不跟随指针；Chrome 里不按住左键的移动页面照样收得到。经 `Input.dispatchMouseEvent` 发送的移动与 Chrome 一样送到页面。原因：页面无法把浏览器自己的事件转交给 iframe 下面的元素。
-- 不在壳模式时 DevTools 没有设备模式（见[设备模式](#device-mode)），区域截图不经设备模式保存。
+- 这个页面放在我们盖在页面上方的 iframe 里，模式开着时它接管浏览器自己的鼠标：期间页面收不到指针的移动和滚轮事件，悬停样式与 `mousemove`、`wheel` 监听不跟随指针；Chrome 里不按住左键的移动和滚轮页面照样收得到（滚轮仍会滚动页面）。经 `Input.dispatchMouseEvent` 发送的移动与 Chrome 一样送到页面。原因：页面无法把浏览器自己的事件转交给 iframe 下面的元素。
+- 不在壳模式时 DevTools 没有设备模式（见[设备模式](#device-mode)），区域截图不经设备模式保存，也没有它提示截图是否已复制到剪贴板的通知。
 - 与 Chrome 一样，任何工具开着时按 Escape 都会退出检查模式，但焦点在页面的 iframe 里时不会，顶层窗口听不到那里的按键。
 
 <a id="device-mode"></a>

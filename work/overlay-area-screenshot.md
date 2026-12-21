@@ -22,7 +22,7 @@
 - 能否做、成本：能，中
 - 做错的代价：低
 - 推荐：做，先实测
-- 处理：已按推荐（用户 2026-12-22 定为 0.6.0 内做）。`screenshot-tool.ts`：绘制层 iframe 加载 `screenshot` 页，工具开着时接管浏览器鼠标（`drawing.ts` 的 takesInput）；Input.dispatchMouseEvent 交给它（按下、左键拖动、松开被吞），请求按 Blink 换算。前端：壳模式外没有 DeviceModeView，`anywhere_app.ts` 自己接 `SCREENSHOT_REQUESTED` 截图保存（不经设备模式）。浏览器鼠标的悬停移动在工具开着时到不了页面：写进 limitations。roadmap 一行已删，CHANGELOG 已写。
+- 处理：已按推荐（用户 2026-12-22 定为 0.6.0 内做）。`screenshot-tool.ts`：绘制层 iframe 加载 `screenshot` 页，工具开着时接管浏览器鼠标（`drawing.ts` 的 takesInput）；Input.dispatchMouseEvent 交给它（按下、左键拖动、松开被吞），请求按 Blink 换算。前端：壳模式外没有 DeviceModeView，`anywhere_app.ts` 自己接 `SCREENSHOT_REQUESTED` 截图保存（不经设备模式）。浏览器鼠标的悬停移动和滚轮事件在工具开着时到不了页面（滚轮仍滚动页面）、壳模式外没有复制成功与否的提示（snackbars 模块对入口不可见）：写进 limitations。roadmap 一行已删，CHANGELOG 已写。
 - 决定：做，排入 0.6.0
 
 ### Escape 不结束检查模式（顺带发现）
@@ -37,6 +37,7 @@
 
 ## 进度
 
-- 下一步：多角度复审
+- 下一步：复审返工后的复审
 - 卡住：无
-- 已完成：实测与对照测试（14 条全绿）、实现、真实前端冒烟、limitations / roadmap / CHANGELOG
+- 已完成：实测与对照测试（16 条全绿）、实现、真实前端冒烟、limitations / roadmap / CHANGELOG；一轮复审（正确性与生命周期、Chrome 对照、文档）返工：Input 拖动中叠加层 iframe 被页面拿掉重装后不再吞左键移动；滚轮差异与复制提示写进 limitations
+- 复审中判为不改的：焦点不会被叠加层 iframe 拿走（mousedown 被页面 preventDefault，对照测试「the page keeping the focus」实测）；每个会话的工具都收到输入与 Chrome 一致（WebDevToolsAgentImpl 依次交给各 overlay agent）；暂停工具（setPausedInDebuggerMessage）原来就不装工具，前端 can_pause=false 不会发非空消息，Escape 在它下面不发事件不可见；捏合缩放带视觉视口偏移时的坐标未实测（页面缩放 2、偏移 0 时实测与 Chrome 一致）

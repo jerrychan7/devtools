@@ -329,8 +329,8 @@ Not merged (off, or no probe in it):
 
 The Command menu's "Capture area screenshot" (`Overlay.setInspectMode` with `captureAreaScreenshot`) saves such a screenshot of the area dragged out, which Chrome's own overlay page draws:
 
-- That page is in an iframe of ours over the page, which takes the browser's own mouse while the mode is on: meanwhile the page gets none of the pointer's moves, so hover styles and `mousemove` listeners do not follow it, where Chrome's page gets the moves made without the left button held. Moves sent by `Input.dispatchMouseEvent` reach the page as in Chrome. Why: the page cannot pass the browser's own events on to what is under the iframe.
-- Out of shell mode DevTools has no device mode (see [Device mode](#device-mode)), and saves the area's screenshot without it.
+- That page is in an iframe of ours over the page, which takes the browser's own mouse while the mode is on: meanwhile the page gets none of the pointer's moves or wheel events, so hover styles and `mousemove` and `wheel` listeners do not follow it, where Chrome's page gets the moves made without the left button held and the wheel (the wheel still scrolls the page). Moves sent by `Input.dispatchMouseEvent` reach the page as in Chrome. Why: the page cannot pass the browser's own events on to what is under the iframe.
+- Out of shell mode DevTools has no device mode (see [Device mode](#device-mode)), and saves the area's screenshot without it, nor its notice of whether the screenshot was copied to the clipboard.
 - Escape ends inspect mode under any tool, as in Chrome, but not while the focus is in one of the page's iframes, whose keys the top window does not hear.
 
 <a id="device-mode"></a>
