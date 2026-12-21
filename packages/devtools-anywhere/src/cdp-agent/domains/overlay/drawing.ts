@@ -17,7 +17,7 @@ export type InspectorOverlayLoader = () => Promise<InspectorOverlayModule>;
 export type DrawCall = [name: string, argument: unknown];
 
 /** The package's overlays we draw with (main.ts's names). */
-type OverlayName = 'persistent' | 'highlight' | 'windowControlsOverlay';
+type OverlayName = 'persistent' | 'highlight' | 'windowControlsOverlay' | 'viewportSize';
 
 type Dispatch = (message: unknown[]) => void;
 
@@ -109,7 +109,7 @@ export class OverlayDrawing {
   /**
    * Which of the package's overlays draws: the persistent one, the highlight's, which also
    * draws a highlight's flex parts (drawHighlight) and passes the persistent calls on, or the
-   * window controls overlay's title bar.
+   * window controls overlay's title bar, or the viewport size's label.
    */
   private readonly overlay: OverlayName;
   /** What the package sends Chrome's backend (`InspectorOverlayHost.send`): an isolated element resized. */

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
-import type { Env, TestPage } from '../../../../test-support/conformance.ts';
+import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -14,32 +14,6 @@ setUpAndTearDown(
   },
   () => env?.close()
 );
-
-/** Chrome draws its overlay outside the page, so only ours is checked. */
-const label = () =>
-  t.page.evaluate(
-    () =>
-      document.querySelector('[data-devtools-anywhere="viewport-size"]')?.shadowRoot?.firstElementChild?.textContent ??
-      null
-  );
-
-test('the viewport size shows briefly after a resize when enabled', async () => {
-  await t.page.setViewport({ width: 800, height: 600 });
-  assert.equal(await label(), null);
-  await t.ours.send('Overlay.setShowViewportSizeOnResize', { show: true });
-  await t.page.setViewport({ width: 640, height: 480 });
-  // The resize event arrives asynchronously.
-  for (let i = 0; i < 20 && !(await label()); i++) await new Promise(r => setTimeout(r, 50));
-  assert.equal(await label(), '640px × 480px');
-  await new Promise(r => setTimeout(r, 1200));
-  assert.equal(await label(), null);
-  await t.ours.send('Overlay.setShowViewportSizeOnResize', { show: false });
-  // Wait for the resize to reach the page, or the check passes before it could fail.
-  const resized = t.page.evaluate(() => new Promise(r => addEventListener('resize', r, { once: true })));
-  await t.page.setViewport({ width: 800, height: 600 });
-  await resized;
-  assert.equal(await label(), null);
-});
 
 /** Boxes drawn by highlightNode: margin, border, padding, content, then the info label. */
 const highlightBoxes = () =>
@@ -238,4 +212,95 @@ test('highlightQuad outlines a rotated quad', async () => {
     stroke: 'rgb(0, 0, 255)',
   });
   await t.ours.send('Overlay.hideHighlight');
+});
+
+// Inspect mode is one of Chrome's inspect tools (SearchingForNodeTool): another tool installed
+// after it (a highlight, the title bar) takes the input from it, till a command picks the right
+// tool again (hideHighlight, a persistent overlay's list); before Overlay.enable none is installed.
+test('inspect mode hands the input to the tool that takes its place, as in Chrome', async () => {
+  assert.ok(env);
+  const p = await openPage(env, ['Overlay.inspectNodeRequested', 'Overlay.nodeHighlightRequested']);
+  try {
+    await p.chrome.send('DOM.enable');
+    await p.page.evaluate(() => {
+      let clicks = 0;
+      addEventListener('click', () => (document.body.dataset['clicks'] = String(++clicks)));
+    });
+    const center = (selector: string) =>
+      p.page.evaluate(s => {
+        const r = document.querySelector(s)?.getBoundingClientRect();
+        return r ? [r.left + r.width / 2, r.top + r.height / 2] : [0, 0];
+      }, selector);
+    const [ax = 0, ay = 0] = await center('#app');
+    const [bx = 0, by = 0] = await center('.box');
+    const [sx = 0, sy = 0] = await center('#spec');
+    await p.page.evaluate(() => {
+      let moves = 0;
+      document.addEventListener('pointermove', () => (document.body.dataset['moves'] = String(++moves)));
+    });
+    const clicks = () => p.page.evaluate(() => Number(document.body.dataset['clicks'] ?? '0'));
+    const moves = () => p.page.evaluate(() => Number(document.body.dataset['moves'] ?? '0'));
+    /**
+     * What a move over two nodes and a click do: whether the page sees the first move, hover
+     * requests, an inspect request, the page's click.
+     */
+    const probe = async (side: Side) => {
+      await side.clear();
+      const before = await clicks();
+      const moved = await moves();
+      await p.page.mouse.move(ax, ay);
+      const first = (await moves()) > moved;
+      await p.page.mouse.move(bx, by, { steps: 2 });
+      await new Promise(r => setTimeout(r, 150));
+      await p.page.mouse.click(sx, sy);
+      await new Promise(r => setTimeout(r, 150));
+      const hovers = (await side.events('Overlay.nodeHighlightRequested')).length > 0;
+      const inspects = (await side.events('Overlay.inspectNodeRequested')).length > 0;
+      return `move ${first} hover ${hovers} inspect ${inspects} click ${(await clicks()) > before}`;
+    };
+    const config = { highlightConfig: {} };
+    const wcoConfig = { showCSS: false, selectedPlatform: 'Windows', themeColor: '#ff0000' };
+    const steps = async (side: Side) => {
+      const { root } = await side.send('DOM.getDocument', { depth: 0 });
+      const { nodeId } = await side.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#spec' });
+      const out: string[] = [];
+      const step = async (name: string, run: () => Promise<unknown>) => {
+        const result = await run().then(
+          () => '',
+          (e: Error) => ` (${e.message.replace(/^.*?\): /, '')})`
+        );
+        out.push(`${name}${result}: ${await probe(side)}`);
+      };
+      await side.send('Overlay.enable');
+      await step('inspect', () => side.send('Overlay.setInspectMode', { mode: 'searchForNode', ...config }));
+      await step('highlightNode', () => side.send('Overlay.highlightNode', { nodeId, ...config }));
+      await step('hideHighlight', () => side.send('Overlay.hideHighlight'));
+      await step('highlightRect', () => side.send('Overlay.highlightRect', { x: 0, y: 0, width: 5, height: 5 }));
+      await step('hideHighlight again', () => side.send('Overlay.hideHighlight'));
+      await step('title bar', () =>
+        side.send('Overlay.setShowWindowControlsOverlay', { windowControlsOverlayConfig: wcoConfig })
+      );
+      await step('grid list', () => side.send('Overlay.setShowGridOverlays', { gridNodeHighlightConfigs: [] }));
+      await step('title bar again', () =>
+        side.send('Overlay.setShowWindowControlsOverlay', { windowControlsOverlayConfig: wcoConfig })
+      );
+      await step('no title bar', () => side.send('Overlay.setShowWindowControlsOverlay', {}));
+      await step('disable', () => side.send('Overlay.disable'));
+      await step('inspect while disabled', () =>
+        side.send('Overlay.setInspectMode', { mode: 'searchForNode', ...config })
+      );
+      await step('enable', () => side.send('Overlay.enable'));
+      await step('grid list once enabled', () =>
+        side.send('Overlay.setShowGridOverlays', { gridNodeHighlightConfigs: [] })
+      );
+      await step('no inspect', () => side.send('Overlay.setInspectMode', { mode: 'none', ...config }));
+      await side.send('Overlay.disable');
+      return out;
+    };
+    const chrome = await steps(p.chrome);
+    const ours = await steps(p.ours);
+    assert.deepEqual(ours, chrome);
+  } finally {
+    await p.page.close();
+  }
 });

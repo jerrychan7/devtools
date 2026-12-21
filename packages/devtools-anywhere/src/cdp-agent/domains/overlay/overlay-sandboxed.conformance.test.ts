@@ -277,6 +277,71 @@ test('inspect mode picks the node clicked in a sandboxed iframe, as in Chrome', 
   assert.equal(expected.localName, 'p');
 });
 
+// Inspect mode goes on under the title bar, which only takes its tool's place: in the iframe too, it
+// picks no node till a persistent overlay's command picks the right tool again.
+test('inspect mode picks no node in a sandboxed iframe under the title bar, and does again once picked, as in Chrome', async () => {
+  const steps = async (side: MergedSide) => {
+    await side.send('Overlay.enable');
+    const contextId = await childContext(side);
+    const rect = async (expression: string, inChild: boolean) =>
+      JSON.parse(
+        String(
+          get(
+            get(
+              await side.send('Runtime.evaluate', {
+                expression: `JSON.stringify(${expression}.getBoundingClientRect())`,
+                returnByValue: true,
+                ...(inChild ? { contextId } : {}),
+              }),
+              'result'
+            ),
+            'value'
+          )
+        )
+      );
+    const frame = await rect("document.getElementById('child')", false);
+    const node = await rect("document.getElementById('target')", true);
+    const x = Math.round(frame.left + node.left + 5);
+    const y = Math.round(frame.top + node.top + 5);
+    /** Whether a click on the iframe's node asks for it. */
+    const click = async () => {
+      const before = (await side.events()).filter(e => e.method === 'Overlay.inspectNodeRequested').length;
+      for (const args of [
+        { expression: DRAWN, awaitPromise: true, contextId },
+        { expression: DRAWN, awaitPromise: true },
+      ])
+        await side.send('Runtime.evaluate', args);
+      const left = { button: 'left', clickCount: 1 };
+      for (const [type, extra] of [
+        ['mouseMoved', {}],
+        ['mousePressed', left],
+        ['mouseReleased', left],
+      ] as const)
+        await side.send('Input.dispatchMouseEvent', { type, x: x + 1, y, ...extra });
+      await side.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+      await new Promise(r => setTimeout(r, 500));
+      return (await side.events()).filter(e => e.method === 'Overlay.inspectNodeRequested').length > before;
+    };
+    const config = { showCSS: false, selectedPlatform: 'Windows', themeColor: '#1a73e8' };
+    await side.send('Overlay.setInspectMode', { mode: 'searchForNode', highlightConfig: {} });
+    const seen = [await click()];
+    await side.send('Overlay.setShowWindowControlsOverlay', { windowControlsOverlayConfig: config });
+    seen.push(await click());
+    await side.send('Overlay.setShowGridOverlays', { gridNodeHighlightConfigs: [] });
+    seen.push(await click());
+    await side.send('Overlay.setShowWindowControlsOverlay', {});
+    seen.push(await click());
+    await side.send('Overlay.setPausedInDebuggerMessage', {});
+    seen.push(await click());
+    await side.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} });
+    return seen;
+  };
+  const expected = await run(chromeSide, steps);
+  const actual = await run(ours, steps);
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(expected, [true, false, true, false, true]);
+});
+
 /** The page with a container of each persistent overlay in its sandboxed iframe (sandboxed-overlays.html). */
 const OVERLAYS: MergedOptions = { child: 'sandboxed-overlays.html', viewport: { width: 800, height: 500 } };
 const chromeOverlays = (e: Env) => chromeSide(e, OVERLAYS);

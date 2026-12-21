@@ -359,36 +359,6 @@ function labelOf(described: unknown): string {
 }
 
 /**
- * Shows the viewport size in the top right corner for a moment after each resize, like Chrome,
- * whose size label takes the place of the inspect tool (`onShow`).
- */
-function viewportSizeOnResize(onShow: () => void) {
-  const label = new OwnLayer(
-    'viewport-size',
-    RANK.viewportSize,
-    `all:initial!important;position:fixed!important;inset:0 0 auto auto!important;margin:0!important;border:0!important;
-    overflow:visible!important;z-index:${Z_INDEX}!important;pointer-events:none!important;padding:2px 6px!important;
-    background:rgba(255,255,255,.85)!important;color:#222!important;font:11px/16px system-ui,sans-serif!important;
-    border-radius:0 0 0 2px!important;width:auto!important;height:auto!important`
-  );
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const onResize = () => {
-    onShow();
-    label.show().textContent = `${innerWidth}px × ${innerHeight}px`;
-    clearTimeout(timer);
-    timer = setTimeout(() => label.remove(), 1000);
-  };
-  return (show: boolean) => {
-    if (show) listenNative(globalThis, 'resize', onResize);
-    else {
-      unlistenNative(globalThis, 'resize', onResize);
-      clearTimeout(timer);
-      label.remove();
-    }
-  };
-}
-
-/**
  * A merged sandboxed iframe's agent inspects its own document, which this page's input does not
  * reach, and hides what it highlighted; its nodes' highlights are drawn here (`highlightMerged`).
  */
@@ -464,6 +434,15 @@ export function registerOverlay(
   );
   // Drawn again on resizes, as Chrome's overlay is, for the package's canvas to take the new size.
   let windowControlsCalls: DrawCall[] = [];
+  // The viewport size, for a second after each resize: like Chrome's (ShowViewSizeTool), an
+  // inspect tool of its own, on a page of its own, which draws nothing else.
+  const viewSize = new OverlayDrawing(
+    loadInspectorOverlay,
+    Z_INDEX,
+    'overlay-viewport-size',
+    RANK.viewportSize,
+    'viewportSize'
+  );
   /** Bumped by every inspect tool a command installs, as the highlighter's generation. */
   let toolGeneration = 0;
   /**
@@ -472,16 +451,17 @@ export function registerOverlay(
    * hinge and the cutout; what that page cannot draw is not seen (measured in Chrome 159): the
    * persistent overlays need a tool that draws them (theirs, highlightNode's, inspect mode's), the
    * hinge and the cutout the highlight's page, and the title bar its page, where it stays, once
-   * hidden, while the hinge or the cutout keeps the overlay up.
+   * hidden, while the hinge or the cutout keeps the overlay up. Only inspect mode's tool takes the
+   * page's input (`startInspect`); a highlight's goes once the mouse moves (`hideOnMouseMove`).
    */
-  let tool: 'none' | 'persistent' | 'highlight' | 'quad' | 'search' | 'windowControls' = 'none';
-  let overlayPage: 'highlight' | 'persistent' | 'windowControls' | 'other' = 'highlight';
+  let tool: 'none' | 'persistent' | 'highlight' | 'quad' | 'search' | 'windowControls' | 'viewSize' = 'none';
+  let overlayPage: 'highlight' | 'persistent' | 'windowControls' | 'viewportSize' = 'highlight';
   let enabled = false;
   const redrawWindowControls = () => windowControls.draw(windowControlsCalls);
   /** Shows what the tool and the overlay page draw. */
   const applyTool = () => {
-    // The pages measured: the persistent overlays' and the title bar's draw no hinge nor cutout.
-    const device = overlayPage !== 'persistent' && overlayPage !== 'windowControls';
+    // The pages measured: only the highlight's draws the hinge and the cutout.
+    const device = overlayPage === 'highlight';
     overlayTools.show(['persistent', 'highlight', 'search'].includes(tool), device);
     const titleBar =
       overlayPage === 'windowControls' && (tool === 'windowControls' || overlayTools.hasDevice())
@@ -490,27 +470,39 @@ export function registerOverlay(
     if (titleBar.length) listenNative(globalThis, 'resize', redrawWindowControls);
     else unlistenNative(globalThis, 'resize', redrawWindowControls);
     windowControls.draw(titleBar);
+    viewSize.draw(tool === 'viewSize' ? [['drawViewSize', '']] : []);
+    listenHideOnMouseMove(tool === 'highlight');
   };
   /** Installs a tool (SetInspectTool), none until Overlay.enable. */
   const setTool = (next: typeof tool) => {
     toolGeneration++;
     tool = enabled ? next : 'none';
-    if (tool !== 'none') overlayPage = tool === 'persistent' || tool === 'windowControls' ? tool : 'highlight';
+    if (tool !== 'none')
+      overlayPage =
+        tool === 'persistent' || tool === 'windowControls' ? tool : tool === 'viewSize' ? 'viewportSize' : 'highlight';
     applyTool();
   };
-  /** Chrome's PickTheRightTool: inspect mode's, else the persistent overlays' if any, else none. */
-  const pickTool = () => setTool(stopInspect ? 'search' : overlayTools.hasLists() ? 'persistent' : 'none');
-  /** The viewport size's label, another page of Chrome's overlay, takes the title bar away. */
-  const endWindowControls = () => {
-    if (overlayPage !== 'windowControls') return;
-    overlayPage = 'other';
-    if (tool === 'windowControls') tool = 'none';
-    applyTool();
+  /**
+   * Chrome's PickTheRightTool: inspect mode's, else the persistent overlays' if any, else none.
+   * Merged sandboxed iframes' agents left without a tool by the title bar pick theirs too.
+   */
+  const pickTool = () => {
+    setTool(stopInspect ? 'search' : overlayTools.hasLists() ? 'persistent' : 'none');
+    if (!mergedUntooled) return;
+    mergedUntooled = false;
+    const client = mergedFrames.forSession(session);
+    // setPausedInDebuggerMessage only picks, there as here.
+    for (const [ns] of mergedFrames.frames())
+      client.ask(ns, 'Overlay.setPausedInDebuggerMessage', {}, FAN_OUT_TIMEOUT).catch(() => {});
   };
+  /** Whether the title bar's command, fanned out, left the merged sandboxed iframes' agents without a tool. */
+  let mergedUntooled = false;
   session.onReset(() => {
     tool = 'none';
     overlayPage = 'highlight';
     windowControlsCalls = [];
+    mergedUntooled = false;
+    clearTimeout(viewSizeTimer);
     applyTool();
   });
   // Kept while an element is highlighted, drawn empty for one with no grid or flex parts.
@@ -525,7 +517,27 @@ export function registerOverlay(
     hover: (el, config) => hoverCalls(ctx, el, config),
   });
   let stopInspect: (() => void) | null = null;
-  const showViewportSize = viewportSizeOnResize(endWindowControls);
+  /**
+   * The viewport size's tool on each resize, as Chrome's, once enabled; inspect mode's or the
+   * persistent overlays' picked again a second after the last one, whatever came meanwhile.
+   */
+  let viewSizeTimer: ReturnType<typeof setTimeout> | undefined;
+  // Each takes a highlight's place, as any tool picked or installed does.
+  const onResize = () => {
+    if (!enabled) return;
+    highlighter.hide();
+    setTool('viewSize');
+    clearTimeout(viewSizeTimer);
+    viewSizeTimer = setTimeout(() => {
+      highlighter.hide();
+      pickTool();
+    }, 1000);
+  };
+  const showViewSizeOnResize = (show: boolean) => {
+    if (show) listenNative(globalThis, 'resize', onResize);
+    else unlistenNative(globalThis, 'resize', onResize);
+  };
+  session.onReset(() => showViewSizeOnResize(false));
   const showLayoutShifts = layoutShiftRegions(Z_INDEX);
   session.onReset(() => showLayoutShifts(false));
   const showFpsMeter = fpsMeter(Z_INDEX);
@@ -561,8 +573,46 @@ export function registerOverlay(
     return el && !closestOwn(el) ? el : null;
   }
 
+  /** A pointer move taken by the highlight's tool, which inspect mode's, picked by it, does not see. */
+  const movedAway = new WeakSet<Event>();
+  /**
+   * Like Chrome's NodeHighlightTool (HideOnMouseMove): a mouse move over the page, which goes on to
+   * the page, ends the highlight and picks the right tool, inspect mode's included.
+   */
+  const hideOnMove = (event: Event) => {
+    if (tool !== 'highlight' || !targetOf(event)) return;
+    movedAway.add(event);
+    highlighter.hide();
+    pickTool();
+  };
+  let stopHideOnMove: (() => void) | null = null;
+  function listenHideOnMouseMove(on: boolean) {
+    if (!on) {
+      stopHideOnMove?.();
+      stopHideOnMove = null;
+      return;
+    }
+    if (stopHideOnMove) return;
+    const listening = new AbortController();
+    const listen = ({ window: win }: Frame) =>
+      listenNative(win, 'pointermove', hideOnMove, { capture: true, signal: listening.signal });
+    const unwatch = ctx.frames.onChange(({ type, frame }) => {
+      if (type !== 'detached') listen(frame);
+    });
+    for (const frame of ctx.frames) listen(frame);
+    stopHideOnMove = () => {
+      unwatch();
+      listening.abort();
+    };
+  }
+
+  /**
+   * Inspect mode: its listeners stay till it ends, but take the input only while its tool is the
+   * one installed (SearchingForNodeTool), not while another took its place or before Overlay.enable.
+   */
   function startInspect(config: Protocol.Overlay.HighlightConfig) {
     stopInspect?.();
+    const inspecting = (event: Event) => tool === 'search' && !movedAway.has(event) && targetOf(event);
     let hovered: Element | null = null;
     let next: Element | null = null;
     let cancelFrame: (() => void) | null = null;
@@ -574,7 +624,7 @@ export function registerOverlay(
     const onFrame = () => {
       cancelFrame = null;
       const el = next;
-      if (!el || (el === hovered && highlighter.showing(el))) return;
+      if (tool !== 'search' || !el || (el === hovered && highlighter.showing(el))) return;
       // Over a merged sandboxed iframe's content (its border at most reaches this page): its agent,
       // in inspect mode too (fanned out), highlights and requests its own node there.
       if (childTargets.linkOf(el)?.merged) {
@@ -590,7 +640,7 @@ export function registerOverlay(
       if (nodeId !== undefined) session.emit('Overlay.nodeHighlightRequested', { nodeId });
     };
     const swallow = (event: Event) => {
-      if (!targetOf(event)) return;
+      if (!inspecting(event)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     };
@@ -598,14 +648,14 @@ export function registerOverlay(
     // session in inspect mode (started later) sees it. A cross-origin iframe's content sends this
     // window nothing, so Chrome's exception for out-of-process frames has nothing to apply to.
     const onMove = (event: Event) => {
-      const el = targetOf(event);
+      const el = inspecting(event);
       if (!el) return;
       swallow(event);
       next = el;
       cancelFrame ??= nextFrame(onFrame);
     };
     const onClick = (event: Event) => {
-      const el = targetOf(event);
+      const el = inspecting(event);
       if (!el) return;
       swallow(event);
       cancel();
@@ -761,7 +811,8 @@ export function registerOverlay(
       enabled = false;
       stopInspect?.();
       highlighter.hide();
-      showViewportSize(false);
+      showViewSizeOnResize(false);
+      clearTimeout(viewSizeTimer);
       // Chrome puts the layer tree's debug state back as it was before the agent.
       showLayoutShifts(false);
       showFpsMeter(false);
@@ -818,8 +869,9 @@ export function registerOverlay(
     setShowScrollBottleneckRects: (params: Protocol.Overlay.SetShowScrollBottleneckRectsRequest) =>
       showScrollBottlenecks(bool(params, 'show')),
 
+    /** Only says whether resizes show it: one shown is picked away a second after, as in Chrome. */
     setShowViewportSizeOnResize: (params: Protocol.Overlay.SetShowViewportSizeOnResizeRequest) =>
-      showViewportSize(params.show),
+      showViewSizeOnResize(params.show),
 
     highlightNode(params: Protocol.Overlay.HighlightNodeRequest) {
       mandatory(params, 'highlightConfig');
@@ -871,17 +923,19 @@ export function registerOverlay(
     /**
      * A fake title bar with the platform's window buttons, drawn by Chrome's overlay code; the
      * frontend itself rewrites the page's env(titlebar-area-*) fallbacks. Like any of Chrome's
-     * inspect tools, showing or hiding it ends the highlight and inspect mode.
+     * inspect tools, showing it takes the highlight's or inspect mode's place, hiding it leaves no
+     * tool; inspect mode itself goes on, its tool picked again by the next command that picks.
      */
     setShowWindowControlsOverlay(params: Protocol.Overlay.SetShowWindowControlsOverlayRequest) {
       const config = params.windowControlsOverlayConfig;
       // Given, null included, it is checked as Chrome deserializes it.
       if (config !== undefined) deserialize(config, WINDOW_CONTROLS, 'windowControlsOverlayConfig');
-      stopInspect?.();
       highlighter.hide();
-      // A merged sandboxed iframe's agent gets it to end its inspect mode and highlight: the title
-      // bar is the page's, drawn there once.
-      if (childTargets.parentMerged) return;
+      // A merged sandboxed iframe's agent gets it too, which leaves it without a tool (no inspect
+      // mode's, no highlight) till the page's next pick tells it to pick; the title bar is the
+      // page's, drawn there once.
+      if (childTargets.parentMerged) return void setTool('none');
+      mergedUntooled = true;
       // Hidden, it stays on its page while the hinge or the cutout keeps the overlay up.
       if (!config || !enabled) setTool('none');
       if (!config) return;

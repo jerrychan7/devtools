@@ -490,3 +490,79 @@ test('before Overlay.enable the persistent overlays wait and the title bar is re
   ];
   assert.deepEqual(await stepsAgainstChrome(steps), []);
 });
+
+// The viewport size's label is an inspect tool of its own (ShowViewSizeTool), on a page of its own:
+// for the second it shows, no persistent overlay, hinge nor highlight; then the right tool is picked
+// (the persistent overlays', the hinge gone with the highlight's page). Before Overlay.enable no
+// label. A highlight goes once the mouse moves over the page (NodeHighlightTool's HideOnMouseMove).
+test('the viewport size and a mouse move take the other overlays away, as in Chrome', async () => {
+  await t.page.evaluate(() =>
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<div id=grid style="display:grid;grid-template-columns:40px 40px;width:120px;height:60px;position:absolute;left:300px;top:150px"><i></i><i></i></div>'
+    )
+  );
+  let height = 400;
+  const resize = async () => {
+    const resized = t.page.evaluate(() => new Promise(r => addEventListener('resize', r, { once: true })));
+    await t.page.setViewport({ width: 600, height: ++height, deviceScaleFactor: 1 });
+    await resized;
+  };
+  const settle = async (ms = 0) => {
+    await new Promise(r => setTimeout(r, ms));
+    for (let i = 0; i < 10; i++) await frames();
+  };
+  try {
+    const seen: Pixels[][] = [];
+    for (const side of [t.chrome, t.ours]) {
+      const shots: Pixels[] = [];
+      height = 400;
+      const { root } = await side.send('DOM.getDocument', { depth: -1 });
+      const id = async (selector: string) =>
+        (await side.send('DOM.querySelector', { nodeId: root.nodeId, selector })).nodeId;
+      const box = await id('#box');
+      await showGrid(side, await id('#grid'));
+      await hinge({ rect: { x: 10, y: 10, width: 40, height: 200 } })(side);
+      await side.send('Overlay.highlightNode', { nodeId: box, highlightConfig: { contentColor: BLUE } });
+      await side.send('Overlay.setShowViewportSizeOnResize', { show: true });
+      await resize();
+      await settle(200);
+      shots.push(await shot());
+      await settle(1300);
+      shots.push(await shot());
+      // Before Overlay.enable: no label.
+      await side.send('Overlay.disable');
+      await side.send('Overlay.setShowViewportSizeOnResize', { show: true });
+      await resize();
+      await settle(200);
+      shots.push(await shot());
+      await side.send('Overlay.enable');
+      await settle(1300);
+      // A highlight, and a mouse move over the page.
+      await t.page.mouse.move(590, 390);
+      await side.send('Overlay.highlightNode', { nodeId: box, highlightConfig: { contentColor: BLUE } });
+      await settle();
+      shots.push(await shot());
+      await t.page.mouse.move(580, 380);
+      await settle();
+      shots.push(await shot());
+      await side.send('Overlay.setShowViewportSizeOnResize', { show: false });
+      await hinge()(side);
+      await showGrid(side);
+      await side.send('Overlay.hideHighlight');
+      await t.page.setViewport({ width: 600, height: 400, deviceScaleFactor: 1 });
+      await settle(1300);
+      seen.push(shots);
+    }
+    const [chrome = [], ours = []] = seen;
+    const missed = chrome.flatMap((c, i) => {
+      const o = ours[i];
+      const n = o ? mismatches(c, o, { x: 0, y: 0, width: c.width, height: c.height }, 64) : -1;
+      return n ? [`shot ${i + 1}: ${n}`] : [];
+    });
+    assert.deepEqual(missed, []);
+  } finally {
+    await t.page.evaluate(() => document.getElementById('grid')?.remove());
+    await t.page.setViewport({ width: 600, height: 400, deviceScaleFactor: 1 });
+  }
+});
