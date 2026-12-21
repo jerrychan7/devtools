@@ -16,7 +16,7 @@ let t: TestPage;
 setUpAndTearDown(
   async () => {
     env = await launch();
-    t = await openPage(env, ['Overlay.inspectNodeRequested']);
+    t = await openPage(env, ['Overlay.inspectNodeRequested'], undefined, { testBundle: true });
     await t.page.setViewport({ width: 800, height: 600 });
     // A rotated iframe, scrolled inside.
     await t.page.evaluate(
@@ -60,23 +60,17 @@ async function nodeIn(side: Side, id: string): Promise<DomNode> {
   return node;
 }
 
-/** The polygons (or rectangles) of our highlight, as viewport quads. */
-const drawnQuads = () =>
-  t.page.evaluate(() =>
-    Array.from(
-      [
-        ...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ??
-          []),
-      ] as HTMLElement[],
-      d => {
-        const r = d.getBoundingClientRect();
-        const points = d.querySelector('polygon')?.getAttribute('points');
-        return points
-          ? points.split(/[ ,]/).map((n, i) => Number(n) + (i % 2 ? r.top : r.left))
-          : [r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom];
-      }
-    )
-  );
+/** The quads of our highlight's boxes, margin first, as its drawHighlight call gives them. */
+const drawnQuads = async () => {
+  let paths: { path: unknown[] }[] | undefined;
+  // Drawn once inspector-overlay.js is loaded.
+  for (let i = 0; i < 100 && !paths; i++) {
+    const calls = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
+    paths = (calls.find(c => c[0] === 'drawHighlight')?.[1] as { paths?: { path: unknown[] }[] } | undefined)?.paths;
+    if (!paths) await t.page.evaluate(() => new Promise(r => requestAnimationFrame(r)));
+  }
+  return (paths ?? []).map(p => p.path.filter((v): v is number => typeof v === 'number')).reverse();
+};
 
 const close = (ours: number[], chrome: number[], what: string) => {
   assert.equal(ours.length, chrome.length, what);

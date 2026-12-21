@@ -5,7 +5,6 @@
   "domains/network/frames.ts": 1,
   "domains/network/network.ts": 3,
   "domains/overlay/drawing.ts": 2,
-  "domains/overlay/overlay.ts": 4,
   "domains/page/render.ts": 4,
   "domains/page/screencast.ts": 1,
   "domains/page/screenshot.ts": 1,

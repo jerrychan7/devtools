@@ -10,7 +10,7 @@ let t: TestPage;
 setUpAndTearDown(
   async () => {
     env = await launch();
-    t = await openPage(env, []);
+    t = await openPage(env, [], undefined, { testBundle: true });
     await t.page.evaluate(() => {
       document.body.insertAdjacentHTML(
         'beforeend',
@@ -347,6 +347,7 @@ test('the window controls overlay ends the highlight, as Chrome does', async () 
       height: 50,
       color: { r: 0, g: 255, b: 0 },
     });
+    for (let i = 0; i < 100 && !(await highlightBoxes()).length; i++) await frames();
     assert.notDeepEqual(await highlightBoxes(), []);
     await t.ours.send('Overlay.setShowWindowControlsOverlay', config ? { windowControlsOverlayConfig: config } : {});
     assert.deepEqual(await highlightBoxes(), []);
@@ -363,13 +364,17 @@ async function highlightLeft(side: Side, run: (side: Side) => Promise<unknown>):
     nodeId: await nodeId(side, '#iso'),
     highlightConfig: { contentColor: color },
   });
-  await frames();
+  const box = await t.page.evaluate(() => document.querySelector('#iso')?.getBoundingClientRect().toJSON());
+  const shown = async () => {
+    const pixels = decodePng(new Uint8Array(await t.page.screenshot({ type: 'png' })));
+    const at = (Math.round((box?.top ?? 0) + 20) * pixels.width + Math.round((box?.left ?? 0) + 20)) * 4;
+    return Array.from(pixels.data.slice(at, at + 3)).join() === '250,200,0';
+  };
+  // Ours draws once inspector-overlay.js is loaded.
+  for (let i = 0; i < 50 && !(await shown()); i++) await frames();
   await run(side);
   await frames();
-  const box = await t.page.evaluate(() => document.querySelector('#iso')?.getBoundingClientRect().toJSON());
-  const pixels = decodePng(new Uint8Array(await t.page.screenshot({ type: 'png' })));
-  const at = (Math.round((box?.top ?? 0) + 20) * pixels.width + Math.round((box?.left ?? 0) + 20)) * 4;
-  const left = Array.from(pixels.data.slice(at, at + 3)).join() === '250,200,0';
+  const left = await shown();
   await side.send('Overlay.hideHighlight');
   return left;
 }
@@ -421,19 +426,10 @@ test('the persistent overlays end the highlight, as Chrome does, and the hinge a
   assert.equal(chrome['setShowHinge'], true);
 });
 
-/** Boxes drawn by highlightNode. */
-const highlightBoxes = () =>
-  t.page.evaluate(() =>
-    Array.from(
-      [
-        ...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ??
-          []),
-      ],
-      d => {
-        const r = d.getBoundingClientRect();
-        return [r.left, r.top, r.width, r.height];
-      }
-    )
+/** The highlight's drawHighlight calls drawn. */
+const highlightBoxes = async () =>
+  (await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls())).filter(
+    c => c[0] === 'drawHighlight'
   );
 
 test('disable removes the overlays', async () => {

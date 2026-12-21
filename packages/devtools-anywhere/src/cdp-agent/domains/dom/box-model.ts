@@ -257,6 +257,16 @@ function reportedFrameToTop(doc: Document): DOMMatrix | null {
  * one box) nor display: contents.
  */
 function textQuads(text: Text, united = false): Quad[] {
+  const { boxes, m } = textBoxes(text);
+  const all = united && boxes.length ? [unite(boxes)] : boxes;
+  return m ? all.map(b => mapQuad(m, b)) : all.map(quad);
+}
+
+/**
+ * A text node's line boxes as {@link textQuads} finds them: in the coordinates of the box they are
+ * laid out in, with `m` mapping those to its document's viewport, when that box is transformed.
+ */
+function textBoxes(text: Text): { boxes: Box[]; m: DOMMatrix | null } {
   const range = documentOf(text).createRange();
   range.selectNodeContents(text);
   const rects = Array.from(range.getClientRects());
@@ -265,9 +275,36 @@ function textQuads(text: Text, united = false): Quad[] {
   while (box && (isInlineBox(box) || styleOf(box).display === 'contents')) box = flatParent(box);
   const layout = rects.length && box ? transformedLayout(box, box.getBoundingClientRect()) : null;
   const local = layout && box && (unmapRects(layout.m, rects) ?? untransformedBoxes(box, () => range.getClientRects()));
-  const boxes: Box[] = layout && local ? local : rects;
-  const all = united && boxes.length ? [unite(boxes)] : boxes;
-  return layout && local ? all.map(b => mapQuad(layout.m, b)) : all.map(quad);
+  return layout && local ? { boxes: local, m: layout.m } : { boxes: rects, m: null };
+}
+
+/**
+ * Where the overlay draws a text node's highlight (Blink's VisualOverflowRect of its LayoutText,
+ * measured to be the union of its line boxes): that union in the top viewport as the iframes show
+ * it, and its untransformed size; null for text with no line box.
+ */
+export function textHighlightBox(text: Text): { quad: Quad; width: number; height: number } | null {
+  const { boxes, m } = textBoxes(text);
+  if (!boxes.length) return null;
+  const united = unite(boxes);
+  const q = m ? mapQuad(m, united) : quad(united);
+  const top = frameToTop(documentOf(text));
+  return {
+    quad: top ? mapPoints(top, q) : q,
+    width: united.right - united.left,
+    height: united.bottom - united.top,
+  };
+}
+
+/**
+ * The quads Chrome's highlight gives an SVG element that is not an outermost <svg> (BuildSVGQuads):
+ * its own, as DOM.getContentQuads has them, but where the iframes show it. None for any other.
+ */
+export function svgHighlightQuads(el: Element): Quad[] | null {
+  if (!svgLayout(el)) return null;
+  const top = frameToTop(documentOf(el));
+  const quads = ownQuads(el);
+  return top ? quads.map(q => mapPoints(top, q)) : quads;
 }
 
 const unite = (boxes: Box[]): Box => ({

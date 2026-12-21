@@ -2,11 +2,11 @@ import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
 import { closestOwn } from '../../core/nodes/nodes';
 import type { Frame } from '../../core/frames/frames';
-import { mapPoints, ownerContentToTop, parentFrameDocument } from '../../core/frames/geometry';
+import { ownerContentToTop, parentFrameDocument } from '../../core/frames/geometry';
 import { childTargets } from '../../core/frames/child-targets';
 import { FAN_OUT_TIMEOUT, mergedFrames, ownerOfId } from '../../core/frames/merged-frames';
-import { documentOf, isElement, isFrameOwner, isNode, realmOf } from '../../core/realm';
-import { boxModel, resolveNode } from '../dom/dom';
+import { documentOf, isElement, isFrameOwner, isNode, isText, realmOf } from '../../core/realm';
+import { resolveNode } from '../dom/dom';
 import { CdpError } from '../../core/session';
 import { listenNative, nextFrame, unlistenNative } from '../../core/natives';
 import { walkFrameOwners } from '../../core/frames/frames';
@@ -23,13 +23,14 @@ import { bool, deserialize, mandatory, type Shape } from './params';
 import { layoutShiftRegions, layoutShiftsObservable } from './hud/layout-shifts';
 import { fpsMeter } from './hud/fps-meter';
 import { scrollBottleneckRects } from './hud/scroll-bottlenecks';
-import { frameAccessibility, frameHighlightCall, type FrameHighlight } from './highlights/frame';
+import { frameAccessibility, frameConfig, type FrameAccessibility, type FrameHighlight } from './highlights/frame';
 import type { AccessibilityLoader } from '../accessibility/accessibility';
-import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
+import { RANK } from '../../core/top-layer';
 import { containerQueryHighlight } from './highlights/container-query';
 import { gridHighlight } from './highlights/grid';
 import { laysOutItems } from './highlights/common';
-import { flexHighlightCall } from './highlights/flex-highlight';
+import { flexHighlight, flexItemHighlight } from './highlights/flex';
+import { nodeHighlightCall, quadEntry, quadHighlightCall, visibleNode, type Parts } from './highlights/node';
 
 /**
  * The overlay's z-index: the highest there is. Where popovers are missing, <devtools-anywhere>
@@ -38,44 +39,38 @@ import { flexHighlightCall } from './highlights/flex-highlight';
  */
 const Z_INDEX = typeof HTMLElement.prototype.showPopover === 'function' ? 2147483647 : 2147483646;
 
-/** Axis-aligned bounds of a CDP quad (x1 y1 … x4 y4, clockwise from the top left). */
-function bounds(quad: number[]) {
-  const xs = quad.filter((_, i) => i % 2 === 0);
-  const ys = quad.filter((_, i) => i % 2 === 1);
-  return {
-    left: Math.min(...xs),
-    top: Math.min(...ys),
-    right: Math.max(...xs),
-    bottom: Math.max(...ys),
-  };
-}
-
-/** Whether a quad is an axis-aligned rectangle. */
-function isRect(quad: number[]) {
-  const [x1, y1, x2, y2, x3, y3, x4, y4] = quad;
-  return x1 === x4 && x2 === x3 && y1 === y2 && y3 === y4;
-}
-
-type RGBA = Protocol.DOM.RGBA;
-
 /** A highlight's config; highlightFrame's, which Chrome's overlay code draws alone, has `frame`. */
 type Config = Protocol.Overlay.HighlightConfig & {
   frame?: FrameHighlight;
 };
 
-const color = (c: RGBA | undefined, fallback: string) => (c ? `rgba(${c.r},${c.g},${c.b},${c.a ?? 1})` : fallback);
+/** What a node's highlight draws: the node, its config, and the selector whose matches go with it. */
+interface NodeTarget {
+  node: Element | Text;
+  config: Config;
+  selector: string | undefined;
+  /** Whether its label is drawn: not while inspect mode's hover holds Ctrl or Cmd (omit_tooltip_). */
+  info: boolean;
+}
 
-/** Draws highlights in a fixed, click-through layer that the DOM domain hides from the page tree. */
+/**
+ * The highlight's tool: draws with Chrome's overlay code in the highlight's drawing layer what
+ * `compose` makes of a node (Blink's InspectorHighlight), or a quad, or a merged iframe's node;
+ * a node's again when the page scrolls or the viewport changes, like Chrome.
+ */
 class Highlighter {
-  private readonly layer = new OwnLayer('overlay', RANK.highlight, LAYER_STYLE(Z_INDEX));
-  /** Draws the highlighted element's grid, if its config asks for one (none for null). */
-  private readonly grid: (el: Element | null, config: Config) => void;
+  private readonly drawing: OverlayDrawing;
+  /** The calls of a node's highlight; `redraw` asks for them again once more of their data is in. */
+  private readonly compose: (target: NodeTarget, redraw: () => void) => DrawCall[];
 
-  constructor(grid: (el: Element | null, config: Config) => void) {
-    this.grid = grid;
+  constructor(drawing: OverlayDrawing, compose: (target: NodeTarget, redraw: () => void) => DrawCall[]) {
+    this.drawing = drawing;
+    this.compose = compose;
   }
-  /** The highlighted element, redrawn when the page scrolls or the viewport changes, like Chrome. */
-  private current: { el: Element; config: Config } | null = null;
+  /** The highlighted node. */
+  private current: NodeTarget | null = null;
+  /** Whether something is drawn. */
+  private shownNow = false;
   private tracking: AbortController | null = null;
   private cancelFrame: (() => void) | null = null;
   private drawn = 0;
@@ -86,10 +81,6 @@ class Highlighter {
    */
   get generation(): number {
     return this.drawn;
-  }
-
-  private ensureLayer(): HTMLDivElement {
-    return this.layer.show();
   }
 
   /**
@@ -135,9 +126,7 @@ class Highlighter {
     const claimed = this.claimed;
     if (claimed?.generation !== this.drawn || claimed.before !== shownSince) return;
     claimed.passedOver = true;
-    this.untrack();
-    this.layer.remove();
-    this.grid(null, {});
+    this.erase();
   }
 
   /**
@@ -155,29 +144,29 @@ class Highlighter {
     this.stands.set(generation, claimed.before);
   }
 
-  /** Clips the highlight's boxes to `path` (a CSS clip-path, '' for none): isolation's holes. */
-  clip(path: string) {
-    this.layer.clip(path);
-  }
-
   hide() {
     this.drawn++;
+    this.erase();
+  }
+
+  /** Takes what is drawn away. */
+  private erase() {
     this.untrack();
-    this.layer.remove();
-    this.grid(null, {});
+    this.shownNow = false;
+    this.drawing.draw([]);
   }
 
   /** Whether `el` is highlighted right now. */
   showing(el: Element): boolean {
-    return this.current?.el === el && this.layer.shown;
+    return this.current?.node === el && this.shownNow;
   }
 
-  /** Highlights an element's margin, border, padding and content boxes, with a size label. */
-  element(el: Element, config: Config = {}, bump = true) {
+  /** Highlights a node, and the matches of `selector` (highlightNode's), with their labels. */
+  element(node: Element | Text, config: Config = {}, bump = true, selector?: string, info = true) {
     if (bump) this.drawn++;
-    if (this.current?.el !== el || !this.tracking) this.track(el);
-    this.current = { el, config };
-    this.draw(el, config);
+    if (this.current?.node !== node || !this.tracking) this.track(node);
+    this.current = { node, config, selector, info };
+    this.draw(this.current);
   }
 
   /** Redraws at most once per frame. */
@@ -185,11 +174,11 @@ class Highlighter {
     if (this.cancelFrame) return;
     this.cancelFrame = nextFrame(() => {
       this.cancelFrame = null;
-      if (this.current?.el.isConnected) this.draw(this.current.el, this.current.config);
+      if (this.current?.node.isConnected) this.draw(this.current);
     });
   };
 
-  private track(el: Element) {
+  private track(node: Element | Text) {
     if (this.tracking) this.tracking.abort();
     this.tracking = new AbortController();
     const options = {
@@ -197,9 +186,9 @@ class Highlighter {
       passive: true,
       signal: this.tracking.signal,
     };
-    // Scrolling in the iframes holding the element moves it too, and does not reach the top window.
+    // Scrolling in the iframes holding the node moves it too, and does not reach the top window.
     for (
-      let doc = documentOf(el), parent = parentFrameDocument(doc);
+      let doc = documentOf(node), parent = parentFrameDocument(doc);
       parent;
       doc = parent, parent = parentFrameDocument(doc)
     )
@@ -222,110 +211,28 @@ class Highlighter {
     this.cancelFrame = null;
   }
 
-  private draw(el: Element, config: Config) {
-    // A frame's highlight is the drawing layer's alone.
-    if (config.frame) {
-      this.layer.remove();
-      this.grid(el, config);
-      return;
-    }
-    const id = el.id ? `#${el.id}` : '';
-    const cls = el.classList.length ? '.' + Array.from(el.classList).join('.') : '';
-    this.paint(boxModel(el), config, `${el.localName}${id}${cls}`);
-    this.grid(el, config);
+  private draw(target: NodeTarget) {
+    this.shownNow = true;
+    // Kept while a node is highlighted, though drawn empty: not loaded anew each hover.
+    this.drawing.draw(this.compose(target, this.redraw), true);
   }
 
   /**
-   * Highlights an element out of reach, a merged sandboxed iframe's, by its box model as its
-   * agent reports it, mapped into the top viewport (`m`); `name` is its label's selector.
-   * Drawn in the generation {@link claim}ed for its command.
+   * Draws a merged sandboxed iframe's node, out of reach: its calls as its agent made them, mapped
+   * into the top viewport. Drawn in the generation {@link claim}ed for its command.
    */
-  remote(model: Protocol.DOM.BoxModel, m: DOMMatrixReadOnly, config: Config, name: string) {
-    // Its grid, flex and container parts are the caller's to draw, in place of the last ones.
+  remote(calls: DrawCall[]) {
     this.untrack();
-    const map = (q: number[]) => mapPoints(m, q);
-    this.paint(
-      {
-        ...model,
-        margin: map(model.margin),
-        border: map(model.border),
-        padding: map(model.padding),
-        content: map(model.content),
-      },
-      config,
-      name
-    );
+    this.shownNow = true;
+    this.drawing.draw(calls, true);
   }
 
-  private paint(model: Protocol.DOM.BoxModel, config: Config, name: string) {
-    const layer = this.ensureLayer();
-    layer.replaceChildren();
-    // Like Chrome, a box whose color is not given is not filled (InspectorHighlightConfig's
-    // colors are transparent by default).
-    const boxes: [number[], string][] = [
-      [model.margin, color(config.marginColor, 'transparent')],
-      [model.border, color(config.borderColor, 'transparent')],
-      [model.padding, color(config.paddingColor, 'transparent')],
-      [model.content, color(config.contentColor, 'transparent')],
-    ];
-    for (const [q, fill] of boxes) layer.appendChild(this.quad(q, fill));
-
-    if (config.showInfo === true) {
-      const label = document.createElement('div');
-      label.textContent = `${name}  ${model.width} × ${model.height}`;
-      const border = bounds(model.border);
-      const top = border.top > 24 ? border.top - 22 : border.bottom + 2;
-      label.style.cssText = `position:absolute;left:${Math.max(border.left, 0)}px;top:${top}px;padding:2px 6px;
-        background:#fff;color:#222;font:11px/16px system-ui,sans-serif;border-radius:2px;
-        box-shadow:0 1px 4px rgba(0,0,0,.3);white-space:nowrap;max-width:90vw;overflow:hidden;text-overflow:ellipsis`;
-      layer.appendChild(label);
-    }
-  }
-
-  rect(x: number, y: number, width: number, height: number, fill: string, outline?: string) {
-    const div = document.createElement('div');
-    div.style.cssText = `position:absolute;left:${x}px;top:${y}px;width:${Math.max(width, 0)}px;height:${Math.max(height, 0)}px;background:${fill}`;
-    if (outline) div.style.outline = `1px solid ${outline}`;
-    return div;
-  }
-
-  /** Fills any quad: a rectangle, or else a polygon over its bounding rectangle, outlined like Chrome. */
-  quad(q: number[], fill: string, outline?: string) {
-    const { left, top, right, bottom } = bounds(q);
-    if (isRect(q)) return this.rect(left, top, right - left, bottom - top, fill, outline);
-    const div = this.rect(left, top, right - left, bottom - top, 'transparent');
-    const ns = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('width', String(right - left));
-    svg.setAttribute('height', String(bottom - top));
-    // Inline, so that the page's own rules for svg and polygon do not apply.
-    svg.style.cssText = `position:absolute;left:0;top:0;display:block;overflow:visible;margin:0;padding:0;border:0;
-      width:${right - left}px;height:${bottom - top}px;max-width:none;max-height:none;transform:none;opacity:1;visibility:visible`;
-    const polygon = document.createElementNS(ns, 'polygon');
-    const points: string[] = [];
-    for (let i = 0; i + 1 < q.length; i += 2) points.push(`${(q[i] ?? 0) - left},${(q[i + 1] ?? 0) - top}`);
-    polygon.setAttribute('points', points.join(' '));
-    polygon.style.cssText = `display:inline;transform:none;opacity:1;visibility:visible;stroke-dasharray:none;fill:${fill};
-      stroke:${outline || 'none'};stroke-width:1px`;
-    svg.appendChild(polygon);
-    div.appendChild(svg);
-    return div;
-  }
-
-  area(x: number, y: number, width: number, height: number, fill: string, outline?: string) {
+  /** Draws highlightRect's or highlightQuad's quad. */
+  quad(call: DrawCall) {
     this.drawn++;
     this.untrack();
-    this.grid(null, {});
-    const layer = this.ensureLayer();
-    layer.replaceChildren(this.rect(x, y, width, height, fill, outline));
-  }
-
-  areaQuad(q: number[], fill: string, outline?: string) {
-    this.drawn++;
-    this.untrack();
-    this.grid(null, {});
-    const layer = this.ensureLayer();
-    layer.replaceChildren(this.quad(q, fill, outline));
+    this.shownNow = true;
+    this.drawing.draw([call]);
   }
 }
 
@@ -334,28 +241,6 @@ const isQuad = (q: unknown): q is number[] => Array.isArray(q) && q.every(n => t
 function isBoxModel(value: unknown): value is Protocol.DOM.BoxModel {
   if (typeof value !== 'object' || value === null) return false;
   return ['margin', 'border', 'padding', 'content'].every(key => isQuad(Reflect.get(value, key)));
-}
-
-/** A described node's label selector (`p#id.a.b`), as Chrome's from the element itself. */
-function labelOf(described: unknown): string {
-  const node = typeof described === 'object' && described !== null ? Reflect.get(described, 'node') : undefined;
-  const name = typeof node === 'object' && node !== null ? Reflect.get(node, 'localName') : undefined;
-  const list = typeof node === 'object' && node !== null ? Reflect.get(node, 'attributes') : undefined;
-  const attributes: unknown[] = Array.isArray(list) ? list : [];
-  let id = '';
-  let cls = '';
-  for (let i = 0; i + 1 < attributes.length; i += 2) {
-    const value = attributes[i + 1];
-    if (typeof value !== 'string') continue;
-    if (attributes[i] === 'id' && value) id = `#${value}`;
-    if (attributes[i] === 'class')
-      cls = value
-        .split(/\s+/)
-        .filter(Boolean)
-        .map(c => `.${c}`)
-        .join('');
-  }
-  return `${typeof name === 'string' ? name : ''}${id}${cls}`;
 }
 
 /**
@@ -380,31 +265,91 @@ const WINDOW_CONTROLS: Shape = {
 };
 
 /**
- * The grid, flex and container parts of an element's highlight, as Chrome's: a grid container's grid
- * when the config asks for it (the deprecated cssGridColor first, as dashed lines of that color, else
- * gridHighlightConfig), a flex container's and item's parts, the container outline.
+ * The grid, flex and container parts of an element's highlight, as Blink adds them to it
+ * (AppendNodeHighlight): a grid container's grid when the config asks for it (the deprecated
+ * cssGridColor first, as dashed lines of that color, else gridHighlightConfig), a flex container's
+ * and a flex item's parts, the container outline. None for an element content-visibility skips.
  */
-function hoverCalls(ctx: Context, el: Element, config: Config): DrawCall[] {
+function highlightParts(ctx: Context, el: Element, config: Config): Parts {
   const legacy = config.cssGridColor;
   const grid =
     // An alpha left out is 1, as in Chrome: opaque black is a color.
     legacy && (legacy.r || legacy.g || legacy.b || (legacy.a ?? 1))
       ? { rowLineColor: legacy, columnLineColor: legacy, rowLineDash: true, columnLineDash: true }
       : config.gridHighlightConfig;
-  const calls: DrawCall[] = [];
+  const parts: Parts = {};
   // A fieldset gets the persistent grid overlay, not the hovered one (measured).
-  const highlight = grid && laysOutItems(el, 'hovered grid') ? gridHighlight(el, grid, ctx.declaredValue) : null;
-  // A flex container's and a flex item's parts, which Chrome's drawHighlight draws after the grid.
-  // With them the grid goes into the same call: drawHighlight clears what is under the element's
-  // content box first, a grid drawn before it included.
-  const flex = flexHighlightCall(el, config);
-  if (flex && highlight) Object.assign(flex[1] as object, { gridInfo: [highlight] });
-  else if (highlight) calls.push(['drawGridHighlight', highlight]);
-  if (flex) calls.push(flex);
+  const gridInfo = grid && laysOutItems(el, 'hovered grid') ? gridHighlight(el, grid, ctx.declaredValue) : null;
+  if (gridInfo) parts['gridInfo'] = [gridInfo];
+  const container = config.flexContainerHighlightConfig;
+  const flexInfo = container ? flexHighlight(el, container) : null;
+  if (flexInfo) parts['flexInfo'] = [flexInfo];
+  const item = config.flexItemHighlightConfig;
+  const flexItemInfo = item ? flexItemHighlight(el, item) : null;
+  if (flexItemInfo) parts['flexItemInfo'] = [flexItemInfo];
   // The container outline, which the Styles pane asks for on hovering a container link.
-  const container = config.containerQueryContainerHighlightConfig;
-  const outline = container ? containerQueryHighlight(el, container, ctx.containerQueries) : null;
-  if (outline) calls.push(['drawContainerQueryHighlight', outline]);
+  const query = config.containerQueryContainerHighlightConfig;
+  const outline = query ? containerQueryHighlight(el, query, ctx.containerQueries) : null;
+  if (outline) parts['containerQueryInfo'] = [outline];
+  return parts;
+}
+
+/**
+ * The calls of a node's highlight (NodeHighlightTool::Draw): the node's, with its label when `info`,
+ * then one for each match of the selector, without. `accessibility` gives the label's name and role.
+ */
+function nodeHighlightCalls(
+  ctx: Context,
+  target: { node: Element | Text; config: Config; selector: string | undefined },
+  info: boolean,
+  accessibility: (el: Element) => FrameAccessibility | null
+): DrawCall[] {
+  const { config, selector } = target;
+  const { node, visibility } = visibleNode(target.node);
+  // A frame's highlight: the content box's fill and outline, and the label (highlightFrame).
+  const effective = config.frame ? frameConfig(config.frame) : config;
+  const parts = (el: Element | Text, locked: boolean) =>
+    isElement(el) && !locked && !config.frame ? highlightParts(ctx, el, config) : {};
+  const calls: DrawCall[] = [
+    nodeHighlightCall({
+      node,
+      visibility,
+      config: effective,
+      info,
+      accessibility: config.frame
+        ? config.frame.accessibility
+        : isElement(node) && info && config.showInfo === true
+          ? accessibility(node)
+          : null,
+      // The node drawn is locked in both cases: Blink adds no parts for it (AppendNodeHighlight).
+      parts: parts(node, visibility !== 'none'),
+    }),
+  ];
+  if (!selector) return calls;
+  const root = node.getRootNode();
+  const base = root.nodeType === 11 || root.nodeType === 9 ? (root as ParentNode) : documentOf(node);
+  let matches: Element[];
+  try {
+    matches = Array.from(base.querySelectorAll(selector));
+  } catch {
+    // Not a selector: nothing more, as in Chrome.
+    return calls;
+  }
+  for (const el of matches) {
+    const shown = visibleNode(el);
+    // Skipped when content-visibility locks an ancestor.
+    if (shown.visibility === 'isLockedAncestor') continue;
+    calls.push(
+      nodeHighlightCall({
+        node: el,
+        visibility: shown.visibility,
+        config,
+        info: false,
+        accessibility: null,
+        parts: parts(el, shown.visibility === 'isLocked'),
+      })
+    );
+  }
   return calls;
 }
 
@@ -522,15 +467,31 @@ export function registerOverlay(
     applyTool();
   });
   // Kept while an element is highlighted, drawn empty for one with no grid or flex parts.
-  const highlighter = new Highlighter((el, config) =>
-    el
-      ? gridDrawing.draw(config.frame ? [frameHighlightCall(el, config.frame)] : hoverCalls(ctx, el, config), true)
-      : gridDrawing.draw([])
-  );
   const accessibility = frameAccessibility(ctx, loadAccessibility);
+  // The label's accessible name and role, drawn again once accessibility.js is in; worked out once
+  // per highlight, not again on each scroll.
+  const named = new WeakMap<object, Map<Element, FrameAccessibility | null>>();
+  const highlighter = new Highlighter(gridDrawing, (target, redraw) => {
+    let known = named.get(target);
+    if (!known) named.set(target, (known = new Map()));
+    const cache = known;
+    return nodeHighlightCalls(ctx, target, target.info, el => {
+      if (cache.has(el)) return cache.get(el) ?? null;
+      const found = accessibility.now(el, redraw);
+      // Not loaded yet: asked again once it is.
+      if (found !== undefined) cache.set(el, found);
+      return found ?? null;
+    });
+  });
   registerMergedHighlights(ctx, {
     overlay: (kind, el, config) => (kind === 'isolated' ? null : overlayData(ctx, kind, el, config)),
-    hover: (el, config) => hoverCalls(ctx, el, config),
+    // A merged iframe's node: its accessible name and role once accessibility.js is in.
+    hover: async (node, config, selector) => {
+      const target = { node, config, selector, info: true };
+      const shown = visibleNode(node).node;
+      const a11y = isElement(shown) && config.showInfo === true ? await accessibility(shown) : null;
+      return nodeHighlightCalls(ctx, target, true, () => a11y);
+    },
   });
   let stopInspect: (() => void) | null = null;
   /**
@@ -564,7 +525,6 @@ export function registerOverlay(
   session.onReset(() => showScrollBottlenecks(false));
   // Isolation's holes clear the highlight under them, which Chrome draws on the same canvas first.
   const overlayTools = registerOverlayTools(ctx, Z_INDEX, loadInspectorOverlay, holes => {
-    highlighter.clip(holes);
     gridDrawing.clip(holes);
   });
 
@@ -647,6 +607,9 @@ export function registerOverlay(
     };
     let hovered: Element | null = null;
     let next: Element | null = null;
+    /** Whether the label goes with the next hover's highlight, and went with the last one's. */
+    let nextInfo = true;
+    let hoveredInfo = true;
     let cancelFrame: (() => void) | null = null;
     const cancel = () => {
       cancelFrame?.();
@@ -656,7 +619,9 @@ export function registerOverlay(
     const onFrame = () => {
       cancelFrame = null;
       const el = next;
-      if (tool !== 'search' || !el || (el === hovered && highlighter.showing(el))) return;
+      const info = nextInfo;
+      if (tool !== 'search' || !el || (el === hovered && info === hoveredInfo && highlighter.showing(el))) return;
+      hoveredInfo = info;
       // Over a merged sandboxed iframe's content (its border at most reaches this page): its agent,
       // in inspect mode too (fanned out), highlights and requests its own node there.
       if (childTargets.linkOf(el)?.merged) {
@@ -664,7 +629,7 @@ export function registerOverlay(
         hovered = el;
         return;
       }
-      highlighter.element(el, config);
+      highlighter.element(el, config, true, undefined, info);
       if (el === hovered) return;
       hovered = el;
       // Like Chrome, so that the Elements panel reveals the hovered node.
@@ -683,6 +648,12 @@ export function registerOverlay(
       const el = inspecting(event);
       if (!el) return;
       swallow(event);
+      // Like Chrome's: Ctrl or Cmd with Alt keeps the node highlighted, Ctrl or Cmd alone leaves
+      // the label out (SearchingForNodeTool::HandleMouseMove).
+      const mouse = event as MouseEvent;
+      const { ctrlKey, metaKey } = mouse;
+      if ((mouse.altKey || mouse.getModifierState('AltGraph')) && (ctrlKey || metaKey)) return;
+      nextInfo = !(ctrlKey || metaKey);
       next = el;
       cancelFrame ??= nextFrame(onFrame);
     };
@@ -758,20 +729,26 @@ export function registerOverlay(
     const client = mergedFrames.forSession(session);
     // Its turn taken now, as the command arrives: a later one, sent before this one's answers, stands.
     const generation = highlighter.claim();
-    const request: MergedRequest = { hover: { ...ids, config: params.highlightConfig } };
-    let model: Protocol.DOM.BoxModel, described: unknown, parts: unknown;
+    const request: MergedRequest = {
+      hover: { ...ids, config: params.highlightConfig, ...(params.selector && { selector: params.selector }) },
+    };
+    let model: Protocol.DOM.BoxModel | null, parts: unknown;
     try {
       let box: unknown;
       // An agent not answering in time fails the command, so that it does not wait for good.
-      [box, described, parts] = await Promise.all([
-        client.ask(ns, 'DOM.getBoxModel', ids, FAN_OUT_TIMEOUT),
-        client.ask(ns, 'DOM.describeNode', ids, FAN_OUT_TIMEOUT),
-        // The grid, flex and container parts, in the iframe's viewport; none from an agent without them.
+      [box, parts] = await Promise.all([
+        // Its box model, which an agent without the highlight's calls draws from; its failure (no
+        // such node) fails the command, but not that of a node with no box, which Chrome highlights.
+        client.ask(ns, 'DOM.getBoxModel', ids, FAN_OUT_TIMEOUT).catch((error: unknown) => error),
+        // Its highlight's calls, in the iframe's viewport; none from an agent without them.
         client.ask(ns, MERGED_HIGHLIGHTS, request, FAN_OUT_TIMEOUT).catch(() => undefined),
       ]);
       const reported: unknown = typeof box === 'object' && box !== null ? Reflect.get(box, 'model') : undefined;
-      if (!isBoxModel(reported)) throw new CdpError('Could not compute box model.');
-      model = reported;
+      model = isBoxModel(reported) ? reported : null;
+      if (!model && !(parts as MergedReply | undefined)?.hover?.length) {
+        if (box instanceof Error) throw box;
+        throw new CdpError('Could not compute box model.');
+      }
     } catch (error) {
       // Failed, it draws nothing and gives its turn back to what was there before it.
       highlighter.unclaim(generation);
@@ -780,13 +757,27 @@ export function registerOverlay(
     // Hidden or highlighted again while asking: that later command stands, as in Chrome.
     if (highlighter.generation !== generation) return;
     const m = ownerContentToTop(link.owner);
-    highlighter.remote(model, m, params.highlightConfig, labelOf(described));
-    const calls = (parts as MergedReply | undefined)?.hover ?? [];
-    // An iframe there is kept, drawn empty, as for the page's own nodes: not loaded anew each hover.
-    gridDrawing.draw(
-      calls.map(([name, data]): DrawCall => [name, mapHighlight(data, m)]),
-      true
-    );
+    const hover = (parts as MergedReply | undefined)?.hover;
+    // An agent without them: the boxes alone, from the box model it reports.
+    const calls: DrawCall[] =
+      hover?.length || !model
+        ? (hover ?? [])
+        : [
+            [
+              'drawHighlight',
+              {
+                paths: (['content', 'padding', 'border', 'margin'] as const).map(name => ({
+                  ...quadEntry(model[name], params.highlightConfig[`${name}Color`]),
+                  name,
+                })),
+                showRulers: false,
+                showExtensionLines: false,
+                showAccessibilityInfo: true,
+                colorFormat: 'hex',
+              },
+            ],
+          ];
+    highlighter.remote(calls.map(([name, data]): DrawCall => [name, mapHighlight(data, m)]));
   }
 
   // The persistent overlays' commands, which in Chrome pick the inspect tool anew once done
@@ -917,22 +908,18 @@ export function registerOverlay(
       const node = resolveNode(ctx, params);
       showTool();
       setTool('highlight');
-      const el = isElement(node) ? node : node.parentElement;
-      if (el) highlighter.element(el, params.highlightConfig);
+      // An element or a text node, as Chrome's (its line boxes); any other draws nothing, having no box.
+      if (isElement(node) || isText(node)) highlighter.element(node, params.highlightConfig, true, params.selector);
+      else highlighter.hide();
       return undefined;
     },
 
     highlightRect(params: Protocol.Overlay.HighlightRectRequest) {
       showTool();
       setTool('quad');
-      highlighter.area(
-        params.x,
-        params.y,
-        params.width,
-        params.height,
-        color(params.color, 'transparent'),
-        color(params.outlineColor, '')
-      );
+      const { x, y, width, height } = params;
+      const quad = [x, y, x + width, y, x + width, y + height, x, y + height];
+      highlighter.quad(quadHighlightCall(quad, params.color, params.outlineColor));
     },
 
     highlightQuad(params: Protocol.Overlay.HighlightQuadRequest) {
@@ -940,7 +927,7 @@ export function registerOverlay(
       if (params.quad.length !== 8) throw new CdpError('Invalid Quad format');
       showTool();
       setTool('quad');
-      highlighter.areaQuad(params.quad, color(params.color, 'transparent'), color(params.outlineColor, ''));
+      highlighter.quad(quadHighlightCall(params.quad, params.color, params.outlineColor));
     },
 
     /** Ends a highlight's tool, as Chrome's, which picks the inspect tool anew; not the others. */

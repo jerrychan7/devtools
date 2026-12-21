@@ -161,12 +161,13 @@ async function ourData(id: string) {
     nodeId: node,
     highlightConfig: { flexItemHighlightConfig: { baseSizeBorder: { color: red } } },
   });
+  // The highlight's flexItemInfo: none for an element that is no flex item to Chrome.
   let item: Record<string, unknown> | undefined;
-  for (let i = 0; i < 30 && !item; i++) {
+  for (let i = 0, done = false; i < 30 && !done; i++) {
     await frames();
     const [call] = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
-    if (call?.[0] === 'drawHighlight')
-      item = (Reflect.get(Object(call[1]), 'flexItemInfo') as Record<string, unknown>[])[0];
+    done = call?.[0] === 'drawHighlight';
+    if (done) item = (Reflect.get(Object(call?.[1]), 'flexItemInfo') as Record<string, unknown>[] | undefined)?.[0];
   }
   await t.ours.send('Overlay.hideHighlight');
   await frames();
@@ -343,8 +344,9 @@ test("highlightNode draws a flex container's and a flex item's parts as Chrome d
     t.page.evaluate(() => document.querySelectorAll('[data-devtools-anywhere="overlay-highlight-drawing"]').length);
   assert.equal(await layers(), 0);
   await t.ours.send('Overlay.highlightNode', { nodeId: await nodeId(t.ours, 'webkit'), highlightConfig: HOVER });
-  await frames();
-  assert.equal(await layers(), 0);
+  const webkit = await drawn('drawHighlight');
+  assert.equal(webkit['flexInfo'], undefined);
+  assert.equal(webkit['flexItemInfo'], undefined);
   await t.ours.send('Overlay.hideHighlight');
 });
 

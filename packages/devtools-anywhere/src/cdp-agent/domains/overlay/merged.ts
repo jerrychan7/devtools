@@ -7,7 +7,7 @@
 import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
 import { childTargets } from '../../core/frames/child-targets';
-import { isElement } from '../../core/realm';
+import { isElement, isText } from '../../core/realm';
 import { CdpError } from '../../core/session';
 import { resolveNode } from '../dom/dom';
 import type { DrawCall } from './drawing';
@@ -42,6 +42,8 @@ export interface MergedRequest {
     backendNodeId?: number | undefined;
     objectId?: string | undefined;
     config: Protocol.Overlay.HighlightConfig;
+    /** highlightNode's selector, whose matches in the iframe's document are highlighted too. */
+    selector?: string;
   };
   /** An isolated element resized by its resizer of `type`, as Chrome's overlay sends it. */
   resize?: { nodeId: number; type: ResizerType; width: string; height: string };
@@ -56,7 +58,7 @@ export interface MergedReply {
 /** What computes the data, in the iframe's agent: one per node, or null where there is none to draw. */
 export interface MergedComputer {
   overlay(kind: Kind, el: Element, config: object): unknown;
-  hover(el: Element, config: Protocol.Overlay.HighlightConfig): DrawCall[];
+  hover(node: Element | Text, config: Protocol.Overlay.HighlightConfig, selector?: string): Promise<DrawCall[]>;
 }
 
 /** Registers {@link MERGED_HIGHLIGHTS} on a session of a merged iframe's agent. */
@@ -80,7 +82,7 @@ export function registerMergedHighlights(ctx: Context, compute: MergedComputer) 
     }
   };
   ctx.session.register(domain, {
-    [method](params: MergedRequest): MergedReply {
+    async [method](params: MergedRequest): Promise<MergedReply> {
       // Of no use to any other client: unknown, as Chrome's protocol has no such method.
       if (!childTargets.parentMerged) throw new CdpError(`'${MERGED_HIGHLIGHTS}' wasn't found`, -32601);
       const reply: MergedReply = {};
@@ -105,8 +107,18 @@ export function registerMergedHighlights(ctx: Context, compute: MergedComputer) 
         reply.overlays = overlays;
       }
       if (params.hover) {
-        const el = element(params.hover, false);
-        reply.hover = el ? compute.hover(el, params.hover.config) : [];
+        // A highlight's node may be a text node; it draws nothing for any other that is no element.
+        const { nodeId, backendNodeId, objectId } = params.hover;
+        let node: Node | null = null;
+        try {
+          node = resolveNode(ctx, {
+            ...(nodeId !== undefined && { nodeId }),
+            ...(backendNodeId !== undefined && { backendNodeId }),
+            ...(objectId !== undefined && { objectId }),
+          });
+        } catch {}
+        reply.hover =
+          isElement(node) || isText(node) ? await compute.hover(node, params.hover.config, params.hover.selector) : [];
       }
       if (params.resize) {
         const el = element({ nodeId: params.resize.nodeId }, false);

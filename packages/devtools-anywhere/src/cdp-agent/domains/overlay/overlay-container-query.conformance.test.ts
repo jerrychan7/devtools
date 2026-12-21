@@ -289,7 +289,10 @@ test("the data is Blink's: the content boxes of the container and of its queryin
       const [call] = await drawn(1);
       await t.ours.send('Overlay.hideHighlight');
       await t.ours.send('Overlay.setShowContainerQueryOverlays', { containerQueryHighlightConfigs: [] });
-      const data = call?.[1] ?? {};
+      // The highlight's is in its drawHighlight call, as Blink gives it (containerQueryInfo).
+      const data: Record<string, unknown> = highlight
+        ? ((call?.[1]['containerQueryInfo'] as Record<string, unknown>[] | undefined)?.[0] ?? {})
+        : (call?.[1] ?? {});
       assert.ok(container && samePath(data['containerBorder'], path(container)), `${selector}: the container`);
       const drawnDescendants = data['queryingDescendants'];
       assert.ok(Array.isArray(drawnDescendants), selector);

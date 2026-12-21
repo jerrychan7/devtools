@@ -261,11 +261,15 @@ async function overlay(side: Side) {
     { nodeId, highlightConfig: { contentColor: { r: 1, g: 2, b: 3, a: 0.5 } } },
     side.child
   );
-  // Ours draws it in the iframe's page (Chrome's overlay is not in the page): the content box, fourth.
+  // Ours draws it in the iframe's page (Chrome's overlay is not in the page): the content box, the
+  // first path of its drawHighlight call, once inspector-overlay.js has loaded.
   const drawnAt = await evaluate(
     side,
-    `(() => { const r = [...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ?? [])][3]?.getBoundingClientRect();
-      return r && [r.left, r.top, r.right, r.bottom].map(Math.round); })()`,
+    `(async () => {
+      const content = () => window.__devtoolsAnywhereTest?.overlay.drawnCalls().find(c => c[0] === 'drawHighlight')?.[1]?.paths?.[0]?.path;
+      for (let i = 0; i < 100 && !content(); i++) await new Promise(r => setTimeout(r, 50));
+      const q = content()?.filter(v => typeof v === 'number');
+      return q && [q[0], q[1], q[4], q[5]].map(Math.round); })()`,
     side.child
   );
   // Inspect mode on both targets, as the frontend sets it: the node under the mouse is the iframe's.

@@ -413,9 +413,9 @@ test('hovering from a grid to another element and back keeps the drawing iframe'
   await drawn(1);
   const first = await iframe();
   assert.ok(first);
-  // Chrome's overlay page stays the same; ours is not rebuilt either, but drawn empty.
+  // Chrome's overlay page stays the same; ours is not rebuilt either.
   await t.ours.send('Overlay.highlightNode', { nodeId: plain ?? 0, highlightConfig: config });
-  await drawn(0);
+  await drawn(1);
   assert.equal(await iframe(), first);
   await t.ours.send('Overlay.highlightNode', { nodeId: grid ?? 0, highlightConfig: config });
   await drawn(1);

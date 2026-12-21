@@ -30,6 +30,56 @@ setUpAndTearDown(
 );
 
 const DRAWN = 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))';
+/** The drawHighlight calls our highlight's drawing layer drew last, in the page (the test bundle's hook). */
+const HIGHLIGHTS = "window.__devtoolsAnywhereTest.overlay.drawnCalls().filter(c => c[0] === 'drawHighlight')";
+/**
+ * Whether our highlight is shown: its drawing layer holds its iframe, taken out once hidden. (The
+ * test hook tells only the calls of the layer that drew last, which a persistent overlay's can be.)
+ */
+const HIGHLIGHT_SHOWN = 'document.querySelectorAll(\'[data-devtools-anywhere="overlay-highlight-drawing"]\').length';
+
+/** HIGHLIGHT_SHOWN once drawn, or after a while if never (inspector-overlay.js loads first, the iframe's agent answers). */
+async function oursHighlightShown(side: MergedSide): Promise<unknown> {
+  let shown: unknown = 0;
+  for (let i = 0; i < 50 && !shown; i++)
+    shown = get(
+      get(
+        await side.send('Runtime.evaluate', {
+          returnByValue: true,
+          awaitPromise: true,
+          expression: `${DRAWN}.then(() => ${HIGHLIGHT_SHOWN})`,
+        }),
+        'result'
+      ),
+      'value'
+    );
+  return shown;
+}
+
+/** Our highlight's drawHighlight data, once drawn (inspector-overlay.js loads first, the iframe's agent answers). */
+async function oursHighlight(side: MergedSide): Promise<Record<string, unknown>> {
+  for (let i = 0; i < 100; i++) {
+    const reply = await side.send('Runtime.evaluate', {
+      returnByValue: true,
+      awaitPromise: true,
+      expression: `${DRAWN}.then(() => ${HIGHLIGHTS}[0]?.[1] ?? null)`,
+    });
+    const value = get(get(reply, 'result'), 'value');
+    if (value && typeof value === 'object') return { ...value };
+  }
+  throw new Error('our overlay drew no highlight');
+}
+
+/** The quads of a drawHighlight call's paths, margin first (Blink lists content first). */
+const pathQuads = (data: unknown): number[][] => {
+  const paths = get(data, 'paths');
+  return (Array.isArray(paths) ? paths : [])
+    .map(p => {
+      const path = get(p, 'path');
+      return (Array.isArray(path) ? path : []).filter((v): v is number => typeof v === 'number');
+    })
+    .reverse();
+};
 
 /** The sandboxed frame's latest execution context id. */
 async function childContext(side: MergedSide): Promise<unknown> {
@@ -86,15 +136,9 @@ test("highlightNode draws a sandboxed iframe's node on the page where Chrome pla
       highlightConfig: { contentColor: { r: 1, g: 2, b: 3 } },
     });
     assert.equal(typeof reply, 'object', String(reply));
-    const drawn = await side.send('Runtime.evaluate', {
-      returnByValue: true,
-      expression: `Array.from([...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ?? [])], d => {
-        const r = d.getBoundingClientRect();
-        return [r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom].map(Math.round);
-      })`,
-    });
+    const drawn = pathQuads(await oursHighlight(side)).map(round);
     await side.send('Overlay.hideHighlight');
-    return get(get(drawn, 'result'), 'value');
+    return drawn;
   });
   assert.deepEqual(actual, expected);
 });
@@ -112,7 +156,7 @@ test("hideHighlight sent while a sandboxed iframe's node is being highlighted le
     const drawn = await side.send('Runtime.evaluate', {
       returnByValue: true,
       awaitPromise: true,
-      expression: `${DRAWN}.then(() => document.querySelectorAll('[data-devtools-anywhere="overlay"]').length)`,
+      expression: `${DRAWN}.then(() => ${HIGHLIGHT_SHOWN})`,
     });
     return get(get(drawn, 'result'), 'value');
   });
@@ -135,14 +179,8 @@ test("of two highlightNode commands for a sandboxed iframe's nodes sent at once,
     });
     assert.equal(get(get(sent, 'result'), 'value'), 0);
     await settle(side);
-    const layer = await side.send('Runtime.evaluate', {
-      returnByValue: true,
-      expression: `(() => {
-        const boxes = [...(document.querySelector('[data-devtools-anywhere="overlay"]')?.shadowRoot?.firstElementChild?.children ?? [])];
-        const r = boxes[0]?.getBoundingClientRect();
-        return r && [r.left, r.top].map(Math.round);
-      })()`,
-    });
+    // The margin quad's top left corner (the path's first point).
+    const layer = (pathQuads(await oursHighlight(side))[0] ?? []).slice(0, 2).map(Math.round);
     const frame = await side.send('Runtime.evaluate', {
       returnByValue: true,
       expression: "(r => [r.left, r.top])(document.getElementById('child').getBoundingClientRect())",
@@ -155,7 +193,7 @@ test("of two highlightNode commands for a sandboxed iframe's nodes sent at once,
     const [fx = 0, fy = 0] = get(get(frame, 'result'), 'value') as number[];
     const [nx = 0, ny = 0] = get(get(node, 'result'), 'value') as number[];
     await side.send('Overlay.disable');
-    return { drawn: get(get(layer, 'result'), 'value'), box: [Math.round(fx + nx), Math.round(fy + ny)] };
+    return { drawn: layer, box: [Math.round(fx + nx), Math.round(fy + ny)] };
   });
   assert.deepEqual(drawn, box);
 });
@@ -194,13 +232,17 @@ test("a highlight or title bar sent while a persistent overlay checks a sandboxe
         ]).then(replies => replies.filter(r => r.error).length)`,
       });
       assert.equal(get(get(sent, 'result'), 'value'), 0, method);
-      const name = ['overlay', 'overlay-window-controls'][i];
-      const drawn = await side.send('Runtime.evaluate', {
-        returnByValue: true,
-        awaitPromise: true,
-        expression: `${DRAWN}.then(() => document.querySelectorAll('[data-devtools-anywhere="${name}"]').length)`,
-      });
-      shown.push(get(get(drawn, 'result'), 'value'));
+      if (i === 0) {
+        // The highlight: its drawing layer.
+        shown.push(await oursHighlightShown(side));
+      } else {
+        const drawn = await side.send('Runtime.evaluate', {
+          returnByValue: true,
+          awaitPromise: true,
+          expression: `${DRAWN}.then(() => document.querySelectorAll('[data-devtools-anywhere="overlay-window-controls"]').length)`,
+        });
+        shown.push(get(get(drawn, 'result'), 'value'));
+      }
       await side.send('Overlay.setShowGridOverlays', { gridNodeHighlightConfigs: [] });
     }
     await side.send('Overlay.disable');
@@ -821,13 +863,13 @@ test("the grid and flex parts of a sandboxed iframe's node's highlight are Blink
     await side.send('Overlay.enable');
     const { grid, flex } = await childNodeIds(side, 'grid', 'flex');
     await side.send('Overlay.highlightNode', { nodeId: grid, highlightConfig: config });
-    const [g] = await oursDrawnAtLeast(side, 1);
-    assert.equal(g?.[0], 'drawGridHighlight');
+    // Chrome's drawHighlight carries the grid as its gridInfo, as ours does.
+    const g = get(get(await oursHighlight(side), 'gridInfo'), '0');
     await side.send('Overlay.highlightNode', { nodeId: flex, highlightConfig: config });
+    // The flex's highlight replaces the grid's: wait for its flexInfo.
     let f;
-    for (let i = 0; i < 100 && f?.[0] !== 'drawHighlight'; i++) [f] = await oursDrawnAtLeast(side, 1);
-    assert.equal(f?.[0], 'drawHighlight');
-    return { grid: geometry(g?.[1]), flex: rounded(get(get(get(f?.[1], 'flexInfo'), '0'), 'containerBorder')) };
+    for (let i = 0; i < 100 && !Array.isArray(get(f, 'flexInfo')); i++) f = await oursHighlight(side);
+    return { grid: geometry(g), flex: rounded(get(get(get(f, 'flexInfo'), '0'), 'containerBorder')) };
   });
   assert.deepEqual(actual, expected);
 });
@@ -959,7 +1001,7 @@ test("a highlight of a sandboxed iframe's node that fails leaves no highlight a 
     const drawn = await side.send('Runtime.evaluate', {
       returnByValue: true,
       awaitPromise: true,
-      expression: `${DRAWN}.then(() => document.querySelectorAll('[data-devtools-anywhere="overlay"]').length)`,
+      expression: `${DRAWN}.then(() => ${HIGHLIGHT_SHOWN})`,
     });
     await side.send('Overlay.disable');
     return { replies: get(get(sent, 'result'), 'value'), layers: get(get(drawn, 'result'), 'value') };
@@ -1001,13 +1043,9 @@ test("a highlight sent after a failed highlight of a sandboxed iframe's node and
       Array.isArray(replies) && typeof replies[0] === 'string' && replies[1] === null && replies[2] === null,
       JSON.stringify(replies)
     );
-    const drawn = await side.send('Runtime.evaluate', {
-      returnByValue: true,
-      awaitPromise: true,
-      expression: `${DRAWN}.then(() => document.querySelectorAll('[data-devtools-anywhere="overlay"]').length)`,
-    });
+    const drawn = await oursHighlightShown(side);
     await side.send('Overlay.disable');
-    return get(get(drawn, 'result'), 'value');
+    return drawn;
   });
   assert.equal(layers, 1);
 });
@@ -1046,7 +1084,7 @@ test("two failed highlights of a sandboxed iframe's nodes around a persistent ov
     const drawn = await side.send('Runtime.evaluate', {
       returnByValue: true,
       awaitPromise: true,
-      expression: `${DRAWN}.then(() => document.querySelectorAll('[data-devtools-anywhere="overlay"]').length)`,
+      expression: `${DRAWN}.then(() => ${HIGHLIGHT_SHOWN})`,
     });
     await side.send('Overlay.disable');
     return get(get(drawn, 'result'), 'value');

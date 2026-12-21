@@ -34,7 +34,7 @@ export const RANK = {
   vision: 0,
   /** The elements over the isolation resizers, which take the mouse through the layers above. */
   tools: 1,
-  highlight: 2,
+  /** The highlight, drawn by Chrome's overlay code. */
   highlightDrawing: 3,
   /**
    * The persistent overlays, which Chrome draws after the highlight, over it (measured in Chrome

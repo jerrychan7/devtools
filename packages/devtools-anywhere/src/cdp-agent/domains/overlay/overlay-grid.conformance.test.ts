@@ -295,13 +295,9 @@ test("highlightNode draws a grid container's grid as Chrome does, over the boxes
     0
   );
   await t.ours.send('Overlay.highlightNode', await config(t.ours, 'empty-parent'));
-  await frames();
-  assert.equal(
-    await t.page.evaluate(
-      () => document.querySelectorAll('[data-devtools-anywhere="overlay-highlight-drawing"]').length
-    ),
-    0
-  );
+  const [[name, data] = ['', {}]] = await drawn(1);
+  assert.equal(name, 'drawHighlight');
+  assert.equal(data['gridInfo'], undefined);
   await t.ours.send('Overlay.hideHighlight');
 });
 
