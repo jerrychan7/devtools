@@ -76,6 +76,8 @@ interface Driven {
   send(method: string, params: object): Promise<unknown>;
   /** Reloads the page, and waits until it takes commands again. */
   reload(): Promise<void>;
+  /** Waits until the page, after a navigation, takes commands again. */
+  ready(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -95,6 +97,7 @@ async function drive(ours: boolean, base: string, tag: string): Promise<Driven> 
       page,
       send: (method, params) => session.send(method as 'Network.enable', params),
       reload: async () => void (await page.reload()),
+      ready: async () => {},
       close: async () => {
         await session.detach();
         await page.close();
@@ -128,6 +131,7 @@ async function drive(ours: boolean, base: string, tag: string): Promise<Driven> 
       );
       await ready();
     },
+    ready: async () => void (await ready()),
     close: async () => {
       client.socket.close();
       await page.close();
@@ -157,6 +161,9 @@ async function hidden(ours: boolean) {
   });
   await d.page.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/fixture.html?away');
   await d.page.goBack();
+  // A page our side does not get back from the cache says hello to the relay only once loaded: until then, the
+  // relay fails commands as Chrome does between two documents.
+  await d.ready();
   out.push(await seesKey(d.page), await zone(d.page));
   const restored = (await d.page.evaluate(() => Reflect.get(window, '__restored'))) as [boolean, string[]] | undefined;
   out.push(restored ? restored[1].includes(KEY) : false);
