@@ -2,7 +2,7 @@
 
 - 目标：命令菜单「Capture area screenshot」（`Overlay.setInspectMode` 的 `captureAreaScreenshot`）与 Chrome 一致：拖选区域、画出选框、发 `Overlay.screenshotRequested`，前端随后的 `Page.captureScreenshot` 按区域出图
 - 验收：`overlay-screenshot.conformance.test.ts`（拖选的输入、选框截图、`screenshotRequested` 的 viewport 参数、Escape）全绿；`tests/e2e/real-frontend.test.ts` 的「Capture area screenshot」冒烟测试（真实前端执行命令、浏览器鼠标拖选、保存的图 200×100）通过
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：overlay-area-screenshot（worktree overlay-area-screenshot-973b5b）
 - 基准版本：Chrome 159.0.8154.13
 - 开始：2026-12-22　最后更新：2026-12-22
@@ -37,7 +37,8 @@
 
 ## 进度
 
-- 下一步：复审返工后的复审
+- 下一步：用户最终审查；通过后删卡
 - 卡住：无
-- 已完成：实测与对照测试（16 条全绿）、实现、真实前端冒烟、limitations / roadmap / CHANGELOG；一轮复审（正确性与生命周期、Chrome 对照、文档）返工：Input 拖动中叠加层 iframe 被页面拿掉重装后不再吞左键移动；滚轮差异与复制提示写进 limitations
+- 已完成：实测与对照测试（16 条全绿）、实现、真实前端冒烟、limitations / roadmap / CHANGELOG；一轮复审（正确性与生命周期、Chrome 对照、文档）返工并复审通过：Input 拖动中叠加层 iframe 被页面拿掉重装后不再吞左键移动；滚轮差异与复制提示写进 limitations
 - 复审中判为不改的：焦点不会被叠加层 iframe 拿走（mousedown 被页面 preventDefault，对照测试「the page keeping the focus」实测）；每个会话的工具都收到输入与 Chrome 一致（WebDevToolsAgentImpl 依次交给各 overlay agent）；暂停工具（setPausedInDebuggerMessage）原来就不装工具，前端 can_pause=false 不会发非空消息，Escape 在它下面不发事件不可见；捏合缩放带视觉视口偏移时的坐标未实测（页面缩放 2、偏移 0 时实测与 Chrome 一致）
+- 内容去向：做了什么 → CHANGELOG（中英）；页面做不到的（悬停移动与滚轮事件、壳模式外无复制提示、iframe 内焦点时的 Escape）→ `docs/limitations*.md` 的 Screenshots；roadmap「区域截图」行已删；各差异的原因 → 提交 38ba5a4f、01e76a85、22c99bae、ffe1511c、67353dd5 的正文；复现步骤 → `overlay-screenshot.conformance.test.ts`
