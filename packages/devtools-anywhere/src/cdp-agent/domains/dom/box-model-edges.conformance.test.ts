@@ -20,7 +20,8 @@ const PAGE = `<div id=vis>hello there</div><div style="width:40px;transform:rota
 <div style="offset-path:path('M0,0 L0,0');margin:30px;height:40px"><div id=g7b style="position:fixed;left:10px;top:10px;width:30px;height:20px;transform:rotate(10deg)"></div></div>
 <div style="filter:blur(0);margin:20px;height:60px"><div style="position:relative;margin:15px"><div id=g7c style="position:fixed;zoom:1.5;left:10px;top:10px;width:30px;height:20px;transform:rotate(10deg)"></div></div></div>
 <div style="position:relative;transform:rotate(5deg);margin:20px;height:60px"><div style="margin:7px"><div id=g7d style="position:absolute;zoom:2;left:10px;top:5px;width:20px;height:10px;transform:rotate(8deg)"></div></div></div>
-<div style="width:120px;margin:40px;transform:rotate(44.7deg)"><span id=g8>some text</span></div>`;
+<div style="width:120px;margin:40px;transform:rotate(44.7deg)"><span id=g8>some text</span></div>
+<p>a <span id=g9 style="padding:4px;margin:7px;border:1px solid">margined inline</span> box</p>`;
 
 setUpAndTearDown(
   async () => {
@@ -123,6 +124,7 @@ for (const [id, what, child] of [
   ['g7c', 'a zoomed fixed element whose containing block is above its offsetParent', false],
   ['g7d', 'an absolute element with its own zoom', false],
   ['g8', 'text rotated close to 45°', true],
+  ['g9', 'an inline box, whose margin box leaves out its top and bottom margins', false],
 ] as const)
   // An offset-path moves its element like a transform, which we do not follow yet (roadmap).
   test(`the quads match Chrome: ${what} (#${id})`, { todo: id === 'g7b' }, async () => {

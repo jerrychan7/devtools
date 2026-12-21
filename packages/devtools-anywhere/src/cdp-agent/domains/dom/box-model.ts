@@ -177,6 +177,8 @@ function boxModelInFrame(el: Element): Protocol.DOM.BoxModel {
     left: px(`${prefix}-left${suffix}`),
   });
   const margin = side('margin');
+  // An inline box's top and bottom margins are left out, as Chrome does (BuildNodeQuads).
+  if (isInlineBox(el)) margin.top = margin.bottom = 0;
   const border = side('border', '-width');
   const padding = side('padding');
   const layout = transformedLayout(el, rect);
