@@ -518,11 +518,13 @@ function hookListeners(listeners: WeakMap<EventTarget, ListenerRecord[]>) {
     const list = found;
     // Unless the page says, touchstart, touchmove, wheel and mousewheel listeners of the window, the document, its
     // root and body are passive (the DOM's default passive value), as Chrome lists them.
+    // A type that is not a string is not tested here: converting it may throw, which is the browser's to do.
     const doc = (target as Node).ownerDocument;
     const passive =
       opts?.passive !== undefined
         ? !!opts.passive
-        : /^(touch(start|move)|(mouse)?wheel)$/.test(type) &&
+        : typeof type === 'string' &&
+          /^(touch(start|move)|(mouse)?wheel)$/.test(type) &&
           (target === (target as Window).window ||
             (target as Node).nodeType === 9 ||
             (!!doc && (target === doc.documentElement || target === doc.body)));
