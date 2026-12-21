@@ -96,7 +96,7 @@ export function setIdNamespace(ns: number): void {
 export type { SnapdomLoader } from './domains/page/render';
 export type { AccessibilityLoader } from './domains/accessibility/accessibility';
 export { drawnCalls, type InspectorOverlayLoader } from './domains/overlay/drawing';
-export { screenshotReady } from './domains/overlay/screenshot-tool';
+export { screenshotReady } from './domains/overlay/tool-input/screenshot-tool';
 
 /** @internal */
 export interface CdpSessionOptions {

@@ -16,7 +16,7 @@ import { isolatedHighlight, resizeIsolated, type IsolatedHighlight, type Resizer
 import { scrollSnapHighlight } from './highlights/scroll-snap';
 import { checkOverlayList, deserialize, OVERLAY_CONFIGS, RECT, RGBA as RGBA_SHAPE, type Shape } from './params';
 import { cutoutHighlight, hingeHighlight } from './highlights/device';
-import { IsolationInput } from './isolation-input';
+import { IsolationInput } from './tool-input/isolation-input';
 import {
   KINDS,
   type Kind,

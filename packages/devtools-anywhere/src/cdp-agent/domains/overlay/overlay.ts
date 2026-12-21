@@ -19,8 +19,8 @@ import {
   registerMergedHighlights,
 } from './merged';
 import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
-import { AreaScreenshot } from './screenshot-tool';
-import { ToolKeys } from './tool-keys';
+import { AreaScreenshot } from './tool-input/screenshot-tool';
+import { ToolKeys } from './tool-input/tool-keys';
 import { bool, deserialize, mandatory, type Shape } from './params';
 import { layoutShiftRegions, layoutShiftsObservable } from './hud/layout-shifts';
 import { fpsMeter } from './hud/fps-meter';

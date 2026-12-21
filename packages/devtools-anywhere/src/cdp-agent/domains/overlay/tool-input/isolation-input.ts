@@ -6,11 +6,11 @@
 // (Input.dispatchMouseEvent) before it goes to the page, the browser's own from listeners on the top
 // window. That iframe lets every pointer through; elements over each resizer give its cursor,
 // and the browser's own mouse pressed on one goes to them, the page's iframes included.
-import type { PathCommands } from './highlights/common';
-import type { IsolatedHighlight } from './highlights/isolated';
-import { realmOf } from '../../core/realm';
-import { listenNative } from '../../core/natives';
-import { LAYER_STYLE, OwnLayer, RANK } from '../../core/top-layer';
+import type { PathCommands } from '../highlights/common';
+import type { IsolatedHighlight } from '../highlights/isolated';
+import { realmOf } from '../../../core/realm';
+import { listenNative } from '../../../core/natives';
+import { LAYER_STYLE, OwnLayer, RANK } from '../../../core/top-layer';
 
 /** A mouse event of Input.dispatchMouseEvent's, as far as the resizers go. */
 export interface MouseInput {

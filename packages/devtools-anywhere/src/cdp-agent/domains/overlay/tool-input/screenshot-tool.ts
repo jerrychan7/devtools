@@ -11,9 +11,9 @@
 // the page none of its moves (docs/limitations.md). Input's mouse events (Input.dispatchMouseEvent)
 // are handed to it, and the keys as to every tool (tool-keys.ts).
 import type { Protocol } from 'devtools-protocol';
-import { realmOf } from '../../core/realm';
-import { RANK } from '../../core/top-layer';
-import { OverlayDrawing, type InspectorOverlayLoader } from './drawing';
+import { realmOf } from '../../../core/realm';
+import { RANK } from '../../../core/top-layer';
+import { OverlayDrawing, type InspectorOverlayLoader } from '../drawing';
 import type { MouseInput } from './isolation-input';
 
 const BUTTON: Record<string, number> = { left: 0, middle: 1, right: 2, back: 3, forward: 4 };

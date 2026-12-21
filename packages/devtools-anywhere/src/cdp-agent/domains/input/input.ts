@@ -1,9 +1,9 @@
 import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
 import { closestOwn } from '../../core/nodes/nodes';
-import { resizersTakeMouse } from '../overlay/isolation-input';
-import { screenshotTakesMouse } from '../overlay/screenshot-tool';
-import { toolsTakeKey } from '../overlay/tool-keys';
+import { resizersTakeMouse } from '../overlay/tool-input/isolation-input';
+import { screenshotTakesMouse } from '../overlay/tool-input/screenshot-tool';
+import { toolsTakeKey } from '../overlay/tool-input/tool-keys';
 import { onTouchSwitchedOn } from '../emulation/page-api/touch';
 import { hoverAfterChange } from './hover-after-change';
 import { askChild, type ChildLink, childTargets } from '../../core/frames/child-targets';

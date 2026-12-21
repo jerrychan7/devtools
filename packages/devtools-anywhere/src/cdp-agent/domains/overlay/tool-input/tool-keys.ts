@@ -6,7 +6,7 @@
 // without the code, ends nothing). Of the pages, only the area screenshot's takes a key: an Escape
 // during a drag (screenshot-tool.ts). Input's keys (Input.dispatchKeyEvent) are handed over; the
 // browser's own are heard on the top window, before the page, as long as the focus is in it.
-import { listenNative } from '../../core/natives';
+import { listenNative } from '../../../core/natives';
 
 /** A key event of Input.dispatchKeyEvent's, as far as the tools go. */
 export interface KeyInput {
