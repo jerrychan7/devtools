@@ -8,7 +8,7 @@
 //
 // The same page draws ours, in the drawing layer's iframe (drawing.ts), which takes the browser's
 // own mouse there: over the whole viewport, it has the presses over the page's iframes too, and
-// the page none of its moves (docs/limitations.md). Input's mouse events (Input.dispatchMouseEvent)
+// the page none of its moves or wheel events (docs/limitations.md). Input's mouse events (Input.dispatchMouseEvent)
 // are handed to it, and the keys as to every tool (tool-keys.ts).
 import type { Protocol } from 'devtools-protocol';
 import { realmOf } from '../../../core/realm';
@@ -32,8 +32,11 @@ export function screenshotTakesMouse(p: MouseInput & { buttons?: number | undefi
 export class AreaScreenshot {
   private readonly drawing: OverlayDrawing;
   private on = false;
-  /** A press the overlay took, till its release: the left button's moves are its. */
-  private pressed = false;
+  /**
+   * The overlay's window a press was taken in, till its release: the left button's moves are its.
+   * Put back as a new document (drawing.ts), the overlay has no drag going.
+   */
+  private pressed: Window | null = null;
   private readonly requested: (viewport: Protocol.Page.Viewport) => void;
 
   /** `requested`: the area of a drag. */
@@ -64,7 +67,7 @@ export class AreaScreenshot {
   show(on: boolean) {
     if (on === this.on) return;
     this.on = on;
-    this.pressed = false;
+    this.pressed = null;
     // Nothing to draw till a drag: the page draws its box on the input it takes.
     this.drawing.draw(on ? [['drawingFinished', '']] : []);
   }
@@ -123,15 +126,17 @@ export class AreaScreenshot {
     const button = BUTTON[p.button ?? 'none'] ?? 0;
     const buttons = p.buttons ?? (p.button && p.button !== 'none' && p.type !== 'mouseReleased' ? 1 << button : 0);
     switch (p.type) {
-      case 'mousePressed':
-        this.pressed = this.fireMouse('mousedown', p.x, p.y, button, buttons);
-        return this.pressed;
+      case 'mousePressed': {
+        const taken = this.fireMouse('mousedown', p.x, p.y, button, buttons);
+        this.pressed = taken ? this.drawing.overlayWindow : null;
+        return taken;
+      }
       case 'mouseMoved':
         this.fireMouse('mousemove', p.x, p.y, button, buttons);
         // Measured: only the left button's drag stays the overlay's.
-        return this.pressed && (buttons & 1) === 1;
+        return !!this.pressed && this.pressed === this.drawing.overlayWindow && (buttons & 1) === 1;
       case 'mouseReleased':
-        this.pressed = false;
+        this.pressed = null;
         return this.fireMouse('mouseup', p.x, p.y, button, buttons);
     }
     return false;

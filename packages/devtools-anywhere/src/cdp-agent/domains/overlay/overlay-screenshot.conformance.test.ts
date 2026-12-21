@@ -446,3 +446,47 @@ test('an Escape ends inspect mode under every tool, the tool staying, and under 
     return counts;
   });
 });
+
+test("the browser's own wheel scrolls the page under the tool, as Chrome's", async () => {
+  try {
+    await both(async side => {
+      await start(side);
+      await t.page.mouse.move(100, 100);
+      await t.page.mouse.wheel({ deltaY: 120 });
+      await t.page.waitForFunction(() => scrollY > 0, { timeout: 2000 }).catch(() => {});
+      // Without the page's wheel listeners: Chrome's get the wheel, ours not, the overlay's iframe
+      // having the browser's own mouse (docs/limitations.md); the scroll goes on to the page.
+      const r = await t.page.evaluate(() => ({ scrolled: scrollY > 0 }));
+      await stop(side);
+      await t.page.evaluate(() => scrollTo(0, 0));
+      return r;
+    });
+  } finally {
+    await t.page.mouse.move(1, 399);
+  }
+});
+
+test("the overlay's iframe taken out by the page mid-drag drops the drag: the moves are the page's again", async () => {
+  await start(t.ours);
+  await t.ours.clear();
+  await record();
+  await mouse(t.ours, 'mousePressed', [50, 60], 1);
+  await mouse(t.ours, 'mouseMoved', [80, 90], 1);
+  // The page takes our layer out; it is put back as a new document, with no drag going.
+  await t.page.evaluate(() => document.querySelector('[data-devtools-anywhere="overlay-screenshot"]')?.remove());
+  for (
+    let i = 0;
+    i < 50 && !(await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.screenshotReady()));
+    i++
+  )
+    await frames();
+  await frames();
+  await mouse(t.ours, 'mouseMoved', [120, 130], 1);
+  await mouse(t.ours, 'mouseReleased', [120, 130], 0);
+  await frames();
+  const events = await recorded();
+  const requested = await t.ours.events('Overlay.screenshotRequested');
+  await stop(t.ours);
+  assert.deepEqual(requested, []);
+  assert.ok(events.includes('mousemove div#box'), events.join());
+});
