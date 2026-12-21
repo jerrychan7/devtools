@@ -517,6 +517,7 @@ export function registerOverlay(
     overlayPage = 'highlight';
     windowControlsCalls = [];
     mergedUntooled = false;
+    areaScreenshot = false;
     clearTimeout(viewSizeTimer);
     applyTool();
   });
@@ -601,8 +602,8 @@ export function registerOverlay(
    * the page, ends the highlight and picks the right tool, inspect mode's included.
    */
   const hideOnMove = (event: Event) => {
-    // A mouse's only, as in Chrome (kMouseMove): not a touch's nor a pen's.
-    if (tool !== 'highlight' || (event as PointerEvent).pointerType !== 'mouse' || !targetOf(event)) return;
+    // A mouse's (or a pen's, which CDP sends as mouse events), as in Chrome (kMouseMove): not a touch's.
+    if (tool !== 'highlight' || (event as PointerEvent).pointerType === 'touch' || !targetOf(event)) return;
     movedAway.add(event);
     mouseMoveAway = true;
     highlighter.hide();
