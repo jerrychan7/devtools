@@ -34,9 +34,9 @@ export interface AccessibilityOf {
   (el: Element): Promise<FrameAccessibility | null>;
   /**
    * Now: null without accessibility.js or when it failed to load, undefined while it loads (which
-   * this starts; `loaded` is called once it is in).
+   * this starts; the caller asks again later).
    */
-  now(el: Element, loaded: () => void): FrameAccessibility | null | undefined;
+  now(el: Element): FrameAccessibility | null | undefined;
 }
 
 /**
@@ -88,7 +88,7 @@ export function frameAccessibility(ctx: Context, load: AccessibilityLoader | und
       return null;
     }
   };
-  of.now = (el: Element, onLoaded: () => void): FrameAccessibility | null | undefined => {
+  of.now = (el: Element): FrameAccessibility | null | undefined => {
     if (!load) return null;
     try {
       if (loaded) return compute(loaded, el);
@@ -97,7 +97,7 @@ export function frameAccessibility(ctx: Context, load: AccessibilityLoader | und
     }
     // One that failed is tried again a few seconds after, the highlights drawn meanwhile without it.
     if (performance.now() - failed < RETRY_AFTER) return null;
-    loading().then(onLoaded, () => {});
+    if (!module) loading().catch(() => {});
     return undefined;
   };
   return of;

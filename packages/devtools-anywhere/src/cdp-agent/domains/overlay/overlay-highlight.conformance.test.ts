@@ -224,3 +224,133 @@ test('highlightRect and highlightQuad draw as Chrome does', async () => {
     side.send('Overlay.highlightQuad', { quad: [50, 60, 250, 90, 220, 190, 40, 150], color, outlineColor })
   );
 });
+
+/** Our overlay's drawHighlight calls, all of them (a selector's matches have one each). */
+const drawnHighlights = async () =>
+  (await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls()))
+    .filter(c => c[0] === 'drawHighlight')
+    .map(c => c[1] as Record<string, unknown>);
+
+/** Chrome's highlight data of a node, as Blink computes it now. */
+async function chromeHighlight(expression: string): Promise<Record<string, unknown>> {
+  const { highlight } = await t.chrome.send('Overlay.getHighlightObjectForTest', {
+    nodeId: await nodeId(t.chrome, expression),
+    includeStyle: true,
+  });
+  return highlight as Record<string, unknown>;
+}
+
+/** A highlight's box paths, rounded, by name: their geometry without the config's colors. */
+const shapes = (paths: unknown) => roundPaths(paths).map(p => [Reflect.get(p, 'name'), p.path]);
+
+/** Waits for one of our drawHighlight calls to have Chrome's paths (and label) for `expression`. */
+async function followed(what: string, expression: string, label = true) {
+  const chrome = await chromeHighlight(expression);
+  const want = shapes(chrome['paths']);
+  let last: unknown;
+  for (let i = 0; i < 30; i++) {
+    await frames();
+    const calls = await drawnHighlights();
+    const call = calls.find(c => {
+      try {
+        assert.deepEqual(shapes(c['paths']), want);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (call) {
+      if (label) assert.deepEqual(call['elementInfo'], chrome['elementInfo'], `${what}: the label`);
+      return;
+    }
+    last = calls.map(c => shapes(c['paths']));
+  }
+  assert.fail(`${what}: the highlight did not follow the node: ${JSON.stringify(last)} != ${JSON.stringify(want)}`);
+}
+
+// Chrome draws the highlight again on every frame (FrameOverlay::UpdatePrePaint, from the frame
+// view's prepaint): it follows a node a script or an animation moves or resizes, its label too.
+test("a node's highlight follows the node as it changes, as Chrome's does", async () => {
+  const box = byId('box');
+  try {
+    await t.ours.send('Overlay.highlightNode', { nodeId: await nodeId(t.ours, box), highlightConfig: DEFAULT });
+    await drawn(true);
+    await t.page.evaluate(() => {
+      const el = document.getElementById('box') as HTMLElement;
+      el.style.width = '160px';
+      el.style.transform = 'translate(30px, 20px)';
+    });
+    await followed('resized and moved by a script', box);
+    // A running animation: drawn anew as it goes.
+    await t.page.evaluate(() => {
+      const el = document.getElementById('box') as HTMLElement;
+      el.style.transform = '';
+      el.animate([{ translate: '0 0' }, { translate: '300px 0' }], { duration: 100000 });
+    });
+    const first = JSON.stringify((await drawnHighlights())[0]?.['paths']);
+    let moved = false;
+    for (let i = 0; i < 30 && !moved; i++) {
+      await frames();
+      moved = JSON.stringify((await drawnHighlights())[0]?.['paths']) !== first;
+    }
+    assert.ok(moved, 'the highlight moves with the animation');
+  } finally {
+    await t.ours.send('Overlay.hideHighlight');
+    await t.page.evaluate(() => {
+      const el = document.getElementById('box') as HTMLElement;
+      for (const a of el.getAnimations()) a.cancel();
+      el.style.width = '100px';
+      el.style.transform = '';
+    });
+  }
+});
+
+test("a text node's highlight and a selector's matches follow their nodes too", async () => {
+  try {
+    const text = `${byId('para')}.firstChild`;
+    await t.ours.send('Overlay.highlightNode', { nodeId: await nodeId(t.ours, text), highlightConfig: DEFAULT });
+    await drawn(true);
+    await t.page.evaluate(() => {
+      (document.getElementById('para') as HTMLElement).style.top = '220px';
+    });
+    await followed('a text node moved', text);
+    await t.ours.send('Overlay.highlightNode', {
+      nodeId: await nodeId(t.ours, byId('flex')),
+      selector: '.m',
+      highlightConfig: DEVTOOLS,
+    });
+    await drawn();
+    await t.page.evaluate(() => {
+      (document.querySelectorAll('#flex .m')[1] as HTMLElement).style.paddingLeft = '25px';
+    });
+    // The matches' highlights have no label of their own.
+    await followed('a match resized', `document.querySelectorAll('#flex .m')[1]`, false);
+  } finally {
+    await t.ours.send('Overlay.hideHighlight');
+    await t.page.evaluate(() => {
+      (document.getElementById('para') as HTMLElement).style.top = '200px';
+      (document.querySelectorAll('#flex .m')[1] as HTMLElement).style.paddingLeft = '';
+    });
+  }
+});
+
+test("a still node's highlight is not drawn again on every frame", async () => {
+  try {
+    await t.ours.send('Overlay.highlightNode', { nodeId: await nodeId(t.ours, byId('box')), highlightConfig: DEFAULT });
+    await drawn(true);
+    await frames();
+    // The calls the drawing layer last handed the package: the same array until it draws anew.
+    await t.page.evaluate(() => {
+      Object.assign(window, { __drawnBefore: window.__devtoolsAnywhereTest.overlay.drawnCalls() });
+    });
+    for (let i = 0; i < 5; i++) await frames();
+    assert.ok(
+      await t.page.evaluate(
+        () => Reflect.get(window, '__drawnBefore') === window.__devtoolsAnywhereTest.overlay.drawnCalls()
+      ),
+      'nothing drawn again'
+    );
+  } finally {
+    await t.ours.send('Overlay.hideHighlight');
+  }
+});

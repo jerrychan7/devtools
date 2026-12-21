@@ -2,10 +2,10 @@ import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
 import { closestOwn } from '../../core/nodes/nodes';
 import type { Frame } from '../../core/frames/frames';
-import { ownerContentToTop, parentFrameDocument } from '../../core/frames/geometry';
+import { ownerContentToTop } from '../../core/frames/geometry';
 import { childTargets } from '../../core/frames/child-targets';
 import { FAN_OUT_TIMEOUT, mergedFrames, ownerOfId } from '../../core/frames/merged-frames';
-import { documentOf, isElement, isFrameOwner, isNode, isText, realmOf } from '../../core/realm';
+import { documentOf, isElement, isFrameOwner, isNode, isText } from '../../core/realm';
 import { resolveNode } from '../dom/dom';
 import { CdpError } from '../../core/session';
 import { listenNative, nextFrame, unlistenNative } from '../../core/natives';
@@ -56,14 +56,14 @@ interface NodeTarget {
 /**
  * The highlight's tool: draws with Chrome's overlay code in the highlight's drawing layer what
  * `compose` makes of a node (Blink's InspectorHighlight), or a quad, or a merged iframe's node;
- * a node's again when the page scrolls or the viewport changes, like Chrome.
+ * a node's again on every frame while it is shown, like Chrome.
  */
 class Highlighter {
   private readonly drawing: OverlayDrawing;
-  /** The calls of a node's highlight; `redraw` asks for them again once more of their data is in. */
-  private readonly compose: (target: NodeTarget, redraw: () => void) => DrawCall[];
+  /** The calls of a node's highlight, as its data is now (the label's, once accessibility.js is in). */
+  private readonly compose: (target: NodeTarget) => DrawCall[];
 
-  constructor(drawing: OverlayDrawing, compose: (target: NodeTarget, redraw: () => void) => DrawCall[]) {
+  constructor(drawing: OverlayDrawing, compose: (target: NodeTarget) => DrawCall[]) {
     this.drawing = drawing;
     this.compose = compose;
   }
@@ -71,7 +71,6 @@ class Highlighter {
   private current: NodeTarget | null = null;
   /** Whether something is drawn. */
   private shownNow = false;
-  private tracking: AbortController | null = null;
   private cancelFrame: (() => void) | null = null;
   private drawn = 0;
 
@@ -164,48 +163,29 @@ class Highlighter {
   /** Highlights a node, and the matches of `selector` (highlightNode's), with their labels. */
   element(node: Element | Text, config: Config = {}, bump = true, selector?: string, info = true) {
     if (bump) this.drawn++;
-    if (this.current?.node !== node || !this.tracking) this.track(node);
     this.current = { node, config, selector, info };
+    if (!this.cancelFrame) this.track();
     this.draw(this.current);
   }
 
-  /** Redraws at most once per frame. */
-  private redraw = () => {
-    if (this.cancelFrame) return;
-    this.cancelFrame = nextFrame(() => {
-      this.cancelFrame = null;
+  /**
+   * Draws the node anew on every frame while it is highlighted, as Chrome's prepaint does
+   * (FrameOverlay::UpdatePrePaint invalidates the overlay each frame, and the inspect tool draws
+   * again from the node's layout): an animation, a script's change, a scroll or resize moves the
+   * highlight and its label with the node. The drawing layer sends the package nothing when the
+   * calls are the same as the last ones. By the browser's own requestAnimationFrame: the page's
+   * wrappers (zone.js) do not see the loop.
+   */
+  private track() {
+    const onFrame = () => {
+      this.cancelFrame = nextFrame(onFrame);
+      // Disconnected: what was drawn stays, as before; drawn again once it is back.
       if (this.current?.node.isConnected) this.draw(this.current);
-    });
-  };
-
-  private track(node: Element | Text) {
-    if (this.tracking) this.tracking.abort();
-    this.tracking = new AbortController();
-    const options = {
-      capture: true,
-      passive: true,
-      signal: this.tracking.signal,
     };
-    // Scrolling in the iframes holding the node moves it too, and does not reach the top window.
-    for (
-      let doc = documentOf(node), parent = parentFrameDocument(doc);
-      parent;
-      doc = parent, parent = parentFrameDocument(doc)
-    )
-      listenNative(realmOf(doc), 'scroll', this.redraw, options);
-    // By the browser's own addEventListener: the page's wrappers (zone.js) do not see ours.
-    listenNative(globalThis, 'scroll', this.redraw, options);
-    listenNative(globalThis, 'resize', this.redraw, options);
-    // Pinch zoom and the on-screen keyboard move the visual viewport only.
-    if (visualViewport) {
-      listenNative(visualViewport, 'scroll', this.redraw, options);
-      listenNative(visualViewport, 'resize', this.redraw, options);
-    }
+    this.cancelFrame = nextFrame(onFrame);
   }
 
   private untrack() {
-    this.tracking?.abort();
-    this.tracking = null;
     this.current = null;
     this.cancelFrame?.();
     this.cancelFrame = null;
@@ -214,7 +194,7 @@ class Highlighter {
   private draw(target: NodeTarget) {
     this.shownNow = true;
     // Kept while a node is highlighted, though drawn empty: not loaded anew each hover.
-    this.drawing.draw(this.compose(target, this.redraw), true);
+    this.drawing.draw(this.compose(target), true);
   }
 
   /**
@@ -468,17 +448,17 @@ export function registerOverlay(
   });
   // Kept while an element is highlighted, drawn empty for one with no grid or flex parts.
   const accessibility = frameAccessibility(ctx, loadAccessibility);
-  // The label's accessible name and role, drawn again once accessibility.js is in; worked out once
-  // per highlight, not again on each scroll.
+  // The label's accessible name and role, drawn once accessibility.js is in; worked out once per
+  // highlight, not again on each frame (a name or role changed meanwhile shows at the next hover).
   const named = new WeakMap<object, Map<Element, FrameAccessibility | null>>();
-  const highlighter = new Highlighter(gridDrawing, (target, redraw) => {
+  const highlighter = new Highlighter(gridDrawing, target => {
     let known = named.get(target);
     if (!known) named.set(target, (known = new Map()));
     const cache = known;
     return nodeHighlightCalls(ctx, target, target.info, el => {
       if (cache.has(el)) return cache.get(el) ?? null;
-      const found = accessibility.now(el, redraw);
-      // Not loaded yet: asked again once it is.
+      const found = accessibility.now(el);
+      // Not loaded yet: asked again at the next frame.
       if (found !== undefined) cache.set(el, found);
       return found ?? null;
     });
