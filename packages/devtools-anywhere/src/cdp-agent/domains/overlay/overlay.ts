@@ -950,7 +950,8 @@ export function registerOverlay(
       // Chrome asks for the config in every mode, none too (InspectorOverlayAgent::setInspectMode).
       const config = params.highlightConfig;
       if (!config) throw new CdpError('Internal error: highlight configuration parameter is missing');
-      if (params.mode === 'none') stopInspect?.();
+      // The area screenshot's tool is not there yet (roadmap): that mode inspects nothing.
+      if (params.mode === 'none' || params.mode === 'captureAreaScreenshot') stopInspect?.();
       else startInspect(config);
       pickTool();
     },

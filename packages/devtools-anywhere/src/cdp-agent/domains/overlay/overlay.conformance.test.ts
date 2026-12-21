@@ -85,6 +85,15 @@ test('inspect mode swallows the click and requests the clicked node', async () =
   assert.equal((await t.ours.events('Overlay.inspectNodeRequested')).length, 1);
 });
 
+// Chrome's area screenshot tool is not there yet (roadmap): the mode is accepted and inspects nothing.
+test('captureAreaScreenshot mode picks no node', async () => {
+  await t.ours.clear();
+  await t.ours.send('Overlay.setInspectMode', { mode: 'captureAreaScreenshot', highlightConfig: {} });
+  await t.page.click('#app');
+  assert.deepEqual(await t.ours.events('Overlay.inspectNodeRequested'), []);
+  await t.ours.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} });
+});
+
 test('highlightNode shows the info label only when showInfo is true', async () => {
   const { root } = await t.ours.send('DOM.getDocument', { depth: 0 });
   const { nodeId } = await t.ours.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.box' });
