@@ -16,8 +16,8 @@ const CHANGES = [
  * as measured in Chrome 159: after a layout or a removal, at the start of the frame after the one
  * that laid the change out (before the page's animation frame callbacks of that frame, where it can:
  * see the limitations); after a scroll or a resize of the viewport, right away, as Chrome does it at
- * the start of the frame that sends the scroll event. Main-thread animations run, it is taken every
- * frame.
+ * the start of the frame that sends the scroll event. While an animation runs (on the main thread
+ * or not, which the page cannot tell), it is taken every frame.
  *
  * Layouts cannot be seen from the page: they are taken from what makes them, the mutations of the
  * roots `watch` is given and the animations script plays (which the caller reports with `changed`),
@@ -30,29 +30,41 @@ export function hoverAfterChange(rehover: () => void, top: Window) {
   let ready = false;
   /** A change not laid out yet. */
   let dirty = false;
+  /** The hover was taken for a scroll in this frame already. */
+  let scrolled = false;
   let roots: Node[] = [];
 
   /**
    * Whether a root watched runs an animation, which may move things under the mouse every frame (a
    * document's `getAnimations()` leaves out its shadow trees').
    */
-  const animating = () =>
-    roots.some(root => {
-      const tree = root as Document | ShadowRoot;
-      return typeof tree.getAnimations === 'function' && tree.getAnimations().some(a => a.playState === 'running');
-    });
+  const animating = () => {
+    try {
+      return roots.some(root => {
+        const tree = root as Document | ShadowRoot;
+        return typeof tree.getAnimations === 'function' && tree.getAnimations().some(a => a.playState === 'running');
+      });
+    } catch {
+      // A page that replaced getAnimations() with one that throws.
+      return false;
+    }
+  };
 
   function tick() {
     armed = false;
-    if (ready) {
-      ready = false;
-      rehover();
-    }
-    // The frame now starting lays out what changed: the hover is taken at the next one.
-    if (dirty || animating()) {
-      dirty = false;
-      ready = true;
-      arm();
+    scrolled = false;
+    try {
+      if (ready) {
+        ready = false;
+        rehover();
+      }
+    } finally {
+      // The frame now starting lays out what changed: the hover is taken at the next one.
+      if (dirty || animating()) {
+        dirty = false;
+        ready = true;
+        arm();
+      }
     }
   }
 
@@ -64,13 +76,18 @@ export function hoverAfterChange(rehover: () => void, top: Window) {
 
   /** Something changed that the next frame lays out. */
   function changed() {
-    if (!roots.length) return;
+    if (!roots.length || dirty) return;
     dirty = true;
     arm();
   }
 
-  /** The viewport or a scroller moved: as in Chrome, the hover is taken now. */
-  const moved = () => rehover();
+  /** The viewport or a scroller moved: as in Chrome, the hover is taken now, once a frame. */
+  function moved() {
+    if (scrolled) return;
+    scrolled = true;
+    arm();
+    rehover();
+  }
 
   const fontsOf = (root: Node) => (root.nodeType === 9 ? (root as Document).fonts : undefined);
 

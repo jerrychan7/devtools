@@ -267,6 +267,7 @@ test('a hovered iframe removed takes its document out silently', async () => {
 });
 
 test('a drag goes on to its frame once the pressed element is removed or the frame navigated', async () => {
+  // The commands after the removal take the hover: none is taken again for it after the release.
   await same([
     move(150, 150),
     press(150, 150),
@@ -462,15 +463,28 @@ const inFrame =
   () =>
     t.page.evaluate(`(${fn.toString()})(document.getElementById('frame').contentDocument)`);
 
+/** Marks where the change starts, before the first step that is neither a mouse command nor a wait. */
+const mark = inPage(() => void window.__inputEvents?.push('--'));
+
+/** Like `same`, and the hover was taken again after the change: so that no case passes empty. */
+async function follows(steps: (Step | Action)[]) {
+  const at = steps.findIndex(step => typeof step === 'function' && step !== frames);
+  const events = await same([...steps.slice(0, at), mark, ...steps.slice(at)]);
+  assert.ok(
+    events.slice(events.indexOf('--')).some(e => /^mouse(over|out|leave) /.test(e)),
+    events.join('\n')
+  );
+}
+
 // Measured in Chrome 159: once the page changed under a still mouse, a layout (not a change of style
 // alone, such as pointer-events or visibility), a removal or a scroll, Chrome hit-tests again at the
 // last point of the mouse's commands (not a wheel's, nor a tap's), at the start of the frame after the
 // one that laid the change out: boundary events only, without modifiers, with the buttons held.
 test('the hover follows the page changing under a still mouse', async () => {
-  await same([move(150, 150), innerAway, frames, move(50, 50)]);
-  await same([innerUnder, frames]);
-  await same([move(150, 150), removeInner, frames]);
-  await same([
+  await follows([move(150, 150), innerAway, frames, move(50, 50)]);
+  await follows([innerUnder, frames]);
+  await follows([move(150, 150), removeInner, frames]);
+  await follows([
     move(150, 150),
     inPage(() => {
       const wrapper = document.createElement('div');
@@ -480,7 +494,7 @@ test('the hover follows the page changing under a still mouse', async () => {
     }),
     frames,
   ]);
-  await same([
+  await follows([
     inPage(() => {
       const cover = document.createElement('div');
       cover.id = 'cover';
@@ -489,34 +503,56 @@ test('the hover follows the page changing under a still mouse', async () => {
     }),
     frames,
   ]);
-  await same([move(150, 150), () => style('inner', { display: 'none' }), frames]);
-  await same([move(150, 150, { modifiers: 8 }), innerAway, frames]);
+  await follows([move(150, 150), () => style('inner', { display: 'none' }), frames]);
+  await follows([move(150, 150, { modifiers: 8 }), innerAway, frames]);
 });
 
 test('the hover follows a still mouse into, inside and out of a same-origin iframe', async () => {
-  await same([
+  await follows([
     move(300, 300),
     inFrame(doc => ((doc.getElementById('frame-inner') as HTMLElement).style.marginTop = '200px')),
     frames,
   ]);
-  await same([move(300, 300), inFrame(doc => doc.defaultView?.scrollTo(0, 100)), frames]);
-  await same([move(300, 300), () => style('frame', { left: '500px' }), frames, move(50, 50)]);
-  await same([move(450, 300), () => style('frame', { left: '400px' }), frames, move(50, 50)]);
+  await follows([move(300, 300), inFrame(doc => doc.defaultView?.scrollTo(0, 100)), frames]);
+  await follows([move(300, 300), () => style('frame', { left: '500px' }), frames, move(50, 50)]);
+  await follows([move(450, 300), () => style('frame', { left: '400px' }), frames, move(50, 50)]);
 });
 
 test('the hover follows the page changing under a still mouse with a button held', async () => {
-  await same([move(150, 150), press(150, 150), innerAway, frames, release(150, 150)]);
-  await same([move(300, 300), press(300, 300), () => style('frame', { left: '500px' }), frames, release(300, 300)]);
+  await follows([move(150, 150), press(150, 150), innerAway, frames, release(150, 150)]);
+  await follows([move(300, 300), press(300, 300), () => style('frame', { left: '500px' }), frames, release(300, 300)]);
   // Out of the viewport the press holds the root element; once released, the page is left.
-  await same([press(-10, 50), innerUnder, frames, release(-10, 50), innerAway, frames]);
+  await follows([press(-10, 50), innerUnder, frames, release(-10, 50), innerAway, frames]);
 });
 
 test('the hover after a change is at the last point of the mouse, not of a wheel or a tap', async () => {
   // Chrome's wheel comes later: waited for before the change.
-  await same([{ type: 'mouseWheel', x: 150, y: 150, deltaX: 0, deltaY: 0 }, frames, innerUnder, frames]);
-  await same([tap(150, 150), frames, innerAway, frames]);
-  await same([emulation(true), touchAlong([150, 150]), frames, innerAway, frames, emulation(false)]);
-  await same([emulation(true), innerUnder, frames, emulation(false)]);
+  await follows([{ type: 'mouseWheel', x: 150, y: 150, deltaX: 0, deltaY: 0 }, frames, innerUnder, frames]);
+  await follows([tap(150, 150), frames, innerAway, frames]);
+  await follows([emulation(true), touchAlong([150, 150]), frames, innerAway, frames, emulation(false)]);
+  await follows([emulation(true), innerUnder, frames, emulation(false)]);
+});
+
+// Chrome takes the hover before it sends the scroll event; ours, in the scroll's first listeners.
+test('the hover follows a scroll of the page under a still mouse', async () => {
+  await follows([
+    move(150, 150),
+    inPage(() => {
+      const box = document.getElementById('box') as HTMLElement;
+      box.style.position = 'absolute';
+      document.body.style.height = '3000px';
+      const stop = new AbortController();
+      (window as unknown as { __stopScroll: AbortController }).__stopScroll = stop;
+      addEventListener('scroll', () => window.__inputEvents?.push('scroll'), { signal: stop.signal });
+      scrollTo(0, 120);
+    }),
+    frames,
+    inPage(() => {
+      (window as unknown as { __stopScroll: AbortController }).__stopScroll.abort();
+      document.body.style.height = '';
+      scrollTo(0, 0);
+    }),
+  ]);
 });
 
 // Measured in Chrome 159: mostly after the frame callbacks of the frame that lays the change out, and

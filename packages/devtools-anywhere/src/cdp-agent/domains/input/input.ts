@@ -202,8 +202,9 @@ export function registerInput({ session, frames, probe, shadowRoots }: Context) 
 
   /**
    * Observes the documents of `targets` and the shadow roots they are in (closed ones too, reached as
-   * their children's parent), for removals, and with the other shadow roots of those documents for
-   * changes that may move what is under the mouse; and only them.
+   * their children's parent) for removals, and these with every shadow root of those documents that
+   * `shadowRoots` knows for changes that may move what is under the mouse (attributes the agent
+   * writes, such as forced pseudo-classes, included: they may change the layout too); and only them.
    */
   function watch(targets: Target[]) {
     const roots = new Set<Node>();
