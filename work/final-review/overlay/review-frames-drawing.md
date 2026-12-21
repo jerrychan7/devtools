@@ -40,9 +40,9 @@ D6. 加载失败后「每隔几秒重试」可能无效（同 URL 的 `import()`
 D7. 检查模式下悬停在 grid/flex 与普通元素间切换，每次销毁重建 iframe（`overlay.ts:424-426`、`drawing.ts:164-170`）；保留 iframe 只 reset。
 D8. 每帧循环与 window 监听器走页面可见的全局（`tools.ts:321`、`isolation-input.ts:216`、`overlay.ts:418`），会被 zone.js 看到、被 `getEventListeners(window)` 列出；改用 natives 的 raf、listen/unlisten，或写进 limitations。
 D9. 构建期自由标识符分析不分作用域（`scripts/inspector-overlay.ts:71-106`）；遇到既引用又声明的浏览器全局名时让构建失败。
-D10. `domains/overlay/inspector-overlay/README.md:20` 与 `work/final-review/overlay-drawing.md`「结构」写的 `geometry/` 实为 `highlights/`。
-D11. `work/final-review/overlay-top-layer.md:34` 层级顺序过时，按现 RANK（vision、tools、highlight、highlightDrawing、drawing、device、viewportSize、layoutShifts、fpsMeter）改。
-D12. `work/final-review/overlay-drawing.md`「进度」停在实现前；补实现提交与内容去处。
+D10. `domains/overlay/inspector-overlay/README.md:20` 与 `work/final-review/overlay/overlay-drawing.md`「结构」写的 `geometry/` 实为 `highlights/`。
+D11. `work/final-review/overlay/overlay-top-layer.md:34` 层级顺序过时，按现 RANK（vision、tools、highlight、highlightDrawing、drawing、device、viewportSize、layoutShifts、fpsMeter）改。
+D12. `work/final-review/overlay/overlay-drawing.md`「进度」停在实现前；补实现提交与内容去处。
 
 另：各相关卡片（drawing、top-layer、others、merged-frames、embed-cross-origin）里的提交号换成 dev/0.6.0 上的哈希。
 

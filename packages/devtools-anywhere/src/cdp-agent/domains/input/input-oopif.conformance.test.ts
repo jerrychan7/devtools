@@ -474,7 +474,7 @@ test('ours: a tap started next to a cross-origin iframe and lifted across its ed
     const expected = await run(chromeSide, side => tapAcross(side, true, into));
     const actual = await run(oursSide, side => tapAcross(side, false, into));
     // Lifted out of the iframe's viewport, where in it the tap's mouse events go follows Chrome's
-    // gesture detection (work/final-review/review-input.md): their y left out.
+    // gesture detection (work/final-review/input/review-input.md): their y left out.
     const where = (r: typeof expected) =>
       into ? r : JSON.parse(JSON.stringify(r).replace(/("(?:mouse\w+|click)","html",null,-?\d+,)-?\d+/g, '$1"y"'));
     assert.deepEqual(where(actual), where(expected));

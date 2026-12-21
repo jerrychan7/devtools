@@ -15,7 +15,7 @@
 
 ## 协议字段对照
 
-无新增字段，沿用 `work/final-review/input-pointer-leave.md` 的对照。
+无新增字段，沿用 `work/final-review/input/input-pointer-leave.md` 的对照。
 
 ## 差异
 

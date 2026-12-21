@@ -43,7 +43,7 @@
    - 处理：判定不改，现有行为与 Chrome 布局后的行为一致；放回后第一次事件的时机差异归入 `work/input-hover-after-layout.md` 一类的时机问题，接受；加对照用例（「a drag goes on into an iframe removed and put back」，放回后先强制布局）
 11. `removals` 每个被移除节点 × 目标都重算 `ancestry`。
    - 处理：已修。先用各悬停链节点的集合过滤，命中才在链上查找
-12. `work/final-review/input-pointer-leave.md` 过时。
+12. `work/final-review/input/input-pointer-leave.md` 过时。
    - 处理：已更新「悬停的元素被移除」的「我们」与处理栏（补 4af5ff56、5851d352、d88c36b7）、enter/leave 沿扁平树；该卡提交号核对过均已在 dev/0.6.0 上，无需替换
 
 关于「被移除节点的接替者只能根据 MutationObserver 记录事后判断」：按序重放后与 Chrome 实测一致，没有可观察差异，不写 limitations。
