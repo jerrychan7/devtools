@@ -694,7 +694,7 @@ test("DevTools' own scripts are ignore-listed once, next to the user's rules", {
   const KEY = 'skip-stack-frames-pattern';
   const SEEDED = 'devtools-anywhere-ignore-list-seeded';
   // The stored rule, spelled out: users keep it in their settings, so a change to it is breaking.
-  const OWN = '/(probe\\.iife\\.js|devtools-anywhere\\.iife\\.js|snapdom\\.js)$';
+  const OWN = '/(probe\\.iife\\.js|devtools-anywhere\\.iife\\.js|devtools-anywhere-early\\.iife\\.js|snapdom\\.js)$';
   /** Reloads the page with these preferences, and returns the rules the new frontend uses. */
   const reloadWith = async (prefs: Record<string, string | null>) => {
     // The frontend's preferences are the localStorage of its origin, the page's.
@@ -887,6 +887,64 @@ test("the Accessibility pane shows the selected node's role and name", { skip },
 });
 
 // Last: it reloads the page into shell mode and back.
+test("the Command menu's Capture area screenshot saves the area dragged on the page", { skip }, async () => {
+  /** Runs a frontend action, as the Command menu does. */
+  const run = (id: string) =>
+    frontend.evaluate(async id => {
+      // The built frontend has no type declarations; only this much of it is used.
+      const {
+        ActionRegistry,
+      }: {
+        ActionRegistry: { ActionRegistry: { instance(): { getAction(id: string): { execute(): Promise<boolean> } } } };
+      } = await (
+        await import(document.querySelector<HTMLScriptElement>('script[type=module]')?.src ?? '')
+      ).modules['ui/legacy/legacy.js']();
+      await ActionRegistry.ActionRegistry.instance().getAction(id).execute();
+    }, id);
+  // The screenshot is saved by a link's click (upstream's HostRuntime.saveScreenshot), to a blob
+  // URL of the image: its size taken here.
+  await frontend.evaluate(() => {
+    const blobs = new Map<string, Blob>();
+    const create = URL.createObjectURL;
+    URL.createObjectURL = (blob: Blob | MediaSource) => {
+      const url = create(blob);
+      if (blob instanceof Blob) blobs.set(url, blob);
+      return url;
+    };
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      const blob = blobs.get(this.href);
+      if (!this.download || !blob) return click.call(this);
+      const name = this.download;
+      void createImageBitmap(blob).then(image =>
+        Reflect.set(window, '__saved', { name, width: image.width, height: image.height })
+      );
+    };
+  });
+  await run('elements.capture-area-screenshot');
+  // The tool's layer over the page, in once inspector-overlay.js is loaded, takes the mouse.
+  const toolAt = (x: number, y: number) =>
+    page.evaluate(
+      (x, y) => document.elementFromPoint(x, y)?.getAttribute('data-devtools-anywhere') === 'overlay-screenshot',
+      x,
+      y
+    );
+  await waitFor(() => toolAt(20, 30));
+  await page.mouse.move(20, 30);
+  await page.mouse.down();
+  await page.mouse.move(120, 80);
+  await page.mouse.move(220, 130);
+  await page.mouse.up();
+  const saved = await waitFor(() => frontend.evaluate(() => Reflect.get(window, '__saved') as unknown));
+  assert.deepEqual(saved, {
+    name: `${new URL(page.url()).host}${new URL(page.url()).pathname}.png`,
+    width: 200,
+    height: 100,
+  });
+  // The request ends the mode (upstream's OverlayModel): the page gets its mouse back.
+  await waitFor(async () => !(await toolAt(20, 30)));
+});
+
 test('the toolbar keeps DevTools open across reloads, and reloads the page', { skip }, async () => {
   /** A button of the frontend whose label starts with `label`, and the frontend currently shown. */
   const button = async (label: string) => {
@@ -948,62 +1006,4 @@ test('the toolbar keeps DevTools open across reloads, and reloads the page', { s
   });
   await (await waitFor(() => button('Stop keeping DevTools open'))).click();
   await waitFor(async () => !(await inShell()));
-});
-
-test("the Command menu's Capture area screenshot saves the area dragged on the page", { skip }, async () => {
-  /** Runs a frontend action, as the Command menu does. */
-  const run = (id: string) =>
-    frontend.evaluate(async id => {
-      // The built frontend has no type declarations; only this much of it is used.
-      const {
-        ActionRegistry,
-      }: {
-        ActionRegistry: { ActionRegistry: { instance(): { getAction(id: string): { execute(): Promise<boolean> } } } };
-      } = await (
-        await import(document.querySelector<HTMLScriptElement>('script[type=module]')?.src ?? '')
-      ).modules['ui/legacy/legacy.js']();
-      await ActionRegistry.ActionRegistry.instance().getAction(id).execute();
-    }, id);
-  // The screenshot is saved by a link's click (upstream's HostRuntime.saveScreenshot), to a blob
-  // URL of the image: its size taken here.
-  await frontend.evaluate(() => {
-    const blobs = new Map<string, Blob>();
-    const create = URL.createObjectURL;
-    URL.createObjectURL = (blob: Blob | MediaSource) => {
-      const url = create(blob);
-      if (blob instanceof Blob) blobs.set(url, blob);
-      return url;
-    };
-    const click = HTMLAnchorElement.prototype.click;
-    HTMLAnchorElement.prototype.click = function () {
-      const blob = blobs.get(this.href);
-      if (!this.download || !blob) return click.call(this);
-      const name = this.download;
-      void createImageBitmap(blob).then(image =>
-        Reflect.set(window, '__saved', { name, width: image.width, height: image.height })
-      );
-    };
-  });
-  await run('elements.capture-area-screenshot');
-  // The tool's layer over the page, in once inspector-overlay.js is loaded, takes the mouse.
-  const toolAt = (x: number, y: number) =>
-    page.evaluate(
-      (x, y) => document.elementFromPoint(x, y)?.getAttribute('data-devtools-anywhere') === 'overlay-screenshot',
-      x,
-      y
-    );
-  await waitFor(() => toolAt(20, 30));
-  await page.mouse.move(20, 30);
-  await page.mouse.down();
-  await page.mouse.move(120, 80);
-  await page.mouse.move(220, 130);
-  await page.mouse.up();
-  const saved = await waitFor(() => frontend.evaluate(() => Reflect.get(window, '__saved') as unknown));
-  assert.deepEqual(saved, {
-    name: `${new URL(page.url()).host}${new URL(page.url()).pathname}.png`,
-    width: 200,
-    height: 100,
-  });
-  // The request ends the mode (upstream's OverlayModel): the page gets its mouse back.
-  await waitFor(async () => !(await toolAt(20, 30)));
 });
