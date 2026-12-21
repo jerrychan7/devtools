@@ -13,7 +13,7 @@
 // shares them, live, as Chrome's do (early-handle.ts's openerTimeLocale).
 import { CdpError } from '../../../core/session';
 import { EARLY, onWindows, type PageWindow } from './windows';
-import { earlyHandle, maskOf, linkedTimeLocale, publishTimeLocale } from './early-handle';
+import { earlyHandle, maskOf, linkedTimeLocale, openerTells, publishTimeLocale } from './early-handle';
 import { knownLocale, knownTimeZone, wrapTimeLocale, type TimeLocale } from './time-locale-realm';
 
 /** The early bundle's wrapping of the top window, taken over (early-handle.ts). */
@@ -22,7 +22,6 @@ const early = earlyHandle(globalThis)?.timeLocale;
 const shared = linkedTimeLocale(globalThis);
 /** The overrides in effect, which the wrappers read: the opener's, else the early bundle's, when it wrapped first. */
 const state: TimeLocale = shared ?? early?.state ?? {};
-publishTimeLocale(globalThis, state);
 const owners: { timeZone?: object | undefined; locale?: object | undefined } = {};
 
 /** The function unwrapping each window wrapped. */
@@ -57,22 +56,58 @@ function tell() {
 }
 
 /**
- * The same-origin tabs' word that a time zone or locale changed: one sharing them with this one (its
- * opener's, or a tab it opened) changed what this one's state reads, which its workers are told of then.
- * The others find no change.
+ * The tellers (tell) of the documents sharing this state: this one's, its opener's and the other tabs
+ * sharing them, of the same origin. A change any of them makes is told to all their workers before the
+ * command returns, as Chrome's are given it at once (measured on 159); a word on a BroadcastChannel would
+ * come after the next message to a worker. Joined from the opener's handle, else this document's own.
+ */
+let tells: Set<() => void> = (shared && openerTells(globalThis)) || new Set();
+tells.add(tell);
+publishTimeLocale(globalThis, state, tells);
+// A document gone (reloaded, navigated, closed) is told no more; one restored from the back/forward
+// cache is again.
+addEventListener('pagehide', () => tells.delete(tell));
+addEventListener('pageshow', () => tells.add(tell));
+
+/** Joins the tellers of the opener's document of the moment, once it reloaded or navigated. */
+function rejoin() {
+  if (!shared) return;
+  const now = openerTells(globalThis);
+  if (!now || now === tells) return;
+  tells.delete(tell);
+  tells = now;
+  tells.add(tell);
+}
+
+/**
+ * The same-origin tabs' word that a time zone or locale changed: the tabs of a reloaded opener join its
+ * new document's tellers then, and tell their workers of its first change after this word, not before the
+ * command returns. The others find no change. Not said when a document starts: a page in the
+ * back/forward cache that hears it is evicted (Chrome 159).
  */
 const CHANNEL = 'devtools-anywhere:time-locale';
 let channel: BroadcastChannel | undefined;
 try {
   channel = new BroadcastChannel(CHANNEL);
-  channel.onmessage = tell;
+  channel.onmessage = () => {
+    rejoin();
+    tell();
+  };
 } catch {
-  // No BroadcastChannel: the workers of tabs sharing them are not told.
+  // No BroadcastChannel: the tabs of a reloaded opener tell their workers of their own changes only.
 }
 
 function changed() {
   onWindows('timeLocale', apply);
-  tell();
+  rejoin();
+  for (const teller of tells) {
+    try {
+      teller();
+    } catch {
+      // A document gone.
+      tells.delete(teller);
+    }
+  }
   channel?.postMessage(0);
 }
 

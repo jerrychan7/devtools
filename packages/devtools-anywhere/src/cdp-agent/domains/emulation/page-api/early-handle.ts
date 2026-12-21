@@ -30,7 +30,12 @@ export interface EmulationCopy {
 /** The early bundle's states, on its window. */
 export interface EarlyHandle {
   /** The time zone and locale the wrappers read, and the early bundle's undo of its wrapping. */
-  timeLocale?: { state: TimeLocale; undo?: (() => void) | undefined };
+  timeLocale?: {
+    state: TimeLocale;
+    undo?: (() => void) | undefined;
+    /** The agent's tellers of the documents sharing that state (time-locale.ts), to tell them all of a change at once. */
+    tells?: Set<() => void>;
+  };
   geolocation?: GeoState;
   idle?: IdleState;
 }
@@ -104,10 +109,24 @@ export function openerTimeLocale(w: object): TimeLocale | undefined {
   }
 }
 
-/** Leaves the state the wrappers of `w` read on its handle, for the tabs it opens (openerTimeLocale). */
-export function publishTimeLocale(w: object, state: TimeLocale): void {
+/** The tellers the opener of `w` shares its time zone and locale with (publishTimeLocale), if any. */
+export function openerTells(w: object): Set<() => void> | undefined {
+  try {
+    const opener = Reflect.get(w, 'opener') as object | null;
+    return opener ? earlyHandle(opener)?.timeLocale?.tells : undefined;
+  } catch {
+    // Another origin's.
+    return undefined;
+  }
+}
+
+/**
+ * Leaves the state the wrappers of `w` read on its handle, for the tabs it opens (openerTimeLocale), with
+ * the tellers of the documents sharing it (openerTells).
+ */
+export function publishTimeLocale(w: object, state: TimeLocale, tells: Set<() => void>): void {
   const handle = earlyHandle(w) ?? {};
-  handle.timeLocale = { state, undo: handle.timeLocale?.undo };
+  handle.timeLocale = { state, undo: handle.timeLocale?.undo, tells };
   leaveHandle(w, handle);
 }
 

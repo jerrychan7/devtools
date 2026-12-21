@@ -12,7 +12,7 @@ import {
   WORKER_SCRIPT,
 } from '../worker/protocol';
 import { allowsWorker } from './csp';
-import { earlyHandle, openerTimeLocale } from '../domains/emulation/page-api/early-handle';
+import { earlyHandle, openerTells, openerTimeLocale } from '../domains/emulation/page-api/early-handle';
 import { PROBE_KEY } from './types';
 import { hide } from './natives';
 import type { WorkerPolicy } from './worker-policy';
@@ -142,6 +142,20 @@ export function hookWorkers(
     },
   };
   install(top, policy, undefined);
+  // In a tab sharing its opener's time zone and locale (early-handle.ts), the workers are told of a
+  // change before the command that makes it returns, as Chrome's are (measured on 159), also before
+  // this page's agent loads and tells them too (time-locale.ts).
+  const tells = openerTells(top);
+  if (tells) {
+    const tellWorkers = () => {
+      const state = openerTimeLocale(top);
+      const timeLocale = { timeZone: state?.timeZone, locale: state?.locale };
+      if (state) for (const record of list) record.control?.postMessage({ timeLocale });
+    };
+    tells.add(tellWorkers);
+    top.addEventListener('pagehide', () => tells.delete(tellWorkers));
+    top.addEventListener('pageshow', () => tells.add(tellWorkers));
+  }
   return registry;
 
   /**
