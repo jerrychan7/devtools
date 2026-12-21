@@ -194,12 +194,25 @@ const editing = () =>
     return active instanceof HTMLElement && active.isContentEditable;
   });
 
-/** Clicks `target` until an editor has the focus. */
-async function edit(target: () => Promise<ElementHandle<Element>>) {
+/**
+ * Clicks `target` until its own editor has the focus: the editable element is `target`, holds
+ * it or is in it, or, with `added`, is the empty name of a property being added. Not
+ * any editor: the pane may keep the focus on the one a previous step left, and the keys meant
+ * for the new one would go to it while that is still being opened (a frontend under load opens
+ * it later than the click).
+ */
+async function edit(target: () => Promise<ElementHandle<Element>>, added = false) {
   await waitFor(async () => {
-    await (await target()).click();
+    const el = await target();
+    await el.click();
     await new Promise(r => setTimeout(r, 300));
-    return editing();
+    return el.evaluate((el, added) => {
+      let active: Element | null = el.ownerDocument.activeElement;
+      while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+      if (!(active instanceof HTMLElement) || !active.isContentEditable) return false;
+      if (added) return active.matches('.webkit-css-property') && !active.textContent?.trim();
+      return active === el || active.contains(el) || el.contains(active);
+    }, added);
   });
 }
 
@@ -243,7 +256,7 @@ test('unchecking a property comments it out, checking it brings it back', { skip
 
 test('adding a property and removing it', { skip }, async () => {
   // A click past the last property starts a new one.
-  await edit(() => inRule('.e2e', '.sidebar-pane-closing-brace'));
+  await edit(() => inRule('.e2e', '.sidebar-pane-closing-brace'), true);
   // A colon, not Tab, ends the name: Tab would take the suggestion shown.
   await page.keyboard.type('margin:', { delay: 40 });
   await page.keyboard.type('3px', { delay: 40 });
@@ -253,8 +266,16 @@ test('adding a property and removing it', { skip }, async () => {
   assert.match((await state('margin')).text, /margin: 3px;/);
   // An empty name removes it.
   await edit(() => find('.webkit-css-property', 'margin'));
-  await page.keyboard.press('End');
-  for (let i = 0; i < 'margin'.length; i++) await page.keyboard.press('Backspace');
+  // Until the name is empty: the prompt may still be setting its text up when the first keys come.
+  await waitFor(async () => {
+    await page.keyboard.press('End');
+    for (let i = 0; i < 'margin'.length; i++) await page.keyboard.press('Backspace');
+    return frontend.evaluate(() => {
+      let active: Element | null = document.activeElement;
+      while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+      return active?.matches('.webkit-css-property') && !active.textContent?.trim();
+    });
+  });
   await page.keyboard.press('Enter');
   await waitFor(async () => (await state('margin-top')).computed !== '3px');
   assert.doesNotMatch((await state('margin')).text, /margin: 3px/);
