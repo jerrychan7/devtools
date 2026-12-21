@@ -409,10 +409,13 @@ async function tapIn(side: Side, chrome: boolean) {
     await side.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await side.send('Emulation.setTouchEmulationEnabled', { enabled: false });
   } else {
+    // Both, as the frontend switches touch on.
+    await side.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
     await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
     for (const type of ['mousePressed', 'mouseReleased'])
       await side.send('Input.dispatchMouseEvent', { type, x: target.x, y: target.y, button: 'left', clickCount: 1 });
     await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+    await side.send('Emulation.setTouchEmulationEnabled', { enabled: false });
   }
   await drawn(side);
   const tapped = await take(side);
@@ -420,10 +423,60 @@ async function tapIn(side: Side, chrome: boolean) {
   return { tapped, after: await take(side) };
 }
 
-test("ours: a tap in a cross-origin iframe starts the parent's mouse hover over, as in Chrome", async () => {
+test("ours: switching touch on for a tap in a cross-origin iframe starts the parent's mouse hover over, as in Chrome", async () => {
   const expected = await run(chromeSide, side => tapIn(side, true));
   const actual = await run(oursSide, side => tapIn(side, false));
   assert.deepEqual(actual, expected);
   // As measured: the parent's element under the mouse gets a mouseover again, from nothing.
   assert.deepEqual(get(expected.after, 'root'), [['mouseover', 'parent', null, 6, 22]]);
+});
+
+/**
+ * A tap that starts in the parent, 4px above the iframe, and is lifted 4px into it (`into`), or the
+ * other way; then a mouse move over the parent. A real touch in Chrome, one emulated from the mouse
+ * in ours.
+ */
+async function tapAcross(side: Side, chrome: boolean, into: boolean) {
+  await setUp(side);
+  const frame = JSON.parse(
+    String(await evaluate(side, "JSON.stringify(document.getElementById('child').getBoundingClientRect())"))
+  );
+  const [from, to] = into ? [-4, 4] : [4, -4];
+  const x = 50;
+  const y = Math.round(frame.top);
+  await mouse(side, 'mouseMoved', 300, 20);
+  await take(side);
+  await side.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  if (chrome) {
+    await side.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: y + from }] });
+    await side.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + to }] });
+    await side.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } else {
+    await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
+    const left = { button: 'left' as const, clickCount: 1 };
+    await side.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y: y + from, ...left });
+    await side.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y: y + to, button: 'left', buttons: 1 });
+    await side.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y: y + to, ...left });
+    await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+  }
+  await side.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await drawn(side);
+  const tapped = await take(side);
+  await mouse(side, 'mouseMoved', 300, 22);
+  return { tapped, after: await take(side) };
+}
+
+// Measured in Chrome 159: the tap's mouse events go where the touch is lifted, as the touch's own
+// events stay with where it started: lifted over the iframe, to its element in the parent, which the
+// mouse then leaves; lifted out of it, into the iframe's page (in its viewport).
+test('ours: a tap started next to a cross-origin iframe and lifted across its edge, as in Chrome', async () => {
+  for (const into of [true, false]) {
+    const expected = await run(chromeSide, side => tapAcross(side, true, into));
+    const actual = await run(oursSide, side => tapAcross(side, false, into));
+    // Lifted out of the iframe's viewport, where in it the tap's mouse events go follows Chrome's
+    // gesture detection (work/final-review/review-input.md): their y left out.
+    const where = (r: typeof expected) =>
+      into ? r : JSON.parse(JSON.stringify(r).replace(/("(?:mouse\w+|click)","html",null,-?\d+,)-?\d+/g, '$1"y"'));
+    assert.deepEqual(where(actual), where(expected));
+  }
 });

@@ -2,6 +2,7 @@ import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
 import { closestOwn } from '../../core/nodes/nodes';
 import { resizersTakeMouse } from '../overlay/isolation-input';
+import { onTouchSwitchedOn } from '../emulation/page-api/touch';
 import { askChild, type ChildLink, childTargets } from '../../core/frames/child-targets';
 import { disconnect, newObserver, observe, takeRecords } from '../../core/natives';
 import {
@@ -46,9 +47,16 @@ type Hover = {
   removed: boolean;
   /**
    * The mouse's hover in an iframe's document that only a tap's mouse events reached: as measured in
-   * Chrome, that document gets nothing when the mouse then leaves it, as no move has been sent into it.
+   * Chrome, that document gets nothing when the mouse then moves out of it, as no move has been sent
+   * into it; a later tap's mouse events elsewhere still take it out.
    */
   tapped?: boolean;
+  /**
+   * The top document's mouse hover once touch emulation was switched on: as measured in Chrome, the
+   * mouse's next boundary events there start from nothing, without events, and a tap's mouse events
+   * then take no iframe's document out (a move still takes out those a move went into).
+   */
+  forgotten?: boolean;
 };
 
 const BUTTON = { none: 0, left: 0, middle: 1, right: 2, back: 3, forward: 4 } as const;
@@ -205,6 +213,17 @@ export function registerInput({ session, frames }: Context) {
   let touchStart: { x: number; y: number; moved: boolean; cancelled: boolean } | null = null;
   /** The current touch started off the page: Chrome then only sends its tap a mouseover. */
   let touchOffPage = false;
+  /**
+   * The pointerId of the current or last touch: as in Chrome (measured on 159, and Blink's
+   * PointerEventFactory), each new touch is a new pointer with the next id, from 2 (1 is the mouse's).
+   */
+  let touchId = 1;
+
+  /** Switching touch emulation on starts the mouse's hover over, as in Chrome (measured on 159). */
+  onTouchSwitchedOn(() => {
+    const top = hovered.mouse[0];
+    if (top) top.forgotten = true;
+  });
 
   /**
    * The page's elements at a top viewport point, under DevTools' own, into iframes' documents and
@@ -445,13 +464,14 @@ export function registerInput({ session, frames }: Context) {
       for (let d = was.length - 1; d >= 0; d--) {
         const left = was[d]?.now;
         if (!left || sameDocument(left, next[d])) break;
-        if (shown(documentOf(left)) && !was[d]?.tapped)
+        const out = pointer ? !was[d]?.tapped : !was[0]?.forgotten;
+        if (shown(documentOf(left)) && out && !was[d]?.forgotten)
           steps.push({ order: -1 - d, kind, depth: d, now: undefined, keep: true });
       }
       next.forEach((now, d) => {
         const h = was[d];
         const keep = !!h && sameDocument(h.now, now);
-        if (!keep || h.now !== now || h.removed) steps.push({ order: d, kind, depth: d, now, keep });
+        if (!keep || h.now !== now || h.removed || h.forgotten) steps.push({ order: d, kind, depth: d, now, keep });
       });
     }
     // Removals made by the listeners of these events count from the start.
@@ -461,8 +481,10 @@ export function registerInput({ session, frames }: Context) {
     for (const { kind, depth, now, keep } of steps) {
       // What the listeners of the events so far removed, as Chrome learns it right away.
       flush();
-      const h = keep ? hovered[kind][depth] : undefined;
-      if (now) hovered[kind][depth] = { ...hoverOf(now), tapped: !pointer && depth > 0 };
+      const kept = keep ? hovered[kind][depth] : undefined;
+      const h = kept?.forgotten ? undefined : kept;
+      // A document a move went into keeps that through a tap's mouse events in it.
+      if (now) hovered[kind][depth] = { ...hoverOf(now), tapped: !pointer && depth > 0 && (kept?.tapped ?? true) };
       // A document a listener took away (its iframe removed or navigated) gets nothing more.
       const at = now ?? h?.now;
       if (at && shown(documentOf(at))) boundary(kind, h?.now, now, p, buttons, !!h?.removed);
@@ -584,11 +606,7 @@ export function registerInput({ session, frames }: Context) {
     if (p.type === 'mousePressed' || p.type === 'mouseWheel') {
       const link = linkOf(found);
       if (link && found) {
-        if (p.type === 'mousePressed') {
-          touchIn = { link, owner: found, off: link.onClose(endTouchIn) };
-          // As a touch in this page does (measured over a cross-origin iframe too).
-          hovered.mouse = [];
-        }
+        if (p.type === 'mousePressed') touchIn = { link, owner: found, off: link.onClose(endTouchIn) };
         return await forward(link, found, 'Input.emulateTouchFromMouseEvent', p);
       }
     }
@@ -605,8 +623,7 @@ export function registerInput({ session, frames }: Context) {
       touchStart = { x: p.x, y: p.y, moved: false, cancelled: false };
       touchOffPage = !found;
       setPressed(target);
-      // Measured: a touch starts the mouse's hover over, without events.
-      hovered.mouse = [];
+      touchId++;
     } else if (touchStart && Math.hypot(p.x - touchStart.x, p.y - touchStart.y) > 10) {
       touchStart.moved = true;
     }
@@ -616,7 +633,7 @@ export function registerInput({ session, frames }: Context) {
     // As measured in Chrome: no detail, and a pressure of 1 while touching.
     const touchPointer = (init: MouseEventInit): PointerEventInit => ({
       ...init,
-      pointerId: 2,
+      pointerId: touchId,
       pointerType: 'touch',
       isPrimary: true,
     });
@@ -660,6 +677,8 @@ export function registerInput({ session, frames }: Context) {
       // Like Chrome, the touchmove that starts the scroll is followed by the pointer's cancel.
       if (!touchStart.cancelled) {
         touchStart.cancelled = true;
+        // As measured in Chrome: the cancelled pointer's events are at no point, with nothing held.
+        Object.assign(pointerInit, { clientX: 0, clientY: 0, screenX: 0, screenY: 0, buttons: 0, pressure: 0 });
         touched.dispatchEvent(pointerEvent(touched, 'pointercancel', pointerInit));
         touched.dispatchEvent(pointerEvent(touched, 'pointerout', pointerInit));
         touchBoundary('leave');
@@ -678,18 +697,26 @@ export function registerInput({ session, frames }: Context) {
         // A touch lifted out of the viewport taps in it, as Chrome's mostly does (measured: not
         // always taken for a tap; where exactly follows its gesture detection, the nearest point here).
         const view = top.window;
-        const tapPath =
-          found || touchOffPage ? path : elementsAt(clamp(p.x, view.innerWidth), clamp(p.y, view.innerHeight));
-        if (!found && !touchOffPage) target = innermost(tapPath);
-        const init = mouseInit({ ...p, button: 'left', clickCount: 1 }, 0, target);
+        const inView = !found && !touchOffPage;
+        const at = inView ? { ...p, x: clamp(p.x, view.innerWidth), y: clamp(p.y, view.innerHeight) } : p;
+        const tapPath = inView ? elementsAt(at.x, at.y) : path;
+        if (inView) target = innermost(tapPath);
+        const init = mouseInit({ ...at, button: 'left', clickCount: 1 }, 0, target);
         // Measured: a tap off the page leaves the page again once moved over its root element.
-        hover(found ? path : touchOffPage ? [target] : tapPath, p, 0, false);
+        hover(found ? path : touchOffPage ? [target] : tapPath, at, 0, false);
         target.dispatchEvent(mouseEvent(target, 'mousemove', { ...init, detail: 0 }));
         if (touchOffPage) {
-          hover([], p, 0, false);
+          hover([], at, 0, false);
           return undefined;
         }
-        if (target.dispatchEvent(mouseEvent(target, 'mousedown', { ...init, buttons: BUTTONS.left }))) focus(target);
+        if (target.dispatchEvent(mouseEvent(target, 'mousedown', { ...init, buttons: BUTTONS.left }))) {
+          // A tap lifted over a cross-origin iframe presses its element here: as measured in Chrome,
+          // that focuses it, with two focus events at it (one as the element, one as its frame).
+          if (linkOf(target) && isFrameOwner(target) && isHtmlElement(target)) {
+            target.focus();
+            target.dispatchEvent(new (realmOf(target).FocusEvent)('focus', { view: realmOf(target) }));
+          } else focus(target);
+        }
         target.dispatchEvent(mouseEvent(target, 'mouseup', init));
         // A pointer event of the touch, as in Chrome.
         target.dispatchEvent(pointerEvent(target, 'click', touchPointer(init)));

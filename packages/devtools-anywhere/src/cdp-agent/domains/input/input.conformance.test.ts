@@ -274,9 +274,12 @@ test('a tap while touch is emulated (the screencast\'s "Use touch")', async () =
       await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     },
     async ours => {
+      // Both, as the frontend switches touch on.
+      await ours.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
       await ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
       await click(ours, 50, 30);
       await ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+      await ours.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     }
   );
   assert.ok(result.events.includes('touchstart:btn'));
@@ -293,9 +296,12 @@ test('a touch off the page goes to the root element', async () => {
       await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     },
     async ours => {
+      // Both, as the frontend switches touch on.
+      await ours.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
       await ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
       await click(ours, 900, 700);
       await ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+      await ours.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     }
   );
   assert.deepEqual(
@@ -314,6 +320,8 @@ test('a touch dragged off the page stays with its element', async () => {
       await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     },
     async ours => {
+      // Both, as the frontend switches touch on.
+      await ours.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
       await ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
       await ours.send('Input.dispatchMouseEvent', {
         type: 'mousePressed',
@@ -331,6 +339,7 @@ test('a touch dragged off the page stays with its element', async () => {
         clickCount: 1,
       });
       await ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+      await ours.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     }
   );
   assert.deepEqual(

@@ -14,6 +14,7 @@ const RECORDED = [
   'pointerenter',
   'pointerout',
   'pointerleave',
+  'pointercancel',
   'pointermove',
   'pointerdown',
   'pointerup',
@@ -288,26 +289,53 @@ test('a drag ends with its frame removed', async () => {
   ]);
 });
 
-/** A tap at a point: a real one in Chrome, an emulated one from the mouse in ours, as in the screencast. */
-const tap =
-  (x: number, y: number): Action =>
+/**
+ * Touch emulation switched on or off: Chrome's for real touches, ours for touches from the mouse, as
+ * the frontend switches both together.
+ */
+const emulation =
+  (enabled: boolean): Action =>
   async side => {
+    await side.send('Emulation.setTouchEmulationEnabled', enabled ? { enabled, maxTouchPoints: 1 } : { enabled });
+    if (side === t.ours) await side.send('Emulation.setEmitTouchEventsForMouse', { enabled, configuration: 'mobile' });
+  };
+
+/**
+ * A touch along the points, under touch emulation already on: a real one in Chrome, one emulated
+ * from the mouse in ours, as in the screencast (where the mouse stays the mouse while the touch is
+ * off, as Chrome's does).
+ */
+const touchAlong =
+  (first: [number, number], ...rest: [number, number][]): Action =>
+  async side => {
+    const [x, y] = first;
     if (side === t.chrome) {
-      await side.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
       await side.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      for (const [x, y] of rest)
+        await side.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
       await side.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-      await side.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     } else {
       await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
       await side.send('Input.dispatchMouseEvent', press(x, y) as never);
-      await side.send('Input.dispatchMouseEvent', release(x, y) as never);
+      for (const [x, y] of rest)
+        await side.send('Input.dispatchMouseEvent', move(x, y, { button: 'left', buttons: 1 }) as never);
+      const [lx, ly] = rest[rest.length - 1] ?? first;
+      await side.send('Input.dispatchMouseEvent', release(lx, ly) as never);
       await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
     }
   };
 
+/** A tap at a point with touch emulation switched on for it. */
+const tap =
+  (x: number, y: number): Action =>
+  async side => {
+    await emulation(true)(side);
+    await touchAlong([x, y])(side);
+    await emulation(false)(side);
+  };
+
 test('the fields of pointer events of a tap and its mouse events', async () => {
-  // Only the fields, each once. Before any other tap: Chrome's touch pointer starts from where the
-  // last touch was (see work/input-touch-pointer-memory.md).
+  // Only the fields, each once.
   const only = (events: string[]) => [...new Set(events.filter(e => e.startsWith('fields ')))].sort();
   const steps: Action[] = [
     inPage(() => {
@@ -358,8 +386,69 @@ test('the mouse leaving an iframe a tap went into', async () => {
   await same([tap(300, 300), move(305, 305), move(50, 50)]);
 });
 
-// Touch emulation switched off mid-touch: the mouse's hover starts over, and the release clicks
-// nothing, as the touch's press is no mouse press.
+// Each touch is a new pointer: its over comes from nothing and it enters from the document down,
+// whatever the last touch touched (measured in Chrome 159: in another document, removed since, or
+// taken over by a scroll).
+test('each touch starts its pointer over', async () => {
+  await same([tap(150, 150), tap(50, 50)]);
+  await same([tap(300, 300), tap(50, 50)]);
+  await same([tap(50, 50), tap(300, 300), tap(260, 260)]);
+  await same([emulation(true), touchAlong([150, 150], [150, 100], [150, 50]), touchAlong([50, 50]), emulation(false)]);
+  // Only the touch's: Chrome's mouse hover follows the removal after layout (work/input-hover-after-layout.md).
+  const pointer = (events: string[]) => events.filter(e => /^(pointer|touch)/.test(e));
+  const steps = [tap(150, 150), removeInner, tap(160, 160)];
+  const chrome = pointer(await run(t.chrome, steps));
+  await t.chrome.send('Input.dispatchMouseEvent', move(-1, -1) as never);
+  assert.deepEqual(pointer(await run(t.ours, steps)), chrome);
+});
+
+test('each touch is a new pointer, with an id of its own', async () => {
+  const ids = (events: string[]) => {
+    const all = events.filter(e => e.startsWith('id ')).map(e => e.split(' '));
+    const first = Number(all[0]?.[2]);
+    return all.map(([, type, id, kind]) => `${type} ${kind} ${kind === 'touch' ? Number(id) - first : id}`);
+  };
+  const steps: (Step | Action)[] = [
+    inPage(() => {
+      const stop = new AbortController();
+      (window as unknown as { __stopFields: AbortController }).__stopFields = stop;
+      for (const type of ['pointerover', 'pointerdown', 'pointerup', 'click'])
+        window.addEventListener(
+          type,
+          e =>
+            window.__inputEvents?.push(
+              `id ${type} ${(e as PointerEvent).pointerId} ${(e as PointerEvent).pointerType}`
+            ),
+          { capture: true, signal: stop.signal }
+        );
+    }),
+    tap(150, 150),
+    tap(300, 300),
+    press(60, 60),
+    release(60, 60),
+    tap(50, 50),
+    inPage(() => (window as unknown as { __stopFields: AbortController }).__stopFields.abort()),
+  ];
+  const chrome = ids(await run(t.chrome, steps));
+  await t.chrome.send('Input.dispatchMouseEvent', move(-1, -1) as never);
+  assert.deepEqual(ids(await run(t.ours, steps)), chrome);
+  assert.ok(chrome.includes('click touch 2'));
+});
+
+// Measured in Chrome 159: switching touch emulation on starts the mouse's hover over, without
+// events (its pointer events' hover stays); a touch does not.
+test("switching touch emulation on starts the mouse's hover over, a touch does not", async () => {
+  await same([move(150, 150), emulation(true), emulation(false), move(160, 160)]);
+  await same([emulation(true), touchAlong([150, 150]), touchAlong([50, 50]), emulation(false)]);
+  // Switched on again while on, it starts over again.
+  await same([emulation(true), touchAlong([150, 150]), emulation(true), touchAlong([50, 50]), emulation(false)]);
+  await same([emulation(true), touchAlong([150, 150], [155, 150]), touchAlong([50, 50]), emulation(false)]);
+  await same([emulation(true), touchAlong([300, 300]), touchAlong([50, 50]), emulation(false)]);
+  await same([move(300, 300), emulation(true), touchAlong([260, 260]), emulation(false), move(50, 50)]);
+});
+
+// Touch emulation switched off mid-touch: the mouse's hover started over as it was switched on, and the
+// release clicks nothing, as the touch's press is no mouse press.
 test('a mouse drag after a touch left held', async () => {
   const start: Action = async side => {
     if (side === t.chrome) {
@@ -367,9 +456,9 @@ test('a mouse drag after a touch left held', async () => {
       await side.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 150, y: 150 }] });
       await side.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     } else {
-      await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
+      await emulation(true)(side);
       await side.send('Input.dispatchMouseEvent', press(150, 150) as never);
-      await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+      await emulation(false)(side);
     }
   };
   await same([start, move(-10, 50, { button: 'left', buttons: 1 }), release(-10, 50), move(50, 50)]);
@@ -648,13 +737,10 @@ test('a tap in an iframe at the edge lifted out of the viewport', async () => {
     .filter(e => !/^(pointer|touch)/.test(e))
     .map(e => e.replace(/ -?\d+,(-?\d+) /, ' x,$1 '));
   assert.deepEqual(events, [
-    // A touch starts the mouse's hover over (see "a mouse drag after a touch left held").
-    'mouseover frame < null x,300 0',
-    'mouseenter document < null x,300 0',
-    'mouseenter html < null x,300 0',
-    'mouseenter body < null x,300 0',
-    'mouseenter box < null x,300 0',
-    'mouseenter frame < null x,300 0',
+    // From the mouse's hover: touch emulation was on before the mouse moved (as measured in Chrome).
+    'mouseout box < frame x,300 0',
+    'mouseover frame < box x,300 0',
+    'mouseenter frame < box x,300 0',
     'mouseover frame:html < null x,50 0',
     'mouseenter frame:document < null x,50 0',
     'mouseenter frame:html < null x,50 0',

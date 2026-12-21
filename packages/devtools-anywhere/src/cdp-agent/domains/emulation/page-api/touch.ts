@@ -19,6 +19,14 @@ let owner: object | undefined;
 /** The touch points emulated, or undefined when touch is not. */
 export const touchPoints = () => points;
 
+const switchedOn = new Set<() => void>();
+
+/** Calls `fn` each time touch emulation is switched on, already on or not (input.ts); returns its removal. */
+export function onTouchSwitchedOn(fn: () => void): () => void {
+  switchedOn.add(fn);
+  return () => switchedOn.delete(fn);
+}
+
 const apply = (w: PageWindow) => shadowTouchPoints(w, points);
 
 export function setTouch(
@@ -36,6 +44,7 @@ export function setTouch(
   }
   onWindows('touch', apply);
   rewriteMedia('touch', points === undefined ? null : touchRewrite());
+  if (params?.enabled) for (const fn of switchedOn) fn();
 }
 
 /** The session ends: its touch emulation goes. */
