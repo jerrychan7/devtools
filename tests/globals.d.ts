@@ -90,7 +90,7 @@ declare global {
         scanElements: (name: string, visit: ((el: Element) => void) | null) => void;
       };
       /** What the overlay's drawing layer dispatched to Chrome's overlay code last (domains/overlay/drawing.ts). */
-      overlay: { drawnCalls: () => [name: string, argument: unknown][] };
+      overlay: { drawnCalls: () => [name: string, argument: unknown][]; screenshotReady: () => boolean };
     };
     /** The links frame-links.test.ts has seen, and how many of them have closed. */
     __links?: { frameId: string; closed: boolean }[];

@@ -8,6 +8,7 @@ import {
   createCdpSession,
   currentMediaRewrite,
   drawnCalls,
+  screenshotReady,
   injectOwnStyle,
   installProbe,
   isShellPage,
@@ -76,7 +77,7 @@ if (!('DevtoolsAnywhere' in window)) {
         mergedFrames,
         shellClients,
         emulation: { currentMediaRewrite, injectOwnStyle, onMediaRewriteChange, scanElements },
-        overlay: { drawnCalls },
+        overlay: { drawnCalls, screenshotReady },
       },
     });
 }

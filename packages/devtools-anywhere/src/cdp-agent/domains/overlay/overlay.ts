@@ -19,6 +19,8 @@ import {
   registerMergedHighlights,
 } from './merged';
 import { OverlayDrawing, type DrawCall, type InspectorOverlayLoader } from './drawing';
+import { AreaScreenshot } from './screenshot-tool';
+import { ToolKeys } from './tool-keys';
 import { bool, deserialize, mandatory, type Shape } from './params';
 import { layoutShiftRegions, layoutShiftsObservable } from './hud/layout-shifts';
 import { fpsMeter } from './hud/fps-meter';
@@ -368,6 +370,15 @@ export function registerOverlay(
     RANK.viewportSize,
     'viewportSize'
   );
+  // Chrome's ScreenshotTool, on the overlay page of its own.
+  const areaShot = new AreaScreenshot(loadInspectorOverlay, Z_INDEX, viewport =>
+    session.emit('Overlay.screenshotRequested', { viewport })
+  );
+  // Every tool gets the keys first; an Escape none takes ends inspect mode.
+  const toolKeys = new ToolKeys(
+    (key, code) => tool === 'screenshot' && areaShot.keyDown(key, code),
+    () => session.emit('Overlay.inspectModeCanceled', {})
+  );
   /** Bumped by every inspect tool a command installs, as the highlighter's generation. */
   let toolGeneration = 0;
   /**
@@ -379,7 +390,8 @@ export function registerOverlay(
    * hidden, while the hinge or the cutout keeps the overlay up. Only inspect mode's tool takes the
    * page's input (`startInspect`); a highlight's goes once the mouse moves (`hideOnMouseMove`).
    */
-  let tool: 'none' | 'persistent' | 'highlight' | 'quad' | 'search' | 'windowControls' | 'viewSize' = 'none';
+  let tool: 'none' | 'persistent' | 'highlight' | 'quad' | 'search' | 'screenshot' | 'windowControls' | 'viewSize' =
+    'none';
   let overlayPage: 'highlight' | 'persistent' | 'windowControls' | 'viewportSize' = 'highlight';
   let enabled = false;
   const redrawWindowControls = () => windowControls.draw(windowControlsCalls);
@@ -396,6 +408,8 @@ export function registerOverlay(
     else unlistenNative(globalThis, 'resize', redrawWindowControls);
     windowControls.draw(titleBar);
     viewSize.draw(tool === 'viewSize' ? [['drawViewSize', '']] : []);
+    areaShot.show(tool === 'screenshot');
+    toolKeys.on(tool !== 'none');
     listenHideOnMouseMove(tool === 'highlight');
   };
   /** Installs a tool (SetInspectTool), none until Overlay.enable. */
@@ -424,8 +438,7 @@ export function registerOverlay(
    * Merged sandboxed iframes' agents left without a tool (the title bar, `setTool`) pick theirs too.
    */
   const pickTool = () => {
-    // The area screenshot's tool, not there yet (roadmap), would come before the persistent overlays'.
-    setTool(stopInspect ? 'search' : areaScreenshot ? 'none' : overlayTools.hasLists() ? 'persistent' : 'none');
+    setTool(stopInspect ? 'search' : areaScreenshot ? 'screenshot' : overlayTools.hasLists() ? 'persistent' : 'none');
     if (!mergedUntooled) return;
     mergedUntooled = false;
     const client = mergedFrames.forSession(session);
@@ -950,7 +963,7 @@ export function registerOverlay(
       // Chrome asks for the config in every mode, none too (InspectorOverlayAgent::setInspectMode).
       const config = params.highlightConfig;
       if (!config) throw new CdpError('Internal error: highlight configuration parameter is missing');
-      // The area screenshot's tool is not there yet (roadmap): that mode inspects nothing.
+      // The area screenshot's tool (screenshot-tool.ts) inspects nothing.
       areaScreenshot = params.mode === 'captureAreaScreenshot';
       if (params.mode === 'none' || areaScreenshot) stopInspect?.();
       else startInspect(config);

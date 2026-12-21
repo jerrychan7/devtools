@@ -2,6 +2,8 @@ import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
 import { closestOwn } from '../../core/nodes/nodes';
 import { resizersTakeMouse } from '../overlay/isolation-input';
+import { screenshotTakesMouse } from '../overlay/screenshot-tool';
+import { toolsTakeKey } from '../overlay/tool-keys';
 import { onTouchSwitchedOn } from '../emulation/page-api/touch';
 import { hoverAfterChange } from './hover-after-change';
 import { askChild, type ChildLink, childTargets } from '../../core/frames/child-targets';
@@ -565,6 +567,8 @@ export function registerInput({ session, frames, probe, shadowRoots }: Context) 
   async function mouse(p: MouseEventRequest) {
     // Chrome's overlay has the mouse first: a press on an isolation resizer, the drag it starts.
     if (p.type !== 'mouseWheel' && resizersTakeMouse(p)) return undefined;
+    // The area screenshot's: a press, the left button's drag, a release (screenshot-tool.ts).
+    if (screenshotTakesMouse(p)) return undefined;
     const hit = elementsAt(p.x, p.y);
     const button = p.button ?? 'none';
     if (p.type !== 'mouseWheel') changes.taken();
@@ -887,6 +891,8 @@ export function registerInput({ session, frames, probe, shadowRoots }: Context) 
     emulateTouchFromMouseEvent: (p: Protocol.Input.EmulateTouchFromMouseEventRequest) => touch(p),
 
     async dispatchKeyEvent(p: Protocol.Input.DispatchKeyEventRequest) {
+      // Chrome's overlay has the keys first: the area screenshot's Escape during a drag.
+      if (toolsTakeKey(p)) return;
       const target = focused();
       if (!target) return;
       // Like Chrome, keys go to the focused frame's process: to the iframe's agent when a

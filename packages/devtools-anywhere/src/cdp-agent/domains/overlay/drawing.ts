@@ -17,7 +17,7 @@ export type InspectorOverlayLoader = () => Promise<InspectorOverlayModule>;
 export type DrawCall = [name: string, argument: unknown];
 
 /** The package's overlays we draw with (main.ts's names). */
-type OverlayName = 'persistent' | 'highlight' | 'windowControlsOverlay' | 'viewportSize';
+type OverlayName = 'persistent' | 'highlight' | 'windowControlsOverlay' | 'viewportSize' | 'screenshot';
 
 type Dispatch = (message: unknown[]) => void;
 
@@ -53,7 +53,7 @@ function platform(win: Window): string {
  * iframe transparent where the page's is dark (an iframe whose document's color scheme differs
  * from its own gets an opaque background).
  */
-const FRAME_STYLE = (zIndex: number) =>
+const FRAME_STYLE = (zIndex: number, takesInput: boolean) =>
   Object.entries({
     all: 'initial',
     display: 'block',
@@ -77,7 +77,7 @@ const FRAME_STYLE = (zIndex: number) =>
     'clip-path': 'none',
     mask: 'none',
     zoom: '1',
-    'pointer-events': 'none',
+    'pointer-events': takesInput ? 'auto' : 'none',
     overflow: 'visible',
     'z-index': String(zIndex),
   })
@@ -109,11 +109,20 @@ export class OverlayDrawing {
   /**
    * Which of the package's overlays draws: the persistent one, the highlight's, which also
    * draws a highlight's flex parts (drawHighlight) and passes the persistent calls on, or the
-   * window controls overlay's title bar, or the viewport size's label.
+   * window controls overlay's title bar, or the viewport size's label, or the area screenshot's
+   * box, which it draws on the input it takes.
    */
   private readonly overlay: OverlayName;
-  /** What the package sends Chrome's backend (`InspectorOverlayHost.send`): an isolated element resized. */
+  /**
+   * What the package sends Chrome's backend (`InspectorOverlayHost.send`): an isolated element
+   * resized, the area of a screenshot.
+   */
   private readonly onMessage: (message: unknown) => void;
+  /**
+   * Whether the iframe takes the browser's own mouse, as the area screenshot's page does: over the
+   * whole page, it has every press, the page's iframes' included.
+   */
+  private readonly takesInput: boolean;
 
   constructor(
     load: InspectorOverlayLoader | undefined,
@@ -121,8 +130,10 @@ export class OverlayDrawing {
     name: string,
     rank: number,
     overlay: OverlayName = 'persistent',
-    onMessage: (message: unknown) => void = () => {}
+    onMessage: (message: unknown) => void = () => {},
+    takesInput = false
   ) {
+    this.takesInput = takesInput;
     this.load = load;
     this.zIndex = zIndex;
     this.name = name;
@@ -204,8 +215,8 @@ export class OverlayDrawing {
       frame = document.createElement('iframe');
       markOwn(frame);
       frame.tabIndex = -1;
-      frame.inert = true;
-      frame.style.cssText = FRAME_STYLE(this.zIndex);
+      frame.inert = !this.takesInput;
+      frame.style.cssText = FRAME_STYLE(this.zIndex, this.takesInput);
       const layer = createTopLayer(document, frame, this.name);
       // Put back by the top layer: drawn again now, not at the next draw, which a layer drawn on
       // events (a hover, the title bar) gets only at the next scroll or resize.
