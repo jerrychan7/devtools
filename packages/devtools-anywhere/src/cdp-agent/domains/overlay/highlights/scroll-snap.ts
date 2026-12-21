@@ -7,6 +7,7 @@ import { isElement, isHtml, isShadowRoot, realmOf, styleOf } from '../../../core
 import { borderBoxToTop } from '../../dom/dom';
 import { rectPath, rgba, type PathCommands } from './common';
 import { hasBox } from './container-query';
+import { changes, watchTree } from './page-changes';
 
 type Rect = { left: number; top: number; right: number; bottom: number };
 
@@ -118,7 +119,10 @@ function snapContainerOf(el: Element): Element {
 /** The elements whose snap container is `container`, from its rendered descendants in the flat tree. */
 function snapAreasOf(container: Element): Element[] {
   const areas: Element[] = [];
+  const root = container.getRootNode();
+  if (root.nodeType === 9 || root.nodeType === 11) watchTree(root as Document | ShadowRoot);
   const visit = (el: Element) => {
+    if (el.shadowRoot) watchTree(el.shadowRoot);
     for (const child of flatChildren(el)) {
       const s = styleOf(child);
       if (s.display === 'none') continue;
@@ -131,23 +135,36 @@ function snapAreasOf(container: Element): Element[] {
   return areas;
 }
 
-/** How long a container's list of snap areas is kept, in ms. */
+/** How long a container's list of snap areas is kept when the page is not seen to change, in ms. */
 const KEEP_FOR = 1000;
 
-/** Each container's snap areas, and when they were found. */
-const found = new WeakMap<Element, { at: number; areas: Element[] }>();
+/**
+ * Each container's snap areas, when they were found and how long that took, and {@link changes}
+ * then.
+ */
+const found = new WeakMap<Element, { at: number; took: number; changes: number; areas: Element[] }>();
 
 /**
- * The snap areas of a container, found again at most every {@link KEEP_FOR} ms: finding them takes
- * every descendant's computed style, too slow to do on each frame for a large container, while
- * their boxes are taken on each frame.
+ * The snap areas of a container. Finding them takes every descendant's computed style, too slow to
+ * do on each frame for a large container, so they are found again once the page changed
+ * ({@link changes}: on the next frame, as in Chrome), but no sooner than four times as long as the
+ * last search took after it (a large container on a page that changes on each frame takes a
+ * fifth of the time at most), and at least every {@link KEEP_FOR} ms, for what no event tells.
+ * Their boxes are taken on each frame.
  */
 function areasOf(container: Element): Element[] {
   const now = performance.now();
   const kept = found.get(container);
-  if (kept && now - kept.at < KEEP_FOR) return kept.areas.filter(a => a.isConnected && hasBox(a));
+  const changed = changes();
+  const stale = kept && changed !== kept.changes && now - kept.at >= kept.took * 4;
+  if (kept && !stale && now - kept.at < KEEP_FOR) return kept.areas.filter(a => a.isConnected && hasBox(a));
   const areas = snapAreasOf(container);
-  found.set(container, { at: now, areas });
+  found.set(container, {
+    at: now,
+    took: performance.now() - now,
+    changes: changed,
+    areas,
+  });
   return areas;
 }
 

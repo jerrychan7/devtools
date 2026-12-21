@@ -12,6 +12,7 @@ import {
 } from '../../../core/style/container-query';
 import { boxModel } from '../../dom/dom';
 import { rgba, type PathCommands } from './common';
+import { changes, watchTree } from './page-changes';
 import { isTransparent } from './scroll-snap';
 
 /** Elements laid out as boxes even when `display: inline` (measured in Chrome 159). */
@@ -71,10 +72,21 @@ interface Pass {
   styled: (el: Element) => boolean;
   /** The querying descendants found so far. */
   found: Element[];
+  /** {@link changes} when it started: the page changed meanwhile when it grew since. */
+  changes: number;
 }
 
 /** Each container's querying descendants, when they were found, and the search for them under way. */
-const found = new WeakMap<Element, { at: number; seen: number; descendants: Element[]; pass: Pass | null }>();
+const found = new WeakMap<
+  Element,
+  {
+    at: number;
+    seen: number;
+    changes: number;
+    descendants: Element[];
+    pass: Pass | null;
+  }
+>();
 
 /** Not drawn for this long (its overlay hidden a while), a container's list is found anew at once, in ms. */
 const UNSEEN = 200;
@@ -109,25 +121,46 @@ function advance(container: Element, pass: Pass, queries: ContainerQueries): boo
 /**
  * The descendants querying a container. Finding them matches every descendant's rules, about 13 ms
  * per thousand elements: the first time all at once, so that they are drawn from the first frame
- * as in Chrome, then again {@link KEEP_FOR} ms after they were found, in chunks taking at most
- * {@link BUDGET} ms of each frame (as a body set as a container would otherwise take a long task
- * each second), the list found before being drawn until the new one is complete. Their boxes are
- * taken on each frame.
+ * as in Chrome, then again once the page changed ({@link changes}), or {@link KEEP_FOR} ms after
+ * they were found for what no event tells, in chunks taking at most {@link BUDGET} ms of each
+ * frame (as a body set as a container would otherwise take a long task each time), the list found
+ * before being drawn until the new one is complete. A small container's search ends in the frame it
+ * starts in, so it follows a change on the next frame as in Chrome. A search under way is not
+ * started over on a change: the next starts once it is complete, not to be put off for good by a
+ * page that changes on each frame. Their boxes are taken on each frame.
  */
 function descendantsOf(el: Element, queries: ContainerQueries | undefined): Element[] {
   const kept = found.get(el);
   const now = performance.now();
+  const root = el.getRootNode();
+  if (root.nodeType === 9 || root.nodeType === 11) watchTree(root as Document | ShadowRoot);
   // Shown again after a while: what was kept may be long out of date, and its search's elements gone.
   if (!kept || !queries || now - kept.seen > UNSEEN) {
+    const changed = changes();
     const descendants = queryingDescendants(el, queries);
-    found.set(el, { at: now, seen: now, descendants, pass: null });
+    found.set(el, {
+      at: now,
+      seen: now,
+      changes: changed,
+      descendants,
+      pass: null,
+    });
     return descendants;
   }
   kept.seen = now;
-  if (!kept.pass && performance.now() - kept.at >= KEEP_FOR)
-    kept.pass = { els: Array.from(el.querySelectorAll('*')), next: 0, styled: styledTest(), found: [] };
+  if (!kept.pass && (changes() !== kept.changes || now - kept.at >= KEEP_FOR)) {
+    const changed = changes();
+    kept.pass = {
+      els: Array.from(el.querySelectorAll('*')),
+      next: 0,
+      styled: styledTest(),
+      found: [],
+      changes: changed,
+    };
+  }
   if (kept.pass && spent < BUDGET && advance(el, kept.pass, queries)) {
     kept.descendants = kept.pass.found;
+    kept.changes = kept.pass.changes;
     kept.pass = null;
     kept.at = performance.now();
   }

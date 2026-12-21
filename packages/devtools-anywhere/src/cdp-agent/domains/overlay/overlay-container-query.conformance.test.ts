@@ -404,9 +404,9 @@ test('elements with no style in Blink are not listed, as in Chrome', async () =>
 });
 
 /**
- * A large container (a body set as one, thousands of descendants) is looked through again each
- * second for its querying descendants in chunks of a few ms per frame, so with no long task, and one
- * added is still drawn within a couple of seconds.
+ * A large container (a body set as one, thousands of descendants) is looked through again for its
+ * querying descendants once the page changed, in chunks of a few ms per frame, so with no long
+ * task, and one added is drawn once the search is complete.
  */
 test('looking again for the querying descendants of a large container takes no long task', async () => {
   await t.page.evaluate(() => {
@@ -452,4 +452,61 @@ test('looking again for the querying descendants of a large container takes no l
   await t.page.evaluate(() => document.getElementById('big')?.remove());
   assert.deepEqual([before, after], [200, 201]);
   assert.equal(longest, 0, `a long task of ${longest} ms`);
+});
+
+/**
+ * Chrome draws the overlay from the layout of each frame (InspectorOverlayAgent::PaintOverlayPage
+ * from LocalFrameView's prepaint), so a descendant that comes to query the container, or stops, is
+ * drawn or left out on the next frame: added or removed, given a class that queries, or reached by
+ * a rule inserted through the CSSOM (measured in Chrome 159).
+ */
+test('a descendant that comes to query the container, or stops, is drawn on the next frame as in Chrome', async () => {
+  const changes: [string, () => void][] = [
+    ['added', () => document.getElementById('c1')?.insertAdjacentHTML('afterbegin', '<i id=added class=q></i>')],
+    ['class set', () => document.getElementById('no')?.setAttribute('class', 'q')],
+    [
+      'rule inserted',
+      () => {
+        const sheet = [...document.styleSheets].find(s => s.ownerNode?.parentNode === document.head);
+        sheet?.insertRule('@container (min-width: 100px) { #no { color: #888 } }', sheet.cssRules.length);
+      },
+    ],
+    ['removed', () => document.getElementById('q')?.remove()],
+  ];
+  const differ = [];
+  for (const [name, change] of changes) {
+    const shots: Pixels[] = [];
+    for (const side of [t.chrome, t.ours]) {
+      await t.page.evaluate(() => {
+        // Back to the page as it was: the rule, the class and the elements.
+        document.getElementById('added')?.remove();
+        document.getElementById('no')?.removeAttribute('class');
+        const sheet = [...document.styleSheets].find(s => s.ownerNode?.parentNode === document.head);
+        const at = [...(sheet?.cssRules ?? [])].findIndex(r => r.cssText.includes('#no'));
+        if (at >= 0) sheet?.deleteRule(at);
+        const c1 = document.getElementById('c1');
+        if (!document.getElementById('q')) c1?.insertAdjacentHTML('afterbegin', '<i id=q class=q></i>');
+      });
+      await persistent(['#c1'])(side, true);
+      if (side === t.ours) await drawn(1);
+      else await frames();
+      await t.page.evaluate(() => new Promise(r => setTimeout(r, 100)));
+      if (side === t.chrome) shots.push(await shot());
+      await t.page.evaluate(`(${change.toString()})()`);
+      await frames();
+      shots.push(await shot());
+      await persistent([])(side, false);
+      await frames();
+    }
+    const [before, chrome, ours] = shots as [Pixels, Pixels, Pixels];
+    const all = { x: 0, y: 0, width: chrome.width, height: chrome.height };
+    assert.ok(mismatches(before, chrome, all, 48) > 100, `${name}: Chrome's overlay changed on the next frame`);
+    const missed = mismatches(chrome, ours, all, 48);
+    if (missed > 20) differ.push(`${name}: ${missed} pixels differ`);
+  }
+  await t.page.evaluate(() => {
+    document.getElementById('added')?.remove();
+    document.getElementById('no')?.removeAttribute('class');
+  });
+  assert.deepEqual(differ, []);
 });

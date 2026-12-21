@@ -81,6 +81,8 @@ setUpAndTearDown(
     );
     for (const side of [t.chrome, t.ours]) {
       await side.send('DOM.enable');
+      // As DevTools does: the CSS domain watches the CSSOM, whose changes the overlay is told of.
+      await side.send('CSS.enable');
       await side.send('Overlay.enable');
     }
   },
@@ -512,4 +514,74 @@ test("the root's overlay right to left: the viewport's scrollbar where Chrome pu
       });
     }
   }
+});
+
+/**
+ * Chrome draws the overlay from the layout of each frame (InspectorOverlayAgent::PaintOverlayPage
+ * from LocalFrameView's prepaint), so an element that becomes a snap area, or stops being one, is
+ * drawn or left out on the next frame: added, its container made to snap, given scroll-snap-align by a rule
+ * inserted through the CSSOM, or removed (measured in Chrome 159). Not compared: #s6 losing one of
+ * its two areas (removed, or given `scroll-snap-align: none`), after which Chrome 159 draws nothing
+ * of it, even shown again, until its children are replaced.
+ */
+test('an element that becomes a snap area, or stops, is drawn on the next frame as in Chrome', async () => {
+  const changes: [string, () => void][] = [
+    [
+      'added',
+      () =>
+        document
+          .getElementById('s6')
+          ?.insertAdjacentHTML('beforeend', '<i id=added style="scroll-snap-align:end"></i>'),
+    ],
+    ['container set', () => document.getElementById('none')?.style.setProperty('scroll-snap-type', 'both')],
+    [
+      'rule inserted',
+      () => {
+        const sheet = [...document.styleSheets].find(s => s.ownerNode?.parentNode === document.head);
+        sheet?.insertRule('#empty i { scroll-snap-align: start !important }', sheet.cssRules.length);
+      },
+    ],
+    [
+      'removed',
+      () => {
+        const area = document.querySelector('#s1 > i');
+        Reflect.set(window, 'removedArea', area);
+        area?.remove();
+      },
+    ],
+  ];
+  const restore = () => {
+    document.getElementById('added')?.remove();
+    document.getElementById('none')?.style.setProperty('scroll-snap-type', 'none');
+    const area: unknown = Reflect.get(window, 'removedArea');
+    if (area instanceof Element && !area.isConnected) document.getElementById('s1')?.prepend(area);
+    const sheet = [...document.styleSheets].find(s => s.ownerNode?.parentNode === document.head);
+    const at = [...(sheet?.cssRules ?? [])].findIndex(r => r.cssText.includes('#empty'));
+    if (at >= 0) sheet?.deleteRule(at);
+  };
+  const differ = [];
+  for (const [name, change] of changes) {
+    const shots: Pixels[] = [];
+    for (const side of [t.chrome, t.ours]) {
+      await t.page.evaluate(restore);
+      await persistent(['#s1', '#s6', '#none', '#empty'])(side, true);
+      if (side === t.ours) await drawn(2);
+      else await frames();
+      await t.page.evaluate(() => new Promise(r => setTimeout(r, 100)));
+      shots.push(await shot());
+      await t.page.evaluate(`(${change.toString()})()`);
+      await frames();
+      shots.push(await shot());
+      await persistent([])(side, false);
+      await frames();
+    }
+    const [chromeBefore, chrome, oursBefore, ours] = shots as [Pixels, Pixels, Pixels, Pixels];
+    const all = { x: 0, y: 0, width: chrome.width, height: chrome.height };
+    assert.ok(mismatches(chromeBefore, chrome, all, 48) > 100, `${name}: Chrome's overlay changed on the next frame`);
+    // #s1's few pixels that differ anyway are left out: those the change made are counted.
+    const missed = mismatches(chrome, ours, all, 48) - mismatches(chromeBefore, oursBefore, all, 48);
+    if (missed > 20) differ.push(`${name}: ${missed} more pixels differ`);
+  }
+  await t.page.evaluate(restore);
+  assert.deepEqual(differ, []);
 });

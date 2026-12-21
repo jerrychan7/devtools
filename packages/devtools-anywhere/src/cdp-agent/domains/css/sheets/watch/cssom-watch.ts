@@ -93,6 +93,16 @@ export function rulesChanged(sheet: CSSStyleSheet): boolean {
   return mutated.has(sheet);
 }
 
+/** How many changes of the sheets the listeners were told of, the page's and the sessions'. */
+let told = 0;
+
+/**
+ * A count that grows with each change of a sheet the listeners are told of, the page's or a
+ * session's: what was worked out from the rules (the overlays' lists of elements) is out of date
+ * once it grows. Changes are seen only while some session watches.
+ */
+export const cssomChanges = (): number => told;
+
 type Recorder = (sheet: CSSStyleSheet, text?: string, change?: RuleChange) => void;
 
 /** Records a change of the page in the texts the sessions share, before they are told. */
@@ -113,6 +123,7 @@ function notify(sheet: CSSStyleSheet | null | undefined, text?: string, change?:
  */
 function report(sheet: CSSStyleSheet | null | undefined, text?: string, change?: RuleChange, counts = true) {
   if (!sheet || !listeners.size) return;
+  told++;
   changedAgain(sheet);
   if (counts) mutated.add(sheet);
   if (change?.kind === 'rule' && suspects.size) reported.add(change.rule);
@@ -135,6 +146,7 @@ function report(sheet: CSSStyleSheet | null | undefined, text?: string, change?:
  * `media` alone, and a session reports nothing for it.
  */
 function mediaChanged(sheet: CSSStyleSheet): void {
+  told++;
   for (const listener of listeners)
     try {
       listener(sheet, undefined, undefined, { kind: 'media' });
@@ -943,6 +955,7 @@ export function watchRealms(docs: Document[]): void {
  * styleSheetChanged.
  */
 export function editedBy(by: object, sheet: CSSStyleSheet, text: string | undefined): void {
+  told++;
   changedAgain(sheet);
   mutated.add(sheet);
   for (const listener of listeners)
