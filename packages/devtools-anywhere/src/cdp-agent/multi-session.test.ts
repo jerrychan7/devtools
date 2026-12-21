@@ -201,6 +201,8 @@ test("in inspect mode, a hovered node is one session's only, and the page does n
   });
   for (const index of [0, 1]) {
     await call(index, 'DOM.getDocument');
+    // Chrome installs no inspect tool before Overlay.enable: the mode is set, but takes no input.
+    await call(index, 'Overlay.enable');
     await call(index, 'Overlay.setInspectMode', { mode: 'searchForNode', highlightConfig: {} });
   }
   /**
