@@ -12,7 +12,7 @@
 行号以 dev/0.6.0 的 cd499fef 为准，`overlay/` = `packages/devtools-anywhere/src/cdp-agent/domains/overlay/`。
 
 ### 中
-O1. WCO 命令在 fanOut 里（`overlay/overlay.ts:326-334`、`:749-755`），并入的沙箱 iframe 会再画一条标题栏；子代理（`childTargets.parentMerged`）只结束检查模式与高亮、不画。补对照测试。　→ 已修（e2fb00df）：子代理只结束检查模式与高亮，不画；沙箱对照测试逐像素比 Chrome。
+O1. WCO 命令在 fanOut 里（`overlay/overlay.ts:326-334`、`:749-755`），并入的沙箱 iframe 会再画一条标题栏；子代理（`childTargets.parentMerged`）只结束检查模式与高亮、不画。补对照测试。　→ 已修（e2fb00df）：子代理只结束检查模式与高亮，不画；沙箱对照测试逐像素比 Chrome。；之后 overlay-inspect-tool 卡改为：子代理只藏高亮、不装工具，检查模式保留，页面下次 pick 时让它挑回来（f3430405）。
 O2. 常驻叠加层缺配置时每帧抛错、整个重画循环停掉（`overlay/tools.ts:334-353` 的 `set` 不校验，`:252-259,276-318` 的 `draw` 无 try；`highlights/container-query.ts:89`、`highlights/scroll-snap.ts:349`）。`set` 里用 `params.ts` 的 mandatory/deserialize 校验数组与各条目 config，与 Chrome 的 -32602 对齐；`draw()` 单条目出错不影响其他条目与下一帧调度（review-geometry-grid-flex 卡 F14 也指向这里，以本卡为准）。　→ 已修（79314399）：set* 按绑定反序列化整张列表（含各 config 字段，并入帧的 id 放宽到安全整数）；draw 先调度下一帧，单条目出错只跳过该条目、不记 console。F14 同此。
 O3. 大容器上被查询后代每秒整棵重算（`highlights/container-query.ts:52-70`、`core/style/container-query.ts:136-153`），body/html 设 container-type 时每秒一次长任务。改为失效驱动、切片或设上限。需实测规模。　→ 已修（06422ddd）：实测 1 万后代我们 128–199 ms、Chrome 14–36 ms；首次仍一次算完，之后分块重找（所有容器合计每帧 ≤4 ms），roadmap 已补（38f83e44）。不用失效驱动（CSSOM、尺寸变化无事件），不设上限（会少列）。
 O4. `setShowScrollBottleneckRects` 归为做不到可能不对（`domains/stubs.ts:66`、`docs/limitations.md:367`）：探针已记 passive 标志（`probe/index.ts:519`），阻塞 touch/wheel 监听区域可近似。先实测 Chrome 画哪几类区域，再按「部分能做看核心效果」重判。　→ 重判为能做并已实现（a1c000e2、b72db637、058c1638）：核心是阻塞的 touch/wheel 监听与 touch-action 区域，探针能拿到；合成器判定的三类主线程滚动区域做不到，写进 limitations。探针 minify 后 40799 → 40960 字节（+161）。

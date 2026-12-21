@@ -67,5 +67,5 @@
 - 卡住：无
 - 范围外发现，已写进 overlay-others 卡：隔离模式与 Chrome 的像素差很大；`highlightNode` 空配置时我们画出东西而 Chrome 不画；`setInspectMode` 不给 `highlightConfig` 时 Chrome 报「highlight configuration parameter is missing」，我们按空配置照做
 - 测试锁下跑过 `domains/overlay/` 全部对照测试（102 个）与 dispatch 测试，全绿
-- review-overlays 卡返工：同屏一个工具、一个叠加层页面（0cf98c92）——铰链、刘海在常驻层页面与标题栏页面不画，标题栏在 Overlay.enable 前报 -32600、隐藏后在铰链/刘海撑着时留下；WCO 配置按绑定反序列化（a2d70b03）；并入沙箱 iframe 不画标题栏（e2fb00df）；奇数短边刘海用例（Chrome `inspector_overlay_agent.cc:358` 用浮点 /2，与我们一致）
+- review-overlays 卡返工：同屏一个工具、一个叠加层页面（0cf98c92）——铰链、刘海在常驻层页面与标题栏页面不画，标题栏在 Overlay.enable 前报 -32600、隐藏后在铰链/刘海撑着时留下；WCO 配置按绑定反序列化（a2d70b03）；并入沙箱 iframe 不画标题栏（e2fb00df）；奇数短边刘海用例（Chrome `inspector_overlay_agent.cc:358` 用浮点 /2，与我们一致）；之后 overlay-inspect-tool 卡（f3430405）：铰链、刘海只在高亮页画；视口尺寸标签改用 Chrome 的 viewportSize 页与工具，显示的一秒内其他层都不画。
 - 已完成：实测、对照测试、实现（54a2abde、cacc0535、05972901）、文档（0d725bad）
