@@ -376,7 +376,8 @@ async function highlightLeft(side: Side, run: (side: Side) => Promise<unknown>):
 
 test('the persistent overlays end the highlight, as Chrome does, and the hinge and the like do not', async () => {
   // Chrome's setShow* of a persistent overlay picks its tool anew (PickTheRightTool), empty list or
-  // not; the hinge, the cutout and the viewport size are drawn besides the tool.
+  // not; the hinge's, the cutout's and the viewport size's commands do not (the label, once shown on
+  // a resize, is a tool of its own).
   const persistent = async (side: Side, method: string, key: string, config: string, empty: boolean) => {
     const nodes = empty ? [] : [{ nodeId: await nodeId(side, '#c'), [config]: {} }];
     return side.send(method as 'Overlay.setShowGridOverlays', { [key]: nodes } as never);

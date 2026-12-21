@@ -244,11 +244,13 @@ test('inspect mode hands the input to the tool that takes its place, as in Chrom
     const [bx = 0, by = 0] = await center('.box');
     const [sx = 0, sy = 0] = await center('#spec');
     await p.page.evaluate(() => {
-      let moves = 0;
-      document.addEventListener('pointermove', () => (document.body.dataset['moves'] = String(++moves)));
+      const moves = { pointermove: 0, mousemove: 0 };
+      for (const type of ['pointermove', 'mousemove'] as const)
+        document.addEventListener(type, () => (document.body.dataset[type] = String(++moves[type])));
     });
     const clicks = () => p.page.evaluate(() => Number(document.body.dataset['clicks'] ?? '0'));
-    const moves = () => p.page.evaluate(() => Number(document.body.dataset['moves'] ?? '0'));
+    const moves = () =>
+      p.page.evaluate(() => ['pointermove', 'mousemove'].map(type => Number(document.body.dataset[type] ?? '0')));
     /**
      * What a move over two nodes and a click do: whether the page sees the first move, hover
      * requests, an inspect request, the page's click.
@@ -258,7 +260,7 @@ test('inspect mode hands the input to the tool that takes its place, as in Chrom
       const before = await clicks();
       const moved = await moves();
       await p.page.mouse.move(ax, ay);
-      const first = (await moves()) > moved;
+      const first = (await moves()).map((n, i) => n > (moved[i] ?? 0)).join('/');
       await p.page.mouse.move(bx, by, { steps: 2 });
       await new Promise(r => setTimeout(r, 150));
       await p.page.mouse.click(sx, sy);

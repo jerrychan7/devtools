@@ -512,9 +512,21 @@ test('the viewport size and a mouse move take the other overlays away, as in Chr
     await new Promise(r => setTimeout(r, ms));
     for (let i = 0; i < 10; i++) await frames();
   };
+  /** What a side showed taken away, also when a step failed. */
+  const reset = async (side: Side) => {
+    await side.send('Overlay.enable');
+    await side.send('Overlay.setShowViewportSizeOnResize', { show: false });
+    await hinge()(side);
+    await showGrid(side);
+    await side.send('Overlay.hideHighlight');
+    await t.page.setViewport({ width: 600, height: 400, deviceScaleFactor: 1 });
+    await settle(1300);
+  };
+  let current: Side | null = null;
   try {
     const seen: Pixels[][] = [];
     for (const side of [t.chrome, t.ours]) {
+      current = side;
       const shots: Pixels[] = [];
       height = 400;
       const { root } = await side.send('DOM.getDocument', { depth: -1 });
@@ -536,8 +548,11 @@ test('the viewport size and a mouse move take the other overlays away, as in Chr
       await resize();
       await settle(200);
       shots.push(await shot());
+      // The pick a second after the resize is made once enabled too: it takes a highlight away.
       await side.send('Overlay.enable');
+      await side.send('Overlay.highlightNode', { nodeId: box, highlightConfig: { contentColor: BLUE } });
       await settle(1300);
+      shots.push(await shot());
       // A highlight, and a mouse move over the page.
       await t.page.mouse.move(590, 390);
       await side.send('Overlay.highlightNode', { nodeId: box, highlightConfig: { contentColor: BLUE } });
@@ -546,12 +561,7 @@ test('the viewport size and a mouse move take the other overlays away, as in Chr
       await t.page.mouse.move(580, 380);
       await settle();
       shots.push(await shot());
-      await side.send('Overlay.setShowViewportSizeOnResize', { show: false });
-      await hinge()(side);
-      await showGrid(side);
-      await side.send('Overlay.hideHighlight');
-      await t.page.setViewport({ width: 600, height: 400, deviceScaleFactor: 1 });
-      await settle(1300);
+      await reset(side);
       seen.push(shots);
     }
     const [chrome = [], ours = []] = seen;
@@ -562,7 +572,7 @@ test('the viewport size and a mouse move take the other overlays away, as in Chr
     });
     assert.deepEqual(missed, []);
   } finally {
+    if (current) await reset(current).catch(() => {});
     await t.page.evaluate(() => document.getElementById('grid')?.remove());
-    await t.page.setViewport({ width: 600, height: 400, deviceScaleFactor: 1 });
   }
 });

@@ -477,6 +477,18 @@ export function registerOverlay(
   const setTool = (next: typeof tool) => {
     toolGeneration++;
     tool = enabled ? next : 'none';
+    // A tool that takes inspect mode's input on the page takes it in the merged sandboxed iframes
+    // too, whose agents hear of neither the command nor the resize: left without a tool there till
+    // the page's next pick. Not a highlight's, which the next mouse move over the page or in the
+    // iframe ends there as here.
+    if ((tool === 'quad' || tool === 'viewSize') && stopInspect && !mergedUntooled) {
+      const client = mergedFrames.forSession(session);
+      for (const [ns] of mergedFrames.frames()) {
+        mergedUntooled = true;
+        // The title bar hidden only leaves the iframe's agent without a tool.
+        client.ask(ns, 'Overlay.setShowWindowControlsOverlay', {}, FAN_OUT_TIMEOUT).catch(() => {});
+      }
+    }
     if (tool !== 'none')
       overlayPage =
         tool === 'persistent' || tool === 'windowControls' ? tool : tool === 'viewSize' ? 'viewportSize' : 'highlight';
@@ -484,10 +496,11 @@ export function registerOverlay(
   };
   /**
    * Chrome's PickTheRightTool: inspect mode's, else the persistent overlays' if any, else none.
-   * Merged sandboxed iframes' agents left without a tool by the title bar pick theirs too.
+   * Merged sandboxed iframes' agents left without a tool (the title bar, `setTool`) pick theirs too.
    */
   const pickTool = () => {
-    setTool(stopInspect ? 'search' : overlayTools.hasLists() ? 'persistent' : 'none');
+    // The area screenshot's tool, not there yet (roadmap), would come before the persistent overlays'.
+    setTool(stopInspect ? 'search' : areaScreenshot ? 'none' : overlayTools.hasLists() ? 'persistent' : 'none');
     if (!mergedUntooled) return;
     mergedUntooled = false;
     const client = mergedFrames.forSession(session);
@@ -495,8 +508,10 @@ export function registerOverlay(
     for (const [ns] of mergedFrames.frames())
       client.ask(ns, 'Overlay.setPausedInDebuggerMessage', {}, FAN_OUT_TIMEOUT).catch(() => {});
   };
-  /** Whether the title bar's command, fanned out, left the merged sandboxed iframes' agents without a tool. */
+  /** Whether the merged sandboxed iframes' agents were left without a tool. */
   let mergedUntooled = false;
+  /** Whether inspect mode is captureAreaScreenshot. */
+  let areaScreenshot = false;
   session.onReset(() => {
     tool = 'none';
     overlayPage = 'highlight';
@@ -523,10 +538,12 @@ export function registerOverlay(
    */
   let viewSizeTimer: ReturnType<typeof setTimeout> | undefined;
   // Each takes a highlight's place, as any tool picked or installed does.
+  // Before Overlay.enable the label is not shown, but the pick a second after is still made.
   const onResize = () => {
-    if (!enabled) return;
-    highlighter.hide();
-    setTool('viewSize');
+    if (enabled) {
+      highlighter.hide();
+      setTool('viewSize');
+    }
     clearTimeout(viewSizeTimer);
     viewSizeTimer = setTimeout(() => {
       highlighter.hide();
@@ -573,15 +590,21 @@ export function registerOverlay(
     return el && !closestOwn(el) ? el : null;
   }
 
-  /** A pointer move taken by the highlight's tool, which inspect mode's, picked by it, does not see. */
+  /**
+   * A mouse move taken by the highlight's tool, which inspect mode's, picked by it, does not see:
+   * its pointermove, and the mousemove that follows it.
+   */
   const movedAway = new WeakSet<Event>();
+  let mouseMoveAway = false;
   /**
    * Like Chrome's NodeHighlightTool (HideOnMouseMove): a mouse move over the page, which goes on to
    * the page, ends the highlight and picks the right tool, inspect mode's included.
    */
   const hideOnMove = (event: Event) => {
-    if (tool !== 'highlight' || !targetOf(event)) return;
+    // A mouse's only, as in Chrome (kMouseMove): not a touch's nor a pen's.
+    if (tool !== 'highlight' || (event as PointerEvent).pointerType !== 'mouse' || !targetOf(event)) return;
     movedAway.add(event);
+    mouseMoveAway = true;
     highlighter.hide();
     pickTool();
   };
@@ -612,7 +635,15 @@ export function registerOverlay(
    */
   function startInspect(config: Protocol.Overlay.HighlightConfig) {
     stopInspect?.();
-    const inspecting = (event: Event) => tool === 'search' && !movedAway.has(event) && targetOf(event);
+    mouseMoveAway = false;
+    const inspecting = (event: Event) => {
+      if (event.type === 'pointermove' && !movedAway.has(event)) mouseMoveAway = false;
+      else if (event.type === 'mousemove' && mouseMoveAway) {
+        mouseMoveAway = false;
+        return null;
+      }
+      return tool === 'search' && !movedAway.has(event) ? targetOf(event) : null;
+    };
     let hovered: Element | null = null;
     let next: Element | null = null;
     let cancelFrame: (() => void) | null = null;
@@ -810,6 +841,7 @@ export function registerOverlay(
     disable() {
       enabled = false;
       stopInspect?.();
+      areaScreenshot = false;
       highlighter.hide();
       showViewSizeOnResize(false);
       clearTimeout(viewSizeTimer);
@@ -951,7 +983,8 @@ export function registerOverlay(
       const config = params.highlightConfig;
       if (!config) throw new CdpError('Internal error: highlight configuration parameter is missing');
       // The area screenshot's tool is not there yet (roadmap): that mode inspects nothing.
-      if (params.mode === 'none' || params.mode === 'captureAreaScreenshot') stopInspect?.();
+      areaScreenshot = params.mode === 'captureAreaScreenshot';
+      if (params.mode === 'none' || areaScreenshot) stopInspect?.();
       else startInspect(config);
       pickTool();
     },

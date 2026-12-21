@@ -277,9 +277,9 @@ test('inspect mode picks the node clicked in a sandboxed iframe, as in Chrome', 
   assert.equal(expected.localName, 'p');
 });
 
-// Inspect mode goes on under the title bar, which only takes its tool's place: in the iframe too, it
-// picks no node till a persistent overlay's command picks the right tool again.
-test('inspect mode picks no node in a sandboxed iframe under the title bar, and does again once picked, as in Chrome', async () => {
+// Inspect mode goes on under the title bar or a rectangle's highlight, which only take its tool's
+// place: in the iframe too, it picks no node till a command picks the right tool again.
+test('inspect mode picks no node in a sandboxed iframe under the title bar or a rectangle, and does again once picked, as in Chrome', async () => {
   const steps = async (side: MergedSide) => {
     await side.send('Overlay.enable');
     const contextId = await childContext(side);
@@ -333,13 +333,18 @@ test('inspect mode picks no node in a sandboxed iframe under the title bar, and 
     seen.push(await click());
     await side.send('Overlay.setPausedInDebuggerMessage', {});
     seen.push(await click());
+    // A rectangle's highlight takes the input from inspect mode too, till hideHighlight picks again.
+    await side.send('Overlay.highlightRect', { x: 0, y: 0, width: 5, height: 5 });
+    seen.push(await click());
+    await side.send('Overlay.hideHighlight');
+    seen.push(await click());
     await side.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} });
     return seen;
   };
   const expected = await run(chromeSide, steps);
   const actual = await run(ours, steps);
   assert.deepEqual(actual, expected);
-  assert.deepEqual(expected, [true, false, true, false, true]);
+  assert.deepEqual(expected, [true, false, true, false, true, false, true]);
 });
 
 /** The page with a container of each persistent overlay in its sandboxed iframe (sandboxed-overlays.html). */
@@ -906,7 +911,7 @@ test("the iframe's agent draws the persistent overlays its own clients ask for, 
   assert.equal(get(shown, 'masked'), true);
 });
 // The title bar is the page's: Chrome draws one, over the page. The iframe's agent, which gets the
-// command too (to end its inspect mode and highlight), draws none in the iframe.
+// command too (which leaves it without a tool till the page's next pick), draws none in the iframe.
 test('the title bar is drawn once, on the page, not in a sandboxed iframe, as in Chrome', async () => {
   const config = { showCSS: false, selectedPlatform: 'Windows', themeColor: '#1a73e8' };
   const titleBar = (open: (env: Env) => Promise<MergedSide>) =>
