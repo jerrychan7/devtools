@@ -188,7 +188,7 @@ export function registerInput({ session, frames, probe, shadowRoots }: Context) 
    */
   function mutated(records: MutationRecord[]) {
     if (records.some(record => record.type === 'childList')) removals(records);
-    if (records.some(record => !closestOwn(record.target))) changes.changed();
+    if (!changes.pending() && records.some(record => !closestOwn(record.target))) changes.changed();
   }
 
   /** Takes the mutations not seen yet into account. */

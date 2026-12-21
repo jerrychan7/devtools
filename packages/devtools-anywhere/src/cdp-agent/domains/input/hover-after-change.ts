@@ -104,6 +104,8 @@ export function hoverAfterChange(rehover: () => void, top: Window) {
 
   return {
     changed,
+    /** A change is already waiting for its frame. */
+    pending: () => dirty,
     /**
      * A mouse command took the hover at its point: as measured, the changes before it no longer
      * have the hover taken again.

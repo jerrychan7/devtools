@@ -463,15 +463,23 @@ const inFrame =
   () =>
     t.page.evaluate(`(${fn.toString()})(document.getElementById('frame').contentDocument)`);
 
-/** Marks where the change starts, before the first step that is neither a mouse command nor a wait. */
+/** Marks where the change starts, for `follows`. */
 const mark = inPage(() => void window.__inputEvents?.push('--'));
 
-/** Like `same`, and the hover was taken again after the change: so that no case passes empty. */
+/**
+ * Like `same`, and the hover was taken again between `mark`, put before the change, and the end of
+ * the wait after it: so that no case passes with no events of the change on either side.
+ */
 async function follows(steps: (Step | Action)[]) {
-  const at = steps.findIndex(step => typeof step === 'function' && step !== frames);
-  const events = await same([...steps.slice(0, at), mark, ...steps.slice(at)]);
+  const at = steps.indexOf(mark);
+  // Up to the wait after the change: a mouse command after it has events of its own.
+  const waited = steps.indexOf(frames, at) + 1;
+  assert.ok(at >= 0 && waited > 0);
+  const end = inPage(() => void window.__inputEvents?.push('=='));
+  const events = await same([...steps.slice(0, waited), end, ...steps.slice(waited)]);
+  const taken = events.slice(events.indexOf('--'), events.indexOf('=='));
   assert.ok(
-    events.slice(events.indexOf('--')).some(e => /^mouse(over|out|leave) /.test(e)),
+    taken.some(e => /^mouse(over|out|leave) /.test(e)),
     events.join('\n')
   );
 }
@@ -481,11 +489,12 @@ async function follows(steps: (Step | Action)[]) {
 // last point of the mouse's commands (not a wheel's, nor a tap's), at the start of the frame after the
 // one that laid the change out: boundary events only, without modifiers, with the buttons held.
 test('the hover follows the page changing under a still mouse', async () => {
-  await follows([move(150, 150), innerAway, frames, move(50, 50)]);
-  await follows([innerUnder, frames]);
-  await follows([move(150, 150), removeInner, frames]);
+  await follows([move(150, 150), mark, innerAway, frames, move(50, 50)]);
+  await follows([mark, innerUnder, frames]);
+  await follows([move(150, 150), mark, removeInner, frames]);
   await follows([
     move(150, 150),
+    mark,
     inPage(() => {
       const wrapper = document.createElement('div');
       wrapper.id = 'wrapper';
@@ -495,6 +504,7 @@ test('the hover follows the page changing under a still mouse', async () => {
     frames,
   ]);
   await follows([
+    mark,
     inPage(() => {
       const cover = document.createElement('div');
       cover.id = 'cover';
@@ -503,40 +513,49 @@ test('the hover follows the page changing under a still mouse', async () => {
     }),
     frames,
   ]);
-  await follows([move(150, 150), () => style('inner', { display: 'none' }), frames]);
-  await follows([move(150, 150, { modifiers: 8 }), innerAway, frames]);
+  await follows([move(150, 150), mark, () => style('inner', { display: 'none' }), frames]);
+  await follows([move(150, 150, { modifiers: 8 }), mark, innerAway, frames]);
 });
 
 test('the hover follows a still mouse into, inside and out of a same-origin iframe', async () => {
   await follows([
     move(300, 300),
+    mark,
     inFrame(doc => ((doc.getElementById('frame-inner') as HTMLElement).style.marginTop = '200px')),
     frames,
   ]);
-  await follows([move(300, 300), inFrame(doc => doc.defaultView?.scrollTo(0, 100)), frames]);
-  await follows([move(300, 300), () => style('frame', { left: '500px' }), frames, move(50, 50)]);
-  await follows([move(450, 300), () => style('frame', { left: '400px' }), frames, move(50, 50)]);
+  await follows([move(300, 300), mark, inFrame(doc => doc.defaultView?.scrollTo(0, 100)), frames]);
+  await follows([move(300, 300), mark, () => style('frame', { left: '500px' }), frames, move(50, 50)]);
+  await follows([move(450, 300), mark, () => style('frame', { left: '400px' }), frames, move(50, 50)]);
 });
 
 test('the hover follows the page changing under a still mouse with a button held', async () => {
-  await follows([move(150, 150), press(150, 150), innerAway, frames, release(150, 150)]);
-  await follows([move(300, 300), press(300, 300), () => style('frame', { left: '500px' }), frames, release(300, 300)]);
+  await follows([move(150, 150), press(150, 150), mark, innerAway, frames, release(150, 150)]);
+  await follows([
+    move(300, 300),
+    press(300, 300),
+    mark,
+    () => style('frame', { left: '500px' }),
+    frames,
+    release(300, 300),
+  ]);
   // Out of the viewport the press holds the root element; once released, the page is left.
-  await follows([press(-10, 50), innerUnder, frames, release(-10, 50), innerAway, frames]);
+  await follows([press(-10, 50), innerUnder, frames, release(-10, 50), mark, innerAway, frames]);
 });
 
 test('the hover after a change is at the last point of the mouse, not of a wheel or a tap', async () => {
   // Chrome's wheel comes later: waited for before the change.
-  await follows([{ type: 'mouseWheel', x: 150, y: 150, deltaX: 0, deltaY: 0 }, frames, innerUnder, frames]);
-  await follows([tap(150, 150), frames, innerAway, frames]);
-  await follows([emulation(true), touchAlong([150, 150]), frames, innerAway, frames, emulation(false)]);
-  await follows([emulation(true), innerUnder, frames, emulation(false)]);
+  await follows([{ type: 'mouseWheel', x: 150, y: 150, deltaX: 0, deltaY: 0 }, frames, mark, innerUnder, frames]);
+  await follows([tap(150, 150), frames, mark, innerAway, frames]);
+  await follows([emulation(true), touchAlong([150, 150]), frames, mark, innerAway, frames, emulation(false)]);
+  await follows([emulation(true), mark, innerUnder, frames, emulation(false)]);
 });
 
 // Chrome takes the hover before it sends the scroll event; ours, in the scroll's first listeners.
 test('the hover follows a scroll of the page under a still mouse', async () => {
   await follows([
     move(150, 150),
+    mark,
     inPage(() => {
       const box = document.getElementById('box') as HTMLElement;
       box.style.position = 'absolute';
@@ -682,9 +701,10 @@ test('input in a shadow tree goes to its element', async () => {
 
 test('the hover follows an element of a shadow tree elsewhere moved under a still mouse', async () => {
   for (const mode of ['open', 'closed'] as const)
-    await same([
+    await follows([
       shadowHost(mode),
       move(60, 100),
+      mark,
       inPage(() => ((window as unknown as { __shadowed: HTMLElement }).__shadowed.style.marginLeft = '-480px')),
       frames,
     ]);
