@@ -40,7 +40,7 @@
    - 处理：已修。`session.onReset` 断开 observer，清空悬停、按下、触摸与触摸模拟
 10. 按下所在 iframe 被移除再插入后仍捕获。
    - Chrome：仍捕获，进入 iframe 的新文档；放回后紧接的第一次事件有时先按命中处理（新文档未布局时）（实测 159）
-   - 处理：判定不改，现有行为与 Chrome 布局后的行为一致；放回后第一次事件的时机差异归入 `work/input-hover-after-layout.md` 一类的时机问题，接受；加对照用例（「a drag goes on into an iframe removed and put back」，放回后先强制布局）
+   - 处理：判定不改，现有行为与 Chrome 布局后的行为一致；放回后第一次事件的时机差异归入 `work/final-review/input/input-hover-after-layout.md` 一类的时机问题，接受；加对照用例（「a drag goes on into an iframe removed and put back」，放回后先强制布局）
 11. `removals` 每个被移除节点 × 目标都重算 `ancestry`。
    - 处理：已修。先用各悬停链节点的集合过滤，命中才在链上查找
 12. `work/final-review/input/input-pointer-leave.md` 过时。
@@ -49,7 +49,7 @@
 关于「被移除节点的接替者只能根据 MutationObserver 记录事后判断」：按序重放后与 Chrome 实测一致，没有可观察差异，不写 limitations。
 
 ### 范围外发现
-- 页面变化后 Chrome 不等移动就按上一点更新悬停 → 新卡 `work/input-hover-after-layout.md`
+- 页面变化后 Chrome 不等移动就按上一点更新悬停 → 新卡 `work/final-review/input/input-hover-after-layout.md`
 - 触摸指针记得上一次触摸、触摸开始时鼠标悬停是否清空的条件、视口外抬起的触摸 → 新卡 `work/input-touch-pointer-memory.md`
 
 ## 进度
@@ -57,5 +57,5 @@
 - 下一步：用户最终审查；主会话合入 dev/0.6.0
 - 卡住：无
 - 已完成：12 条逐条实测并处理（7f27d9fa 对照测试、d88c36b7 修复）；三个角度复审（正确性与生命周期、Chrome 对照与测试、文档与提交）后返工 ef768716、1bca9390，复审通过。接受的余项：悬停文档被移走或触摸清空鼠标悬停后，旧文档的 observer 根要到下一次 hover 才释放（只多持有引用，无错误事件）
-- 内容去处：CHANGELOG 一句（d88c36b7）；limitations、roadmap 无；各条决定与依据在本卡与 d88c36b7、ef768716 正文；范围外差异在 `work/input-hover-after-layout.md`、`work/input-touch-pointer-memory.md`
+- 内容去处：CHANGELOG 一句（d88c36b7）；limitations、roadmap 无；各条决定与依据在本卡与 d88c36b7、ef768716 正文；范围外差异在 `work/final-review/input/input-hover-after-layout.md`、`work/input-touch-pointer-memory.md`
 - 测试：input*.conformance（5 个文件）与 overlay-isolation 103 条全绿；lint、typecheck 通过；探针未改
