@@ -2,7 +2,7 @@
 
 - 目标：触摸模拟中，连续几次触摸之间指针的边界事件与 Chrome 159 一致
 - 验收：`packages/devtools-anywhere/src/cdp-agent/domains/input/input-boundary.conformance.test.ts` 加入连续点按（中间页面变化）的对照用例并全绿
-- 状态：进行中
+- 状态：待最终审查
 - 负责会话：input-touch-pointer-memory
 - 基准版本：159.0.8154.13
 - 开始：2026-12-21　最后更新：2026-12-21
@@ -83,6 +83,8 @@
 
 ## 进度
 
-- 下一步：多角度复审
+- 下一步：用户最终审查
 - 卡住：无
-- 已完成：补实测（跨文档、同源与跨源 iframe、取消滚动、移除、触摸模拟开关），对照测试与实现
+- 已完成：补实测（跨文档、同源与跨源 iframe、取消滚动、移除、触摸模拟开关），对照测试与实现（71064cf6）；复审两路（正确性与生命周期、测试与 Chrome 对照及文档），返工一处测试断言与注释后无问题；input*.conformance 全绿，lint、typecheck 通过
+- 内容去处：CHANGELOG 一句；roadmap「触屏体验」记按住时关掉触摸模拟；各条决定与依据在本卡与提交正文；limitations 无（没有 JS 做不到的）
+- 复审遗留（推测，未实测，低价值）：已获焦点的跨源 iframe 元素再被点按时 Chrome 发几次 focus
