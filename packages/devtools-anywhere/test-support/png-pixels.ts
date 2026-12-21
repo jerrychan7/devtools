@@ -122,6 +122,18 @@ export function mismatches(a: Pixels, b: Pixels, box: Box, tolerance = 0): numbe
   return count;
 }
 
+/**
+ * The number of pixels where `b` differs from `a` (within `tolerance`) though `bBefore` matched
+ * `aBefore` there: what a change made differ, whatever differed before it. All four images must be
+ * the same size.
+ */
+export function newMismatches(aBefore: Pixels, bBefore: Pixels, a: Pixels, b: Pixels, tolerance = 0): number {
+  let count = 0;
+  for (let i = 0; i < a.width * a.height; i++)
+    if (differs(a, b, i, tolerance) && !differs(aBefore, bBefore, i, tolerance)) count++;
+  return count;
+}
+
 /** The share of the pixels of `a` that `b` matches (within `tolerance`), over the whole image. */
 export function agreement(a: Pixels, b: Pixels, tolerance = 0): number {
   const total = a.width * a.height;

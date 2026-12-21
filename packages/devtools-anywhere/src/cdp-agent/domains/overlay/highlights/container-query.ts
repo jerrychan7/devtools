@@ -74,6 +74,8 @@ interface Pass {
   found: Element[];
   /** {@link changes} when it started: the page changed meanwhile when it grew since. */
   changes: number;
+  /** The time it took so far, in ms. */
+  took: number;
 }
 
 /** Each container's querying descendants, when they were found, and the search for them under way. */
@@ -81,6 +83,8 @@ const found = new WeakMap<
   Element,
   {
     at: number;
+    /** The time the last search took, in ms. */
+    took: number;
     seen: number;
     changes: number;
     descendants: Element[];
@@ -113,6 +117,7 @@ function advance(container: Element, pass: Pass, queries: ContainerQueries): boo
     const took = performance.now() - start;
     perElement = Math.max(took / Math.min(size, pass.els.length - pass.next), 0.001);
     pass.next += size;
+    pass.took += took;
     spend(took);
   } while (pass.next < pass.els.length && spent < BUDGET);
   return pass.next >= pass.els.length;
@@ -121,8 +126,10 @@ function advance(container: Element, pass: Pass, queries: ContainerQueries): boo
 /**
  * The descendants querying a container. Finding them matches every descendant's rules, about 13 ms
  * per thousand elements: the first time all at once, so that they are drawn from the first frame
- * as in Chrome, then again once the page changed ({@link changes}), or {@link KEEP_FOR} ms after
- * they were found for what no event tells, in chunks taking at most {@link BUDGET} ms of each
+ * as in Chrome, then again once the page changed ({@link changes}), but no sooner after the last
+ * search than four times what it took (a large container on a page that changes on each frame is
+ * looked through a fifth of the time at most), and {@link KEEP_FOR} ms after they were found for
+ * what no event tells, in chunks taking at most {@link BUDGET} ms of each
  * frame (as a body set as a container would otherwise take a long task each time), the list found
  * before being drawn until the new one is complete. A small container's search ends in the frame it
  * starts in, so it follows a change on the next frame as in Chrome. A search under way is not
@@ -134,33 +141,27 @@ function descendantsOf(el: Element, queries: ContainerQueries | undefined): Elem
   const now = performance.now();
   const root = el.getRootNode();
   if (root.nodeType === 9 || root.nodeType === 11) watchTree(root as Document | ShadowRoot);
+  const changed = changes();
   // Shown again after a while: what was kept may be long out of date, and its search's elements gone.
   if (!kept || !queries || now - kept.seen > UNSEEN) {
-    const changed = changes();
     const descendants = queryingDescendants(el, queries);
-    found.set(el, {
-      at: now,
-      seen: now,
-      changes: changed,
-      descendants,
-      pass: null,
-    });
+    const took = performance.now() - now;
+    found.set(el, { at: now + took, took, seen: now, changes: changed, descendants, pass: null });
     return descendants;
   }
   kept.seen = now;
-  if (!kept.pass && (changes() !== kept.changes || now - kept.at >= KEEP_FOR)) {
-    const changed = changes();
-    kept.pass = {
-      els: Array.from(el.querySelectorAll('*')),
-      next: 0,
-      styled: styledTest(),
-      found: [],
-      changes: changed,
-    };
+  const since = now - kept.at;
+  if (!kept.pass && ((changed !== kept.changes && since >= kept.took * 4) || since >= KEEP_FOR)) {
+    const start = performance.now();
+    const els = Array.from(el.querySelectorAll('*'));
+    const took = performance.now() - start;
+    spend(took);
+    kept.pass = { els, next: 0, styled: styledTest(), found: [], changes: changed, took };
   }
   if (kept.pass && spent < BUDGET && advance(el, kept.pass, queries)) {
     kept.descendants = kept.pass.found;
     kept.changes = kept.pass.changes;
+    kept.took = kept.pass.took;
     kept.pass = null;
     kept.at = performance.now();
   }

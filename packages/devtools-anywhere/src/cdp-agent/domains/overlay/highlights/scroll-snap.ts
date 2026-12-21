@@ -145,26 +145,29 @@ const KEEP_FOR = 1000;
 const found = new WeakMap<Element, { at: number; took: number; changes: number; areas: Element[] }>();
 
 /**
+ * The longest search for a container's snap areas, in ms, that is made again on a change of the
+ * page: a longer one, made in one go, is made only every {@link KEEP_FOR} ms, not to hold the page
+ * up on each change.
+ */
+const FOLLOW_UP_TO = 8;
+
+/**
  * The snap areas of a container. Finding them takes every descendant's computed style, too slow to
  * do on each frame for a large container, so they are found again once the page changed
  * ({@link changes}: on the next frame, as in Chrome), but no sooner than four times as long as the
- * last search took after it (a large container on a page that changes on each frame takes a
- * fifth of the time at most), and at least every {@link KEEP_FOR} ms, for what no event tells.
- * Their boxes are taken on each frame.
+ * last search took after it (a container on a page that changes on each frame takes a fifth of the
+ * time at most), and only if that search took {@link FOLLOW_UP_TO} ms at most; and at least every
+ * {@link KEEP_FOR} ms, for what no event tells. Their boxes are taken on each frame.
  */
 function areasOf(container: Element): Element[] {
   const now = performance.now();
   const kept = found.get(container);
   const changed = changes();
-  const stale = kept && changed !== kept.changes && now - kept.at >= kept.took * 4;
+  const stale = kept && changed !== kept.changes && kept.took <= FOLLOW_UP_TO && now - kept.at >= kept.took * 4;
   if (kept && !stale && now - kept.at < KEEP_FOR) return kept.areas.filter(a => a.isConnected && hasBox(a));
   const areas = snapAreasOf(container);
-  found.set(container, {
-    at: now,
-    took: performance.now() - now,
-    changes: changed,
-    areas,
-  });
+  const took = performance.now() - now;
+  found.set(container, { at: now + took, took, changes: changed, areas });
   return areas;
 }
 

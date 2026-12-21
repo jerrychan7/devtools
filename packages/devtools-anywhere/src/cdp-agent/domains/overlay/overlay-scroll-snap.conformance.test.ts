@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
-import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { decodePng, mismatches, newMismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -519,10 +519,10 @@ test("the root's overlay right to left: the viewport's scrollbar where Chrome pu
 /**
  * Chrome draws the overlay from the layout of each frame (InspectorOverlayAgent::PaintOverlayPage
  * from LocalFrameView's prepaint), so an element that becomes a snap area, or stops being one, is
- * drawn or left out on the next frame: added, its container made to snap, given scroll-snap-align by a rule
- * inserted through the CSSOM, or removed (measured in Chrome 159). Not compared: #s6 losing one of
- * its two areas (removed, or given `scroll-snap-align: none`), after which Chrome 159 draws nothing
- * of it, even shown again, until its children are replaced.
+ * drawn or left out on the next frame: added, its container made to snap, given scroll-snap-align
+ * by a rule inserted through the CSSOM, or given none (measured in Chrome 159). Not compared: #s6
+ * losing one of its two areas (removed, or given `scroll-snap-align: none`), after which Chrome 159
+ * draws nothing of it, even shown again, until its children are replaced.
  */
 test('an element that becomes a snap area, or stops, is drawn on the next frame as in Chrome', async () => {
   const changes: [string, () => void][] = [
@@ -542,19 +542,14 @@ test('an element that becomes a snap area, or stops, is drawn on the next frame 
       },
     ],
     [
-      'removed',
-      () => {
-        const area = document.querySelector('#s1 > i');
-        Reflect.set(window, 'removedArea', area);
-        area?.remove();
-      },
+      'align set to none',
+      () => document.querySelector<HTMLElement>('#s1 > i:nth-child(3)')?.style.setProperty('scroll-snap-align', 'none'),
     ],
   ];
   const restore = () => {
     document.getElementById('added')?.remove();
     document.getElementById('none')?.style.setProperty('scroll-snap-type', 'none');
-    const area: unknown = Reflect.get(window, 'removedArea');
-    if (area instanceof Element && !area.isConnected) document.getElementById('s1')?.prepend(area);
+    document.querySelector<HTMLElement>('#s1 > i:nth-child(3)')?.style.setProperty('scroll-snap-align', 'end');
     const sheet = [...document.styleSheets].find(s => s.ownerNode?.parentNode === document.head);
     const at = [...(sheet?.cssRules ?? [])].findIndex(r => r.cssText.includes('#empty'));
     if (at >= 0) sheet?.deleteRule(at);
@@ -578,8 +573,8 @@ test('an element that becomes a snap area, or stops, is drawn on the next frame 
     const [chromeBefore, chrome, oursBefore, ours] = shots as [Pixels, Pixels, Pixels, Pixels];
     const all = { x: 0, y: 0, width: chrome.width, height: chrome.height };
     assert.ok(mismatches(chromeBefore, chrome, all, 48) > 100, `${name}: Chrome's overlay changed on the next frame`);
-    // #s1's few pixels that differ anyway are left out: those the change made are counted.
-    const missed = mismatches(chrome, ours, all, 48) - mismatches(chromeBefore, oursBefore, all, 48);
+    // #s1's few pixels that differ anyway are left out: those the change made differ are counted.
+    const missed = newMismatches(chromeBefore, oursBefore, chrome, ours, 48);
     if (missed > 20) differ.push(`${name}: ${missed} more pixels differ`);
   }
   await t.page.evaluate(restore);

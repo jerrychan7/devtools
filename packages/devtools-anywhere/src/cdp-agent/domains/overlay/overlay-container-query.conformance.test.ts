@@ -457,8 +457,8 @@ test('looking again for the querying descendants of a large container takes no l
 /**
  * Chrome draws the overlay from the layout of each frame (InspectorOverlayAgent::PaintOverlayPage
  * from LocalFrameView's prepaint), so a descendant that comes to query the container, or stops, is
- * drawn or left out on the next frame: added or removed, given a class that queries, or reached by
- * a rule inserted through the CSSOM (measured in Chrome 159).
+ * drawn or left out on the next frame: added, given a class that queries or losing it, or reached
+ * by a rule inserted through the CSSOM (measured in Chrome 159).
  */
 test('a descendant that comes to query the container, or stops, is drawn on the next frame as in Chrome', async () => {
   const changes: [string, () => void][] = [
@@ -471,22 +471,21 @@ test('a descendant that comes to query the container, or stops, is drawn on the 
         sheet?.insertRule('@container (min-width: 100px) { #no { color: #888 } }', sheet.cssRules.length);
       },
     ],
-    ['removed', () => document.getElementById('q')?.remove()],
+    ['class removed', () => document.getElementById('q')?.removeAttribute('class')],
   ];
+  const restore = () => {
+    document.getElementById('added')?.remove();
+    document.getElementById('no')?.removeAttribute('class');
+    document.getElementById('q')?.setAttribute('class', 'q');
+    const sheet = [...document.styleSheets].find(s => s.ownerNode?.parentNode === document.head);
+    const at = [...(sheet?.cssRules ?? [])].findIndex(r => r.cssText.includes('#no'));
+    if (at >= 0) sheet?.deleteRule(at);
+  };
   const differ = [];
   for (const [name, change] of changes) {
     const shots: Pixels[] = [];
     for (const side of [t.chrome, t.ours]) {
-      await t.page.evaluate(() => {
-        // Back to the page as it was: the rule, the class and the elements.
-        document.getElementById('added')?.remove();
-        document.getElementById('no')?.removeAttribute('class');
-        const sheet = [...document.styleSheets].find(s => s.ownerNode?.parentNode === document.head);
-        const at = [...(sheet?.cssRules ?? [])].findIndex(r => r.cssText.includes('#no'));
-        if (at >= 0) sheet?.deleteRule(at);
-        const c1 = document.getElementById('c1');
-        if (!document.getElementById('q')) c1?.insertAdjacentHTML('afterbegin', '<i id=q class=q></i>');
-      });
+      await t.page.evaluate(restore);
       await persistent(['#c1'])(side, true);
       if (side === t.ours) await drawn(1);
       else await frames();
@@ -504,9 +503,6 @@ test('a descendant that comes to query the container, or stops, is drawn on the 
     const missed = mismatches(chrome, ours, all, 48);
     if (missed > 20) differ.push(`${name}: ${missed} pixels differ`);
   }
-  await t.page.evaluate(() => {
-    document.getElementById('added')?.remove();
-    document.getElementById('no')?.removeAttribute('class');
-  });
+  await t.page.evaluate(restore);
   assert.deepEqual(differ, []);
 });
