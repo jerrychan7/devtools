@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Frame, Page } from 'puppeteer-core';
 import { startRemoteServer, type RemoteServer } from '@devtools-anywhere/remote-server';
-import { launch, type Env, setUpAndTearDown } from '../../support/browser.ts';
+import { drawn, launch, type Env, setUpAndTearDown } from '../../support/browser.ts';
 import { DETACH_METHOD, HELLO_METHOD, PAGEHIDE_METHOD } from '../../../packages/relay-core/src/protocol.ts';
 
 const built = existsSync(new URL('../../../packages/devtools-frontend/dist/anywhere_app.html', import.meta.url));
@@ -105,8 +105,15 @@ test('the page is listed, and its own connection is not one of its requests', as
   assert.ok(listed.devtoolsFrontendUrl.startsWith('/front_end/anywhere_app.html?ws='));
   const client = await Client.connect(listed.webSocketDebuggerUrl);
   await client.call('Network.enable');
-  await new Promise(r => setTimeout(r, 300));
-  assert.ok(!client.messages.some(m => m.method === 'Network.webSocketCreated'));
+  // One of the page's own is reported, by then the connection's too if it ever were.
+  await client.call('Runtime.evaluate', {
+    expression: "void (window.__echo = new WebSocket(location.origin.replace('http', 'ws') + '/ws/echo'))",
+  });
+  const created = () =>
+    client.messages.flatMap(m => (m.method === 'Network.webSocketCreated' ? [JSON.stringify(m.params)] : []));
+  await waitFor(() => created().some(params => params.includes('/ws/echo')));
+  assert.equal(created().length, 1, created().join());
+  await client.call('Runtime.evaluate', { expression: 'window.__echo.close()' });
   client.socket.close();
 });
 
@@ -200,6 +207,9 @@ test('two clients inspect the page at once, each in a session of its own', async
 
 test('a session after one that ended gets none of its objects, node ids, $0 or $_', async () => {
   const listed = await target();
+  // Another client, whose commands take the page's connection behind the end of the first's session.
+  const other = await Client.connect(listed.webSocketDebuggerUrl);
+  await other.call('Runtime.enable');
   const first = await Client.connect(listed.webSocketDebuggerUrl);
   await first.call('Runtime.enable');
   const { result } = await first.call('Runtime.evaluate', { expression: '({ a: 1 })' });
@@ -215,9 +225,11 @@ test('a session after one that ended gets none of its objects, node ids, $0 or $
   assert.ok(nodeId);
   await first.call('DOM.setInspectedNode', { nodeId: Number(nodeId) });
   first.socket.close();
-  await waitFor(async () => (await target()).clients === 0);
-  // The page's server is reused once the old one is reset; give it time to be.
-  await new Promise(r => setTimeout(r, 300));
+  await waitFor(async () => (await target()).clients === 1);
+  // The first's session is reused once it is reset: the page has heard of its end when it answers the
+  // other client, and resets it in the tasks after that.
+  await other.call('Runtime.evaluate', { expression: '0' });
+  await drawn(page);
   const second = await Client.connect(listed.webSocketDebuggerUrl);
   await second.call('Runtime.enable');
   const props = await second.call('Runtime.getProperties', { objectId, ownProperties: true });
@@ -231,6 +243,7 @@ test('a session after one that ended gets none of its objects, node ids, $0 or $
   });
   assert.ok(JSON.stringify(utils).includes('"value":["undefined","undefined"]'), JSON.stringify(utils));
   second.socket.close();
+  other.socket.close();
 });
 
 test('the handlers mount in a server of its own, under a base path, with a public URL', async () => {
@@ -474,7 +487,8 @@ test('a page that reconnects gets what was queued before anything sent after', a
   await waitFor(async () => (await targets()).find(t => t.id === 'order')?.connected === true);
   // Before the hello of the new connection: queued too, behind the first.
   client.socket.send(JSON.stringify({ id: 2, method: 'DOM.getDocument' }));
-  await new Promise(r => setTimeout(r, 200));
+  // The relay, in this process, has read it by the time it has answered a request made after it.
+  await targets();
   assert.equal(back.received.length, 0);
   back.hello('l1');
   await waitFor(() => back.received.length === 2);
@@ -504,7 +518,11 @@ test('a page whose id another page took connects under a new one', async () => {
   fake.socket.addEventListener('close', () => replaced++);
   fake.hello('other');
   await waitFor(async () => (await targets()).find(t => t.title === 'remote page' && t.id !== id && t.connected));
-  await new Promise(r => setTimeout(r, 1500));
+  // Both are there, each under its id: the other page is still the one commands to the old id reach.
+  const client = await Client.connect(clientUrl(id));
+  client.socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate' }));
+  await waitFor(() => fake.received.some(m => m.includes('Runtime.evaluate')));
+  client.socket.close();
   assert.equal(replaced, 0);
   fake.socket.close();
 });
