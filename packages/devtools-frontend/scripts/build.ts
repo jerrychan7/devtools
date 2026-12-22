@@ -247,8 +247,9 @@ fs.copyFileSync(
 
 if (!args.has('--copy-only')) {
   run('gn', ['gen', out, '--args=is_debug=false']);
-  // Only what the release files need: building everything would build upstream's tests too.
-  run('autoninja', ['-C', out, 'generate_devtools_grd']);
+  // Only what the release files need, and the overlay drawing code devtools-anywhere copies below:
+  // building everything would build upstream's tests too.
+  run('autoninja', ['-C', out, 'generate_devtools_grd', 'inspector_overlay:build_inspector_overlay']);
 }
 
 // The release files (the ones Chrome ships, listed in devtools_resources.grd) serve every
