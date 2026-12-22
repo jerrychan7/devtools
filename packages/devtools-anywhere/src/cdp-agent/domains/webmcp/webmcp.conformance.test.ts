@@ -297,18 +297,28 @@ describe('WebMCP, edge cases of the browser API', () => {
 
   test('a failing getTools() is not an unhandled rejection of the page', async () => {
     await t.ours.send('WebMCP.disable');
-    const rejections = await t.page.evaluate(() => {
-      const context = Reflect.get(document, 'modelContext');
-      Reflect.set(window, '__rejections', 0);
-      window.addEventListener('unhandledrejection', () =>
-        Reflect.set(window, '__rejections', Reflect.get(window, '__rejections') + 1)
-      );
-      context.getTools = () => Promise.reject(new Error('unloading'));
-      return 0;
-    });
+    // In scripts of the page: the browser tells it of no rejection made in puppeteer's.
+    const run = (text: string) =>
+      t.page.evaluate(text => {
+        document.body.append(Object.assign(document.createElement('script'), { textContent: text }));
+      }, text);
+    await run(`
+      window.__rejections = [];
+      addEventListener('unhandledrejection', event => window.__rejections.push(String(event.reason)));
+      document.modelContext.getTools = () => {
+        window.__asked = true;
+        return Promise.reject(new Error('unloading'));
+      };
+    `);
     await t.ours.send('WebMCP.enable');
-    await new Promise(r => setTimeout(r, 200));
-    assert.equal(await t.page.evaluate(() => Reflect.get(window, '__rejections')), rejections);
+    assert.equal(await t.page.evaluate(() => Reflect.get(window, '__asked')), true);
+    // One of the page's own, later: the browser tells of them in order.
+    await run(`Promise.reject(new Error('own'));`);
+    const rejections = await until(async () => {
+      const seen: string[] = await t.page.evaluate(() => Reflect.get(window, '__rejections'));
+      return seen.includes('Error: own') ? seen : undefined;
+    }, "the page's own rejection");
+    assert.deepEqual(rejections, ['Error: own']);
   });
 });
 
@@ -332,7 +342,7 @@ describe('WebMCP, disabling with a pending invocation', () => {
     await t.ours.send('WebMCP.invokeTool', { frameId, toolName: 'manual', input: { a: 'x' } });
     await until(async () => (await t.ours.events('WebMCP.toolInvoked'))[0], 'the invocation');
     await t.ours.send('WebMCP.disable');
-    const agentInvoked = await t.page.evaluate(() => {
+    const agentInvoked = await t.page.evaluate(async () => {
       const form = document.querySelector('form[toolname=manual]');
       if (!(form instanceof HTMLFormElement)) throw new Error('no form');
       let invoked: unknown = 'not submitted';
@@ -341,10 +351,12 @@ describe('WebMCP, disabling with a pending invocation', () => {
         event.preventDefault();
       });
       form.requestSubmit();
+      // The agent reads a submit's outcome in a zero timer set as the form is submitted: two more
+      // are after it and what it resolves.
+      for (let i = 0; i < 2; i++) await new Promise(r => setTimeout(r));
       return invoked ?? false;
     });
     assert.notEqual(agentInvoked, true);
-    await new Promise(r => setTimeout(r, 200));
     assert.deepEqual(await t.ours.events('WebMCP.toolResponded'), []);
   });
 });
@@ -410,7 +422,8 @@ describe('WebMCP, declarative forms emulated', () => {
         async () => (await side.events('WebMCP.toolInvoked')).find(e => e.invocationId === second.invocationId),
         'the invocation'
       );
-      await new Promise(r => setTimeout(r, 100));
+      // Another form, which submits itself, has responded: this one would have too.
+      await invoke(side, id, 'rejects', { a: 'x' });
       assert.equal(
         (await side.events('WebMCP.toolResponded')).find(e => e.invocationId === second.invocationId),
         undefined,
