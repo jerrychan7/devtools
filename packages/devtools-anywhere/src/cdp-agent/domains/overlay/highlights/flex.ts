@@ -113,6 +113,33 @@ function exactSize(
   return Math.abs(size.width - measured.width) > 1 || Math.abs(size.height - measured.height) > 1 ? null : size;
 }
 
+/**
+ * A transformed item's mapping moved so that its border box is centered where the browser shows
+ * it: the mapping is placed from offsets in whole pixels (offsetLeft), the bounding rectangle is
+ * exact. In 2D only, and by less than a pixel, else as it was.
+ */
+function centered(el: Element, m: DOMMatrix, width: number, height: number): DOMMatrix {
+  if (!m.is2D || (m.b === 0 && m.c === 0 && m.a === m.d)) return m;
+  const inFrame = toFrame(el, m);
+  const points = [
+    { x: 0, y: 0 },
+    { x: width, y: 0 },
+    { x: width, y: height },
+    { x: 0, y: height },
+  ].map(p => inFrame.transformPoint(p));
+  const xs = points.map(p => p.x);
+  const ys = points.map(p => p.y);
+  const rect = el.getBoundingClientRect();
+  const dx = rect.left + rect.width / 2 - (Math.min(...xs) + Math.max(...xs)) / 2;
+  const dy = rect.top + rect.height / 2 - (Math.min(...ys) + Math.max(...ys)) / 2;
+  if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) return m;
+  // The shift on screen, in the coordinates `m` maps to (the top viewport's).
+  const frame = m.multiply(inFrame.inverse());
+  const shift = frame.transformPoint({ x: dx, y: dy });
+  const origin = frame.transformPoint({ x: 0, y: 0 });
+  return new DOMMatrix().translate(shift.x - origin.x, shift.y - origin.y).multiply(m);
+}
+
 /** The bounds of a path's points, mapped through `m`. */
 function boundsOf(path: PathCommands, m: DOMMatrixReadOnly): Box {
   const points = [0, 1, 2, 3].map(i => m.transformPoint({ x: Number(path[1 + i * 3]), y: Number(path[2 + i * 3]) }));
@@ -196,9 +223,9 @@ export function flexHighlight(el: Element, config: Protocol.Overlay.FlexContaine
   const placed: Placed[] = flexChildren(el).map(child => {
     if (child.kind === 'element') {
       const placed = borderBoxToTop(child.el);
-      const placedAt = placed.m;
       // The exact border box: a transformed item's is measured in whole pixels (offsetWidth).
       const { width, height } = exactSize(child.el, child.style, placed) ?? placed;
+      const placedAt = centered(child.el, placed.m, width, height);
       const m = layoutMatrix(placedAt, child.style, width, height, style.direction === 'rtl');
       const b = marginBox(child.style, width, height);
       const itemBorder = rectPath(m, b.left, b.top, b.right, b.bottom);

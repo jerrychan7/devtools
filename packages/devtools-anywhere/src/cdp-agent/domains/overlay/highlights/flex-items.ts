@@ -238,13 +238,15 @@ export function textItem(
   const first = boxes?.[0];
   if (!boxes || !first) return null;
   const { ascent, descent } = fontMetrics(style, of);
-  const leading = (lineHeight(style, of) - ascent - descent) / 2;
+  // The leading over the text (above it, right of it in vertical writing) and under it.
+  const over = halfLeading(lineHeight(style, of), ascent, descent);
+  const under = lineHeight(style, of) - ascent - descent - over;
   const upright = !vertical(style);
   const box = {
-    left: Math.min(...boxes.map(b => b.left)) - (upright ? 0 : leading),
-    right: Math.max(...boxes.map(b => b.right)) + (upright ? 0 : leading),
-    top: Math.min(...boxes.map(b => b.top)) - (upright ? leading : 0),
-    bottom: Math.max(...boxes.map(b => b.bottom)) + (upright ? leading : 0),
+    left: Math.min(...boxes.map(b => b.left)) - (upright ? 0 : under),
+    right: Math.max(...boxes.map(b => b.right)) + (upright ? 0 : over),
+    top: Math.min(...boxes.map(b => b.top)) - (upright ? over : 0),
+    bottom: Math.max(...boxes.map(b => b.bottom)) + (upright ? under : 0),
   };
   const rl = style.writingMode === 'vertical-rl' || style.writingMode === 'sideways-rl';
   const baseline = upright
@@ -253,6 +255,14 @@ export function textItem(
       ? box.right - (first.left + first.right) / 2
       : (first.left + first.right) / 2 - box.left;
   return { box, baseline: Math.round(baseline) };
+}
+
+/**
+ * The leading above a line's text: half what the line-height leaves of the font's height, which
+ * Blink floors to a whole pixel (measured: a 1.5px half leading puts the text 1px down).
+ */
+function halfLeading(line: number, ascent: number, descent: number): number {
+  return Math.floor((line - ascent - descent) / 2);
 }
 
 /**
@@ -267,7 +277,7 @@ export function pseudoBaseline(style: CSSStyleDeclaration, of: Node, width: numb
   const line = lineHeight(style, of);
   if (!upright) return Math.round(px(style.marginLeft) + px(style.borderLeftWidth) + px(style.paddingLeft) + line / 2);
   const before = px(style.marginTop) + px(style.borderTopWidth) + px(style.paddingTop);
-  return Math.round(before + (line - ascent - descent) / 2 + ascent);
+  return Math.round(before + halfLeading(line, ascent, descent) + ascent);
 }
 
 /**
@@ -287,6 +297,7 @@ export function columnBaseline(
   const units = (v: number) => Math.round(v * 64) / 64;
   if (writingMode === 'sideways-lr') return units(px(style.marginBottom) + height);
   if (writingMode === 'sideways-rl') return units(px(style.marginTop) + height);
-  if (writingMode !== 'horizontal-tb') return units(px(style.marginTop) + height / 2);
+  // Blink halves the height in LayoutUnits, dropping the remainder.
+  if (writingMode !== 'horizontal-tb') return units(px(style.marginTop)) + Math.floor(Math.round(height * 64) / 2) / 64;
   return units(fromEnd ? px(style.marginRight) + width : px(style.marginLeft));
 }
