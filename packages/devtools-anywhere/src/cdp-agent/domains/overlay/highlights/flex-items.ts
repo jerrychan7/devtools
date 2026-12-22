@@ -297,6 +297,7 @@ export function columnBaseline(
   const units = (v: number) => Math.round(v * 64) / 64;
   if (writingMode === 'sideways-lr') return units(px(style.marginBottom) + height);
   if (writingMode === 'sideways-rl') return units(px(style.marginTop) + height);
-  if (writingMode !== 'horizontal-tb') return units(px(style.marginTop) + height / 2);
+  // Blink halves the height in LayoutUnits, dropping the remainder.
+  if (writingMode !== 'horizontal-tb') return units(px(style.marginTop)) + Math.floor(Math.round(height * 64) / 2) / 64;
   return units(fromEnd ? px(style.marginRight) + width : px(style.marginLeft));
 }
