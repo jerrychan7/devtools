@@ -1,6 +1,6 @@
 // Emulation of media features as a cross-origin iframe reports them: the iframe is out of process, and its own probe
-// hooks its matchMedia, the emulation is sent to it through the probe's messages. The same-origin cases, and the
-// change events, are in match-media.conformance.test.ts.
+// hooks its matchMedia, the emulation is sent to it through the probe's messages. The same-origin cases
+// are in match-media.conformance.test.ts, the change events in match-media-changes.conformance.test.ts.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
