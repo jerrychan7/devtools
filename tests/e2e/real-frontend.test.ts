@@ -5,7 +5,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ElementHandle, Frame, JSHandle, Page } from 'puppeteer-core';
 import type { Env } from '../support/browser.ts';
-import { built, frontendHelpers, openRealFrontend, skip, waitFor, setUpAndTearDown } from '../support/real-frontend.ts';
+import {
+  built,
+  frontendHelpers,
+  idle,
+  openRealFrontend,
+  sentCommands,
+  skip,
+  waitFor,
+  setUpAndTearDown,
+} from '../support/real-frontend.ts';
 
 let env: Env | undefined;
 let page: Page;
@@ -237,7 +246,7 @@ test('the Sources panel shows source and Watch, without breakpoints or pausing c
     // asElement() is typed as a handle to any Node; the page function returns an Element or null.
     (await query('.cm-lineNumbers .cm-gutterElement:nth-child(2)')).asElement() as ElementHandle<Element> | null;
   await (await waitFor(async () => laidOut(await lineNumber()))).click();
-  await new Promise(r => setTimeout(r, 500));
+  await idle(frontend);
   assert.equal(await (await query('.cm-breakpoint')).evaluate(el => el === null), true);
   const breakpoints = await frontend.evaluate(async () => {
     const {
@@ -267,7 +276,7 @@ test('every panel opens without uncaught errors', { skip }, async () => {
     await waitFor(() => panelShowing(panel));
   }
   // Panels load lazily: errors from their first round trips come a little later.
-  await new Promise(r => setTimeout(r, 1000));
+  await idle(frontend);
   assert.deepEqual(errors, []);
 });
 
@@ -352,7 +361,9 @@ test('the screencast is off by default and shows the page when turned on', { ski
     });
   });
   const frames = () => frontend.evaluate(() => window.__screencastFrames);
-  await new Promise(r => setTimeout(r, 1000));
+  // Not asked for since the frontend opened: its first frame would come at once.
+  await idle(frontend);
+  assert.ok(!(await sentCommands(frontend)).includes('Page.startScreencast'), 'off by default');
   assert.equal(await frames(), 0);
   const toggle = await frontend.evaluateHandle(() => {
     const find = (root: Document | ShadowRoot): Element | null => {
@@ -380,10 +391,16 @@ test('the screencast is off by default and shows the page when turned on', { ski
   await button.click();
   await waitFor(async () => ((await frames()) ?? 0) > 0);
   await button.click();
-  // A frame already on its way may still come; none after that.
-  await new Promise(r => setTimeout(r, 500));
+  // A frame already on its way may still come, until Page.stopScreencast is answered; none after that.
+  await waitFor(async () => {
+    const sent = await sentCommands(frontend);
+    return sent.lastIndexOf('Page.stopScreencast') > sent.lastIndexOf('Page.startScreencast');
+  });
+  await idle(frontend);
   const stopped = await frames();
-  await new Promise(r => setTimeout(r, 1500));
+  // On the page's own clock, as the agent paces the frames (screencast.ts, 500 ms at the least).
+  await page.evaluate(() => new Promise(r => setTimeout(r, 1500)));
+  await idle(frontend);
   assert.equal(await frames(), stopped, 'turned off');
 
   // snapDOM was loaded for the frames, but the Network panel does not list it.
@@ -974,7 +991,7 @@ test('the toolbar keeps DevTools open across reloads, and reloads the page', { s
   await (await waitFor(() => button('Keep DevTools open'))).click();
   await (await waitFor(() => button('Cancel'))).click();
   await waitFor(async () => !(await button('Reload and keep open')));
-  await new Promise(r => setTimeout(r, 500));
+  await idle(await waitFor(() => page.frames().find(f => f.url().includes('anywhere_app.html'))));
   assert.equal(await inShell(), false);
   // Confirming with "Don't ask again" checked enters shell mode.
   await (await waitFor(() => button('Keep DevTools open'))).click();

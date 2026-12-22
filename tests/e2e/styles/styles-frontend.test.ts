@@ -9,6 +9,7 @@ import type { Env } from '../../support/browser.ts';
 import {
   built,
   frontendHelpers,
+  idle,
   openRealFrontend,
   skip,
   waitFor,
@@ -198,14 +199,14 @@ const editing = () =>
  * Clicks `target` until its own editor has the focus: the editable element is `target`, holds
  * it or is in it, or, with `added`, is the empty name of a property being added. Not
  * any editor: the pane may keep the focus on the one a previous step left, and the keys meant
- * for the new one would go to it while that is still being opened (a frontend under load opens
- * it later than the click).
+ * for the new one would go to it while that is still being opened (it opens later than the click:
+ * the frontend is left to come to rest first).
  */
 async function edit(target: () => Promise<ElementHandle<Element>>, added = false) {
   await waitFor(async () => {
     const el = await target();
     await el.click();
-    await new Promise(r => setTimeout(r, 300));
+    await idle(frontend);
     return el.evaluate((el, added) => {
       let active: Element | null = el.ownerDocument.activeElement;
       while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
@@ -226,7 +227,7 @@ async function type(text: string) {
   await page.keyboard.type(text, { delay: 40 });
   await page.keyboard.press('Enter');
   // Committing moves on to the next property's editor: leave it.
-  await new Promise(r => setTimeout(r, 300));
+  await idle(frontend);
   await page.keyboard.press('Escape');
 }
 
@@ -299,9 +300,9 @@ test('a new rule from the toolbar applies to the element', { skip }, async () =>
   await (await find('[aria-label="New style rule"]')).click();
   // The new rule's selector is being edited: keep it (Tab), then type a property.
   await waitFor(editing);
-  await new Promise(r => setTimeout(r, 300));
+  await idle(frontend);
   await page.keyboard.press('Tab');
-  await new Promise(r => setTimeout(r, 300));
+  await idle(frontend);
   await waitFor(editing);
   await page.keyboard.type('outline-style:', { delay: 40 });
   await page.keyboard.type('dotted', { delay: 40 });
