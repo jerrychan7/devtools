@@ -52,7 +52,7 @@ export function installProbe(): Probe {
   const socketListeners = new Set<(record: SocketRecord) => void>();
 
   const shadowRootListeners = new Set<(root: ShadowRoot) => void>();
-  const animationListeners = new Set<(animation: Animation) => void>();
+  const animationListeners = new Set<(changed: Animation | AnimationEffect) => void>();
   const hooked = new WeakSet<Console>();
   /** Records, and other windows' probes, taken into this one. */
   const adopted = new WeakSet<object>();
@@ -363,7 +363,7 @@ function hookShadowRoots(
  * `getAnimations()` never lists (no target, a target out of the document, finished or cancelled
  * before anyone looked) are in Chrome's Animations panel too. Nothing is kept here.
  */
-function hookAnimations(listeners: Set<(animation: Animation) => void>, w: Window & typeof globalThis) {
+function hookAnimations(listeners: Set<(changed: Animation | AnimationEffect) => void>, w: Window & typeof globalThis) {
   const ctor = w.Animation;
   const proto = w.Element.prototype;
   const animate = proto.animate;
@@ -395,11 +395,17 @@ function hookAnimations(listeners: Set<(animation: Animation) => void>, w: Windo
         tell(self);
       },
     });
-  for (const name of ['play', 'pause', 'cancel', 'reverse', 'finish', 'updatePlaybackRate']) {
-    const f: unknown = Reflect.get(animProto, name);
-    if (typeof f === 'function') Reflect.set(animProto, name, after(f));
-  }
-  for (const name of ['currentTime', 'startTime', 'playbackRate']) {
+  // An effect given another timing or other keyframes is told of itself: it does not name its animation.
+  for (const [proto, names] of [
+    [animProto, 'play pause cancel reverse finish updatePlaybackRate'],
+    [w.AnimationEffect?.prototype, 'updateTiming'],
+    [w.KeyframeEffect?.prototype, 'setKeyframes'],
+  ] as const)
+    for (const name of names.split(' ')) {
+      const f: unknown = proto && Reflect.get(proto, name);
+      if (typeof f === 'function') Reflect.set(proto, name, after(f));
+    }
+  for (const name of ['currentTime', 'startTime', 'playbackRate', 'effect']) {
     const own = Object.getOwnPropertyDescriptor(animProto, name);
     if (own?.set) Object.defineProperty(animProto, name, { ...own, set: after(own.set) });
   }

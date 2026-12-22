@@ -295,9 +295,10 @@ export interface Probe extends CopyHolder {
   onShadowRoot(listener: (root: ShadowRoot) => void): () => void;
   /**
    * Subscribes to animations being made with `animate()` or `new Animation()`, played, paused,
-   * cancelled, reversed, finished, or given a rate or a time.
+   * cancelled, reversed, finished, or given a rate, a time or an effect; and to effects given another
+   * timing or other keyframes, which are told of themselves.
    */
-  onAnimation(listener: (animation: Animation) => void): () => void;
+  onAnimation(listener: (changed: Animation | AnimationEffect) => void): () => void;
   /**
    * `Animation.prototype`'s own `play`, `pause` and accessors of `playbackRate` and `currentTime`,
    * taken before the probe's hooks and any the page added later: the Animation domain's changes are

@@ -1,8 +1,22 @@
 import type { Protocol } from 'devtools-protocol';
 import type { Context, MatchingStyle } from '../../core/context';
 import { type Inspectable, isPseudoType } from '../../core/nodes/nodes';
-import { isElement, isNode, realmOf, styleOf } from '../../core/realm';
+import { windowOf } from '../../core/natives';
+import { isNode, realmOf, styleOf } from '../../core/realm';
 import { CdpError } from '../../core/session';
+import {
+  type Snapshot,
+  keyframesOf,
+  keyframesText,
+  numberOf,
+  rangeOf,
+  scrollDriven,
+  startOf,
+  takeKeyframes,
+  takeOffsets,
+  takeStart,
+  takeTiming,
+} from './snapshot';
 
 const NOT_FOUND = 'Could not find animation with given id';
 
@@ -16,12 +30,17 @@ interface Tracked {
   rate: number;
   /** `playbackRate` as last written or seen: another value is the page's doing. */
   seen: number;
-  /** The start time last reported. */
-  start: number | null;
-  /** The timing (`timingOf`) before `setTiming` changed it, until the next look compares them. */
-  timing: string | null;
-  /** Frames to wait before reporting a seek's new start time (see `seekAnimations`). */
-  hold: number;
+  /** `CSSAnimation`, whose timing and keyframes a style changes unseen; a `CSSTransition` has no keyframes. */
+  type: Protocol.Animation.Animation['type'];
+  /** What was last compared, to tell a change Chrome reports with an update. */
+  last: Snapshot;
+  /**
+   * Whether a script may have changed its timing, keyframes or effect since they were compared (the
+   * probe told, or `setTiming`): compared once it runs or is finished, as in Chrome.
+   */
+  told: boolean;
+  /** When its update was posted (see `post`), 0 while none is. */
+  posted: number;
   /**
    * The state, paused or idle, last reported with `animationCanceled` (or the one it was first seen
    * in): Chrome reports one on every change of the play state to paused or idle (measured: the page
@@ -225,17 +244,6 @@ function targetOf(ctx: Context, effect: KeyframeEffect): Inspectable | null {
 }
 
 /**
- * A time as a number: a scroll-driven animation's times and durations are `CSSUnitValue`s, in
- * percent of its timeline, whose value Chrome reports as is (or null, as `currentTime` of one whose
- * timeline is inactive).
- */
-function numberOf(value: unknown): number | null {
-  if (typeof value === 'number') return value;
-  const inner: unknown = typeof value === 'object' && value ? Reflect.get(value, 'value') : null;
-  return typeof inner === 'number' ? inner : null;
-}
-
-/**
  * Blink's time unit of a scroll timeline, `kScrollTimelineMicrosecondsPerPixel`: Chrome reports a
  * scroll-driven animation's current time, and takes a seek, in milliseconds of 16µs per pixel of
  * the timeline's range (measured: 500px into a 2400px range is 8). Its start time and the effect's
@@ -243,67 +251,37 @@ function numberOf(value: unknown): number | null {
  */
 const MS_PER_PX = 0.016;
 
-/** Whether a scroll or view timeline drives it: cheap, for every frame. */
-const scrollDriven = (animation: Animation) =>
-  !!animation.timeline && typeof Reflect.get(animation.timeline, 'axis') === 'string';
-
 /**
- * The scroll or view timeline driving an animation, as Chrome reports it; undefined for any other
- * timeline. The offsets are the scroll positions the timeline runs between: the scroll range for a
- * scroll timeline, its subject's cover range for a view timeline (`animation-range` is left to the
- * start time and duration, as in Chrome).
+ * How long Chrome waits before it sends an update: what changes meanwhile is in that one update
+ * (`InspectorAnimationAgent::AnimationUpdated` posts a task, `NotifyAnimationUpdated` sends it).
  */
+const UPDATE_DELAY = 50;
+/** After this long an update posted is taken for lost: the page cleared every timer there is. */
+const UPDATE_LOST = 1000;
+/**
+ * The time, in ms, a frame spends on comparing the keyframes of CSS animations, which a style sheet
+ * changes without the page being told: `getKeyframes()` takes 3 to 6µs each (measured), and more with
+ * more keyframes. The next frame goes on where this one stopped, so with many of them a change is
+ * seen some frames late.
+ */
+const KEYFRAMES_BUDGET = 0.5;
+
+/** The scroll or view timeline driving an animation, as Chrome reports it; undefined for any other. */
 function timelineOf(ctx: Context, animation: Animation): Protocol.Animation.ViewOrScrollTimeline | undefined {
-  const timeline = animation.timeline;
-  if (!timeline) return undefined;
-  const source: unknown = Reflect.get(timeline, 'source');
-  const axis: unknown = Reflect.get(timeline, 'axis');
-  if (!isNode(source) || !isElement(source) || typeof axis !== 'string') return undefined;
-  // The root scroller (`scroll(root)`) is `document.scrollingElement`, whose client size is the
-  // viewport's: its range is the document's beyond the viewport (measured: 3000px in a 600px
-  // viewport is 2400, as in Chrome). In quirks mode that element is the body, whose client size is
-  // the viewport's too (measured in the page); what Chrome reports for it is not measured.
-  // `block` and `inline` follow the scroller's writing mode.
-  const lines = styleOf(source).writingMode.startsWith('horizontal');
-  const horizontal = axis === 'x' || (axis !== 'y' && (axis === 'inline') === lines);
+  const range = rangeOf(animation.timeline);
+  if (!range) return undefined;
+  const { source, subject } = range;
   const result: Protocol.Animation.ViewOrScrollTimeline = {
     // Chrome names the document for the root scroller (measured), as the panel scrolls it.
     sourceNodeId: ctx.nodes.backendIdOf(
       source === source.ownerDocument.scrollingElement ? source.ownerDocument : source
     ),
-    startOffset: 0,
-    endOffset: horizontal ? source.scrollWidth - source.clientWidth : source.scrollHeight - source.clientHeight,
-    axis: horizontal ? 'horizontal' : 'vertical',
+    startOffset: range.start,
+    endOffset: range.end,
+    axis: range.horizontal ? 'horizontal' : 'vertical',
   };
-  const subject: unknown = Reflect.get(timeline, 'subject');
-  if (isNode(subject)) {
-    result.startOffset = numberOf(Reflect.get(timeline, 'startOffset')) ?? 0;
-    result.endOffset = numberOf(Reflect.get(timeline, 'endOffset')) ?? 0;
-    result.subjectNodeId = ctx.nodes.backendIdOf(subject);
-  }
+  if (subject) result.subjectNodeId = ctx.nodes.backendIdOf(subject);
   return result;
-}
-
-/**
- * The start time `animationUpdated` follows. Chrome (`InspectorAnimationAgent::AnimationUpdated`)
- * sends an update when a running or finished animation has another start time or timing than last
- * seen, whoever changed it: a new start time comes from the page finishing it, or playing it again
- * once finished, and of the domain's commands from `seekAnimations` while it runs and `setPaused`
- * playing it again; a new timing from `setTiming` (see `timingOf`). Pausing, releasing and
- * `setPlaybackRate` bring none. Null while paused or pending, which is no update.
- */
-function startOf(animation: Animation): number | null {
-  const { startTime } = animation;
-  return typeof startTime === 'number' ? startTime : null;
-}
-
-/**
- * What `setTiming` sets, as reported (a scroll-driven animation's in percent of its timeline):
- * Chrome compares it with the last, and sends no update when it is the same.
- */
-function timingOf(animation: Animation): string {
-  const timing = animation.effect?.getComputedTiming();
-  return `${numberOf(timing?.duration) ?? 0} ${numberOf(timing?.delay) ?? 0}`;
 }
 
 /** Whether it is paused (pending a pause too) or idle, the states Chrome reports with a cancel. */
@@ -347,7 +325,8 @@ export function registerAnimation(ctx: Context) {
   const collected = new FinalizationRegistry<string>(id => {
     if (!asleep.get(id)?.deref()) asleep.delete(id);
   });
-  let tracked = new WeakMap<Animation, Tracked>();
+  /** By the animation, and by its effect, of which the probe tells when a script changes it. */
+  let tracked = new WeakMap<Animation | AnimationEffect, Tracked>();
   let seq = 0;
   let rate = 1;
   let frame = 0;
@@ -435,14 +414,11 @@ export function registerAnimation(ctx: Context) {
       if (target) source.backendNodeId = ctx.nodes.backendIdOf(target);
       // A transition's keyframes are not a rule, and Chrome sends none.
       if (type !== 'CSSTransition') {
+        const keyframes = keyframesOf(effect, type === 'CSSAnimation');
+        // Reported with this: no change to report later.
+        t.last.keyframes = keyframesText(keyframes);
         source.keyframesRule = {
-          // A CSS animation's rule lists only the keyframes written in it; the 0% and 100% the
-          // browser fills in are left out, as in Chrome. They are the ones whose composite is
-          // `replace`: written ones have `auto`, whatever `animation-composition` says.
-          keyframes: effect
-            .getKeyframes()
-            .filter(k => type !== 'CSSAnimation' || k.composite !== 'replace')
-            .map(k => ({ offset: percent(k.computedOffset), easing: k.easing ?? 'linear' })),
+          keyframes: keyframes.map(k => ({ offset: percent(k.computedOffset), easing: k.easing ?? 'linear' })),
         };
       }
       result.source = source;
@@ -485,6 +461,8 @@ export function registerAnimation(ctx: Context) {
    */
   const track = (animation: Animation, told = false) => {
     const known = tracked.get(animation);
+    // It may have been given another effect.
+    if (told && animation.effect && known) tracked.set(animation.effect, known);
     // Cancelled or paused before it started, Chrome reports a start (running, at 0) before the
     // cancel only when a frame's animation update ran since the animation was made; one cancelled
     // in the page's rAF callbacks of that frame gets none (measured, both timed in the page with
@@ -495,6 +473,7 @@ export function registerAnimation(ctx: Context) {
     // that cancels it, Chrome sends a start that is missing here.
     if (known) {
       // Finished ones with `fill: forwards` stay in getAnimations(): only one that runs again wakes.
+      if (told) known.told = true;
       if (told || (animation.playState !== 'finished' && animation.playState !== 'idle')) wake(known);
       return;
     }
@@ -504,9 +483,10 @@ export function registerAnimation(ctx: Context) {
       started: false,
       rate: owed.get(animation)?.own ?? rateOf(animation),
       seen: 0,
-      start: null,
-      timing: null,
-      hold: 0,
+      type: kindOf(animation, realmOfAnimation(animation))[0],
+      last: { start: null, timing: null, keyframes: '', offsets: '' },
+      told: false,
+      posted: 0,
       // Chrome reports a cancel on the change to idle or paused: one made idle (`new Animation()`)
       // never had it, nor one already paused when first seen.
       canceled: pausedOrIdle(animation),
@@ -514,6 +494,7 @@ export function registerAnimation(ctx: Context) {
       owing: owed.has(animation),
     };
     tracked.set(animation, t);
+    if (animation.effect) tracked.set(animation.effect, t);
     collected.register(t, t.id);
     awake.set(t.id, t);
     // The slowed rate a disable left is no change of the page's; one the page set since is.
@@ -521,6 +502,16 @@ export function registerAnimation(ctx: Context) {
     owed.delete(animation);
     syncRate(t);
     session.emit('Animation.animationCreated', { id: t.id });
+  };
+
+  /** What the probe tells of: an animation, or the effect of one, whose timing or keyframes a script changed. */
+  const tell = (changed: Animation | AnimationEffect) => {
+    if (!('getComputedTiming' in changed)) {
+      track(changed, true);
+      return;
+    }
+    const t = tracked.get(changed);
+    if (t) track(t.animation, true);
   };
 
   /**
@@ -544,56 +535,111 @@ export function registerAnimation(ctx: Context) {
     const wanted = scrollDriven(animation) ? t.rate : t.rate * rate;
     if (now !== wanted) {
       // The start time this moves is the domain's doing, not the page's.
-      const known = startOf(animation) === t.start;
+      const known = startOf(animation) === t.last.start;
       setRateOf(animation, wanted);
-      if (known) t.start = startOf(animation) ?? t.start;
+      if (known) t.last.start = startOf(animation) ?? t.last.start;
     }
     t.seen = rateOf(animation);
     return changed;
   };
 
+  /** The updates one timer sends, those posted by one look at the animations; null for none yet. */
+  let batch: Tracked[] | null = null;
+
   /**
-   * Reports what changed: the start (Chrome's `animationStarted`), the start time, the rate, and the
-   * timing `setTiming` set, in one update for all of them.
+   * Has an update sent 50ms from now, unless one is on its way, which will have the change in it, as
+   * in Chrome. Also as there, the start and the cancel are sent at once, and the update is dropped if
+   * the animation is paused or idle by then (`send`), or released, or the domain disabled.
    */
-  const check = (t: Tracked) => {
+  const post = (t: Tracked) => {
+    const now = windowOf().now();
+    if (t.posted && now - t.posted < UPDATE_LOST) return;
+    t.posted = now;
+    if (batch) {
+      batch.push(t);
+      return;
+    }
+    const list = (batch = [t]);
+    Reflect.apply(windowOf().timeout, globalThis, [
+      () => {
+        if (batch === list) batch = null;
+        list.forEach(send);
+      },
+      UPDATE_DELAY,
+    ]);
+  };
+
+  const send = (t: Tracked) => {
+    if (!t.posted) return;
+    // What changed since the last frame is in this update: not to be reported again.
+    check(t);
+    t.posted = 0;
+    if (!pausedOrIdle(t.animation)) session.emit('Animation.animationUpdated', { animation: describe(t) });
+  };
+
+  /** The offsets of the scroll and view timelines, read once a frame each: it takes a layout. */
+  const offsets = new Map<AnimationTimeline, string>();
+  const offsetsOf = (timeline: AnimationTimeline): string => {
+    let text = offsets.get(timeline);
+    if (text === undefined) {
+      const range = rangeOf(timeline);
+      offsets.set(timeline, (text = range ? `${range.start} ${range.end}` : ''));
+    }
+    return text;
+  };
+
+  /** Takes what `t` looks like now (see `Snapshot`), its keyframes too if asked; whether it is another. */
+  const take = ({ animation, last, type }: Tracked, keyframes: boolean): boolean => {
+    let found = takeStart(last, animation);
+    const effect = animation.effect;
+    if (effect) {
+      if (takeTiming(last, effect)) found = true;
+      if (keyframes && type !== 'CSSTransition' && 'getKeyframes' in effect)
+        if (takeKeyframes(last, effect as KeyframeEffect, type === 'CSSAnimation')) found = true;
+    }
+    if (animation.timeline && scrollDriven(animation))
+      if (takeOffsets(last, offsetsOf(animation.timeline))) found = true;
+    return found;
+  };
+
+  /**
+   * Whether `t` changed as Chrome reports it. All of it is compared when a script may have changed it.
+   * Otherwise what changes without the page being told: the start time (the frame a play is taken in
+   * gives it), and the timing of a CSS animation, by its style, or of a scroll-driven one, by a
+   * layout. `keyframes`: whether to look at a CSS animation's too.
+   */
+  const changed = (t: Tracked, keyframes: boolean): boolean => {
+    const { told } = t;
+    t.told = false;
+    return told || t.type === 'CSSAnimation' || scrollDriven(t.animation)
+      ? take(t, told || keyframes)
+      : takeStart(t.last, t.animation);
+  };
+
+  /** Reports the start (Chrome's `animationStarted`), and posts an update for what changed since. */
+  const check = (t: Tracked, keyframes = false) => {
     const { animation } = t;
     const rated = syncRate(t);
-    if (t.released) return;
+    // One pending has no start time yet, and Chrome looks at it once it has. A paused one's start
+    // time is the pause's doing (or the page's in the task that paused it), which Chrome reports with
+    // the cancel alone (measured); so is a rate the page sets while it is paused (measured, with
+    // `playbackRate` and `updatePlaybackRate()`): the rate is taken above, and reported with the
+    // update when it plays again, as in Chrome. A timing set while it is paused, pending or idle waits
+    // for it to run too, as in Chrome, which announces no start of one paused before it started either
+    // (measured).
+    if (t.released || animation.pending || pausedOrIdle(animation)) return;
     if (!t.started) {
-      // Chrome announces no start of one paused before it started (measured).
-      if (animation.pending || pausedOrIdle(animation)) return;
       t.started = true;
-      t.start = startOf(animation);
-      t.timing = null;
+      t.told = false;
+      take(t, false);
       session.emit('Animation.animationStarted', { animation: describe(t) });
       // A rate the page set while it was pending, taken over from a disable (see `owed`): Chrome
       // reports it with an update after the start. One the page set before the start otherwise
       // (`playbackRate = 2` right after `animate()`) is in the start alone (measured).
-      if (rated && t.owing) session.emit('Animation.animationUpdated', { animation: describe(t) });
+      if (rated && t.owing) post(t);
       return;
     }
-    if (t.hold > 0) {
-      t.hold--;
-      return;
-    }
-    // A paused one's start time is the pause's doing (or the page's in the task that paused it),
-    // which Chrome reports with the cancel alone (measured); so is a rate the page sets while it is
-    // paused (measured, with `playbackRate` and `updatePlaybackRate()`): the rate is taken above,
-    // and reported with the update when it plays again, as in Chrome. A scroll-driven one paused is
-    // reported with a cancel as well (measured). A timing set while it is paused, pending or idle
-    // waits for it to run too, as in Chrome.
-    if (animation.playState === 'paused') return;
-    const start = startOf(animation);
-    let timed = false;
-    if (t.timing !== null && !animation.pending && animation.playState !== 'idle') {
-      timed = timingOf(animation) !== t.timing;
-      t.timing = null;
-    }
-    if ((start !== null && start !== t.start) || rated || timed) {
-      t.start = start ?? t.start;
-      session.emit('Animation.animationUpdated', { animation: describe(t) });
-    }
+    if (changed(t, keyframes) || rated) post(t);
   };
 
   /**
@@ -605,14 +651,19 @@ export function registerAnimation(ctx: Context) {
     const state = pausedOrIdle(t.animation);
     if (state !== t.canceled) {
       t.canceled = state;
-      if (state === 'idle') t.start = null;
+      if (state === 'idle') t.last.start = null;
       if (state && !t.released) session.emit('Animation.animationCanceled', { id: t.id });
     }
     if (t.animation.playState === 'idle' || t.animation.playState === 'finished') sleep(t);
   };
 
+  /** Of the awake CSS animations, the one whose keyframes are compared next (see `KEYFRAMES_BUDGET`). */
+  let turn = 0;
+
   /** Announces new animations, and changes the page made to the ones announced. */
   const scan = () => {
+    batch = null;
+    offsets.clear();
     for (const tree of [...documents(), ...ctx.shadowRoots.roots()]) {
       let animations: Animation[];
       try {
@@ -622,10 +673,23 @@ export function registerAnimation(ctx: Context) {
       }
       for (const animation of animations) track(animation);
     }
+    const now = windowOf().now;
+    const from = turn;
+    let index = 0;
+    let end = 0;
     for (const t of awake.values()) {
-      check(t);
+      let keyframes = false;
+      if (t.type === 'CSSAnimation' && index++ === turn) {
+        end ||= now() + KEYFRAMES_BUDGET;
+        keyframes = turn === from || now() < end;
+        if (keyframes) turn++;
+      }
+      check(t, keyframes);
       settle(t);
     }
+    if (turn >= index) turn = 0;
+    batch = null;
+    offsets.clear();
   };
 
   const loop = () => {
@@ -638,22 +702,11 @@ export function registerAnimation(ctx: Context) {
     if (!t || t.released) throw new CdpError(NOT_FOUND);
     return t;
   };
-  /**
-   * Runs `change` and takes what it did as known, so it is not reported as the page's. What the page
-   * changed before, in the same frame, is reported first. The start time of an animation `change`
-   * left pending is not known yet: Chrome reports it once it is, and so does the next frame here.
-   */
-  const quietly = (t: Tracked, change: () => void) => {
-    check(t);
-    change();
-    t.start = startOf(t.animation) ?? t.start;
-    t.seen = rateOf(t.animation);
-  };
 
   const setRate = (value: number) => {
     const list = all();
     // What the page changed is the page's under the old rate.
-    list.forEach(check);
+    for (const t of list) check(t);
     rate = value;
     for (const t of list) syncRate(t);
   };
@@ -673,6 +726,7 @@ export function registerAnimation(ctx: Context) {
     rate = 1;
     for (const t of all()) {
       const { animation } = t;
+      t.posted = 0;
       if (!animation.pending) {
         syncRate(t);
         continue;
@@ -711,7 +765,7 @@ export function registerAnimation(ctx: Context) {
   session.register('Animation', {
     enable: () => {
       stopShadowRoots ??= ctx.shadowRoots.acquire();
-      stopAnimations ??= ctx.probe.onAnimation(animation => track(animation, true));
+      stopAnimations ??= ctx.probe.onAnimation(tell);
       if (!frame) loop();
     },
     disable: stop,
@@ -721,10 +775,9 @@ export function registerAnimation(ctx: Context) {
     setPaused: ({ animations, paused }: Protocol.Animation.SetPausedRequest) => {
       const list = animations.map(find);
       for (const t of list) {
-        quietly(t, () => {
-          if (paused) pause(t.animation);
-          else if (t.animation.playState === 'paused') play(t.animation);
-        });
+        check(t);
+        if (paused) pause(t.animation);
+        else if (t.animation.playState === 'paused') play(t.animation);
         wake(t);
       }
     },
@@ -735,11 +788,10 @@ export function registerAnimation(ctx: Context) {
       if (currentTimes && currentTimes.length !== animations.length)
         throw new CdpError('current_times should be the same size as animation_ids.');
       const list = animations.map(find);
-      // Not quietly: a running animation seeked gets a new start time, which Chrome reports with
-      // `animationUpdated`, and the panel's play button waits for it to show it playing. The panel
-      // reads its own scrubber then, which it starts as it seeks: told in the very next frame, it
-      // finds the scrubber not started yet and shows "Replay". Chrome's report comes later, across
-      // processes, so this one waits two frames.
+      // A running animation seeked gets a new start time, which Chrome reports with `animationUpdated`,
+      // and the panel's play button waits for it to show it playing. The panel reads its own scrubber
+      // then, which it starts as it seeks: told in the very next frame, it would find the scrubber not
+      // started yet and show "Replay". The wait of `post` covers that, as Chrome's does.
       // As in Chrome, one not paused is played first (a finished or cancelled one starts over), and
       // the time stops at the end of the effect; a negative one is kept.
       // A scroll-driven one follows its scroller while it runs: Chrome leaves it be (its seek throws
@@ -770,18 +822,14 @@ export function registerAnimation(ctx: Context) {
             (typeof error === 'object' && error !== null && Reflect.get(error, 'name') === 'TypeError');
           if (!pageError) throw error;
         }
-        t.hold = 2;
         wake(t);
       }
     },
     setTiming: ({ animationId, duration, delay }: Protocol.Animation.SetTimingRequest) => {
       const t = find(animationId);
-      // Not quietly: Chrome reports a new timing with `animationUpdated`, sent 50ms after the frame
-      // that takes it, with what the page changed meanwhile in it (measured: one update when this
-      // comes right after the page's change, two 100ms after). Here the next frame's look reports it,
-      // with what the page changed in this one.
-      t.timing ??= timingOf(t.animation);
       t.animation.effect?.updateTiming({ duration, delay });
+      // The probe told of it too, unless it is an older one.
+      t.told = true;
       wake(t);
     },
     releaseAnimations: ({ animations }: Protocol.Animation.ReleaseAnimationsRequest) => {
@@ -789,6 +837,7 @@ export function registerAnimation(ctx: Context) {
         const t = awake.get(id) ?? asleep.get(id)?.deref();
         if (!t) continue;
         t.released = true;
+        t.posted = 0;
         sleep(t);
       }
     },

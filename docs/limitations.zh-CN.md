@@ -152,6 +152,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **调速期间开始的动画**：开始时间与 Chrome 有偏差，因为 Chrome 是把文档时间线放慢。
 - **pending 的动画**：一直 pending 的动画（时间线不活动）在 `disable` 后保留面板设的速率。
 - **已结束的动画**：`getAnimations()` 之外已结束的动画若不是通过 `play()` 重新开始，则看不到。
+- **更新事件**（`animationUpdated`）：报告的改动与 Chrome 159 相同，也在 50ms 后发出，但有几处例外：样式改了已结束动画的时间参数或关键帧，要等它再次运行才看得到；开始时间在一帧之内改了又改回去，不会报告；CSS 动画非常多时，其关键帧的改动（`@keyframes`、`animation-timing-function`）可能晚几帧才看到，因为每帧只比较半毫秒内比得完的那些；关键帧数量改变只报告一次，Chrome 则在动画运行期间每 50ms 重复一次。
 - **文档范围**：只覆盖页面自己和同源 frame 的文档。
 - **shadow 树**：shadow 树里的动画也会列出（包括声明式的、宿主后插入的、iframe 里的），但拿不到 closed 声明式 shadow root 里的（页面拿不到它的引用），也拿不到 UA shadow 树里的（如 `input::placeholder` 的）。
 - **`::backdrop`**：Chrome 指向伪元素本身。这里 `::backdrop` 的动画指向它的 `<dialog>`，即 Elements 面板能显示的节点（还没有 `::backdrop` 节点：见[路线图](roadmap.zh-CN.md#其他能在页面里补上的功能)）。
