@@ -22,6 +22,13 @@ export const HELLO = '__devtoolsAnywhereWorker';
 export const UP = 'up';
 
 /**
+ * The worker agent's word that the page's script failed, `{ [HELLO]: FAILED, failed }` (see
+ * {@link PortMessage.failed}), posted as the worker's own: after the worker's messages before it
+ * and before those after it, as the browser's error event comes (the probe's listener takes it).
+ */
+export const FAILED = 'failed';
+
+/**
  * After the kind in the hash: the page's client asked to hold the worker till it is told to run
  * (Target.setAutoAttach's waitForDebuggerOnStart), as Chrome holds a new worker.
  */
@@ -79,9 +86,9 @@ export interface PortMessage {
   /** Probe → worker, on its own port: the page's time zone and locale overrides, as they change. */
   timeLocale?: { timeZone?: string | undefined; locale?: string | undefined };
   /**
-   * Worker → page: the page's script failed, as the browser tells the page with an error event on
-   * the Worker: a plain Event (the script failed to load, or a module to parse), or an ErrorEvent
-   * of these fields.
+   * Worker → page, with {@link FAILED} as the worker's own message, not on a port: the page's
+   * script failed, as the browser tells the page with an error event on the Worker: a plain Event
+   * (the script failed to load, or a module to parse), or an ErrorEvent of these fields.
    */
   failed?: { message?: string; filename?: string; lineno?: number; colno?: number };
 }
