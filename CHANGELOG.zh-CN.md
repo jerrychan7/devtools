@@ -38,6 +38,7 @@
 - 慢 handler 的 `[Violation]` 消息与 Chrome 一样带脚本 URL 和 handler 起始行，由 HTTP 缓存里的脚本副本算出；强制重排消息与 Chrome 一样不带位置。
 - 网络条件覆盖到更多请求：屏蔽 URL 和离线也会拦住 `navigator.sendBeacon` 和 `EventSource`（离线时失败的连接在恢复在线后被替换，类似 Chrome 的重连）；离线时 `navigator.onLine` 及其事件与请求拦截分开处理，和 Chrome 的 `Network.emulateNetworkConditionsByRule`、`overrideNetworkState` 一致。WebSocket 与 Chrome 一样不会被拦。缺口见[网络条件](docs/limitations.zh-CN.md#network-conditions)。
 - shell 模式下，Service Worker 按标签页保存屏蔽 URL、附加请求头、禁用缓存和离线，并应用到它能看到的请求上，包括页面脚本包装不到的图片、脚本和导航（有缺口，见[网络条件](docs/limitations.zh-CN.md#network-conditions)）。它拦下的 iframe 导航会被报告。
+- shell 模式下，shell 刷新后页面 iframe 立刻跳转（比如页面一加载就重定向）时，Service Worker 也会给不带探针的目标页面注入探针；此前可能漏掉。
 - Chrome 在刷新后保留的设置这里也保留：屏蔽 URL、附加请求头、禁用缓存、离线、User-Agent、媒体与视觉缺陷模拟、安全区域、触摸、地理位置、时区、语言区域、cookie、默认背景色和 Reporting API，页面刷新后会重新生效（网络设置不作用于刷新后文档本身的请求）。
 - 同源专用 Worker（包括同源 iframe 中的）作为独立目标列出：客户端等待时，像 Chrome 一样在第一条语句前挂起（不支持断点）；源码（含模块导入）显示在 Sources 中；控制台有自己的计数器和错误；并跟随页面的时区、语言区域、离线状态和 User-Agent。见[专用 Worker](docs/limitations.zh-CN.md#dedicated-workers)。
 - 支持地理位置、时区、语言区域、禁用 cookie、空闲状态、触摸和默认背景色的 `Emulation` 命令，通过包装页面的 API 实现。刷新后借助一份页面看不到的副本，在页面脚本之前生效；页面打开的标签页会像 Chrome 一样带上它的时区和语言区域（同站不同源的标签页约一秒内生效）。见[传感器、时区与语言区域](docs/limitations.zh-CN.md#page-api-emulation)。

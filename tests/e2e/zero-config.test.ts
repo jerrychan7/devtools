@@ -389,6 +389,31 @@ test('the Service Worker injects right after the shell reloads', async () => {
   assert.equal(scripts.filter(src => src.endsWith('/probe.iife.js')).length, 1, scripts.join(', '));
 });
 
+test('the Service Worker injects into the page a reloaded shell redirects to at once', async () => {
+  // The page navigates as soon as it is parsed, before the shell's element has connected: the worker
+  // must have been told of the shell before that.
+  await navigatePageFrame('/tests/e2e/pages/probe/zero-config.html');
+  const { identifier } = await page.evaluateOnNewDocument(() => {
+    if (window === top || !location.pathname.endsWith('/zero-config.html')) return;
+    document.addEventListener('DOMContentLoaded', () => {
+      location.href = '/tests/e2e/pages/probe/no-probe.html';
+    });
+  });
+  await page.reload();
+  await page.removeScriptToEvaluateOnNewDocument(identifier);
+  await waitFor(() =>
+    page.evaluate(() => {
+      const pageWindow = document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow;
+      return (
+        pageWindow?.location.pathname === '/tests/e2e/pages/probe/no-probe.html' &&
+        pageWindow.document.readyState === 'complete'
+      );
+    })
+  );
+  const scripts = await pageScripts();
+  assert.equal(scripts.filter(src => src.endsWith('/probe.iife.js')).length, 1, scripts.join(', '));
+});
+
 test('leaving shell mode unregisters the Service Worker', async () => {
   await keepOpen(false);
   await waitFor(() => page.evaluate(() => !document.getElementById('devtools-anywhere-page')));

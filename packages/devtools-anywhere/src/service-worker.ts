@@ -184,8 +184,8 @@ self.addEventListener('message', event => {
   event.waitUntil(
     loadShells().then(async ids => {
       // A new shell is a new DevTools, which sends its own conditions: those of the tab's shell before are
-      // dropped. A shell makes the handshake twice as it starts (before and after registering the worker), by
-      // which time its DevTools may have sent them: only the first drops them. One back from the back/forward
+      // dropped. A shell makes the handshake several times as it starts (in the probe, then before and after
+      // registering the worker), by which time its DevTools may have sent them: only the first drops them. One back from the back/forward
       // cache keeps its DevTools and theirs (its id may have been dropped meanwhile: a cached client is not found).
       const known = ids.has(source.id);
       ids.set(source.id, tab);

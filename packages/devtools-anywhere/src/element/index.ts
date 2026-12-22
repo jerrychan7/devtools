@@ -500,8 +500,8 @@ export class DevtoolsAnywhereElement extends HTMLElement {
     const config = readShellConfig();
     if (!config?.serviceWorker || !navigator.serviceWorker) return;
     window.addEventListener('pageshow', this.onShellPageshow);
-    // A worker already active controls this shell: tell it right away, before the page frame
-    // navigates, instead of after register() and ready.
+    // A worker already active controls this shell: tell it right away, instead of after register()
+    // and ready. The probe did before the page frame was there (probe.ts), if it made this shell.
     navigator.serviceWorker.controller?.postMessage({ type: SHELL_HANDSHAKE, tab: tabId() });
     const url = new URL(config.serviceWorker);
     url.searchParams.set('probe', new URL(PROBE_SCRIPT, config.bundle).href);

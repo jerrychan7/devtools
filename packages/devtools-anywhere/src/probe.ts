@@ -50,6 +50,7 @@ import {
   readShellConfig,
   setShellScriptUrl,
   storeShellConfig,
+  tabId,
 } from './cdp-agent/probe';
 import { hookWorkers } from './cdp-agent/probe/workers';
 import type { WorkerPolicy } from './cdp-agent/probe/worker-policy';
@@ -57,7 +58,7 @@ import { WORKER_SCRIPT } from './cdp-agent/worker/protocol';
 import type { DevtoolsAnywhereApi } from './api';
 import { BUNDLE_SCRIPT, EARLY_SCRIPT, PROBE_SCRIPT } from './embedder';
 import type { ProbeScriptAttributes } from './probe-script';
-import { REWRITE_CACHE, SHELL_QUERY, SHELL_REMOTE } from './shell-messages';
+import { REWRITE_CACHE, SHELL_HANDSHAKE, SHELL_QUERY, SHELL_REMOTE } from './shell-messages';
 
 const script = document.currentScript as HTMLScriptElement | null;
 // Shell configs may only point where this script trusts (trust.ts).
@@ -182,6 +183,17 @@ const isShellWorker = (scriptUrl: string | undefined) => {
   const params = new URL(scriptUrl).searchParams;
   return !!params.get('probe')?.endsWith(`/${PROBE_SCRIPT}`) && params.has('shell');
 };
+// A worker already active controls the reloaded shell. It is told here, before the page iframe exists: messages
+// and requests reach a worker by different ways, so a handshake sent as the element connects can arrive after a
+// navigation of the iframe made later, which would then go without the probe. The element makes it again.
+if (shellTop) {
+  try {
+    const worker = navigator.serviceWorker?.controller;
+    if (worker && isShellWorker(worker.scriptURL)) worker.postMessage({ type: SHELL_HANDSHAKE, tab: tabId() });
+  } catch {
+    // An opaque origin.
+  }
+}
 // Dedicated workers get an agent of their own, from next to the bundle (cdp-agent/probe/workers.ts).
 // The shell's Service Worker tells the policies of the page's response it saw (service-worker.ts).
 if (bundle && !probe.workers) probe.workers = hookWorkers(window, bundle, workerPolicy());
