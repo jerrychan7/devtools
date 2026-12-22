@@ -119,6 +119,45 @@ test('<link> and @import: the file; an @import after rules makes no sheet', asyn
   assert.deepEqual(imported(ours), imported(chrome));
 });
 
+test('a file answered with 404: an empty sheet whose loading failed', async () => {
+  const [[parent], [chromeParent]] = await added(() =>
+    t.page.evaluate(() => {
+      const s = document.createElement('style');
+      s.id = 'missing-import';
+      s.textContent = '.h4 { color: red }';
+      document.head.appendChild(s);
+    })
+  );
+  assert.deepEqual(parent, chromeParent);
+  const header = (await t.ours.events('CSS.styleSheetAdded')).at(-1)?.header;
+  assert.ok(header);
+  const ways: Record<string, () => Promise<unknown>> = {
+    'CSS.setStyleSheetText': () =>
+      t.ours.send('CSS.setStyleSheetText', {
+        styleSheetId: header.styleSheetId,
+        text: '@import url("/missing.css?set");\n.h4 { color: red }',
+      }),
+    'insertRule()': () =>
+      t.page.evaluate(() => {
+        const style = document.querySelector<HTMLStyleElement>('#missing-import');
+        style?.sheet?.insertRule('@import url("/missing.css?insert");', 0);
+      }),
+    '<link>': () =>
+      t.page.evaluate(() => {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = '/missing.css?link';
+        document.head.appendChild(link);
+      }),
+  };
+  for (const [way, add] of Object.entries(ways)) {
+    const [ours, chrome] = await added(add);
+    assert.equal(chrome.length, 1, way);
+    assert.equal(chrome[0]?.loadingFailed, true, way);
+    assert.deepEqual(ours, chrome, way);
+  }
+});
+
 test('a cross-origin sheet without CORS: Chrome has its text, we fail explicitly', async () => {
   assert.ok(env);
   const href = `${env.baseUrl.replace('localhost', '127.0.0.1')}${ASSETS}/cross.css?nocors`;

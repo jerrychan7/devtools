@@ -107,7 +107,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 跨源样式表
 
 - **Chrome**：拿得到每张样式表的原文，也能编辑。
-- **devtools-anywhere**：需要 CORS；只读。没有 CORS 时 `CSS.getStyleSheetText` 报错，也不显示规则。
+- **devtools-anywhere**：需要 CORS；只读。没有 CORS 时 `CSS.getStyleSheetText` 报错，也不显示规则；文件没能加载的样式表，报告时 `loadingFailed` 仍为 false，因为页面得不到读不了它的原因。
 
 <a id="style-sheet-text"></a>
 

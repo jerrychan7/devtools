@@ -107,7 +107,7 @@ Support, in the table below: "Supported" works as in Chrome; "Partly supported" 
 ### Cross-origin style sheets
 
 - **Chrome**: has the text of every sheet, and lets it be edited.
-- **devtools-anywhere**: needs CORS; read-only. Without CORS, `CSS.getStyleSheetText` fails and no rules are shown.
+- **devtools-anywhere**: needs CORS; read-only. Without CORS, `CSS.getStyleSheetText` fails and no rules are shown, and a sheet whose file could not be loaded is reported with `loadingFailed` false, as the page is not told why it cannot read it.
 
 <a id="style-sheet-text"></a>
 

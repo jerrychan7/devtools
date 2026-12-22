@@ -48,6 +48,7 @@
 - 叠加层更贴近 Chrome 159：常驻叠加层的命令按 Chrome 的方式校验列表，单条出错不再让其余停止重画；同一时刻只显示一个叠加层工具（窗口控件标题栏显示时不画常驻叠加层、铰链和刘海，`Overlay.enable` 之前拒绝显示，常驻叠加层也等到启用后才画）；并入的沙箱 iframe 不再多画一条标题栏；容器查询叠加层按 Blink 的规则列出被查询的后代，大容器上不再造成长任务；scroll-snap 叠加层正确处理 CSS zoom、`min()`/`max()`/`clamp()` 写的 scroll-padding 和从右到左的 iframe。
 - 直接嵌入的前端只在命令 id 再次为 1 时（重新加载的前端从 1 编号）才结束会话，不再见到比之前小的 id 就结束：同一链路上另有客户端自行编号发命令（如测试读取页面）时，不再把前端的会话结束掉、让它的节点 id 和样式表失效。
 - 动画的时间参数或关键帧改变时用 `Animation.animationUpdated` 报告，与 Chrome 159 一致：无论是在 Animations 面板里改（`Animation.setTiming`）、页面脚本改（`effect.updateTiming()`、`effect.setKeyframes()`、换 `effect`）、样式改（`animation-duration`、`@keyframes` 规则等），还是滚动驱动动画的滚动范围变了。事件在改动 50ms 后发出，期间的改动合并在同一个事件里，届时动画已暂停或取消就不发；Chrome 所比较的内容没变就不报，暂停中的动画等到重新播放时才报。仍有的差异见[限制](docs/limitations.zh-CN.md#animations)。关键帧的 offset 与 Chrome 一样给全部位数（`55.00000000000001%`、`33.33333333333333%`），不再舍入到六位。
+- `<link>` 或 `@import` 的文件不存在（如返回 404）时，加载一失败就用 `CSS.styleSheetAdded` 报告，与 Chrome 159 一致：以前要等到别的样式表变动时，才会带出这张空样式表。它的 header 里 `loadingFailed` 为 true，没有 CORS 的跨源文件除外（见[限制](docs/limitations.zh-CN.md#cross-origin-style-sheets)）。
 
 ## 0.5.0
 

@@ -223,13 +223,18 @@ export function registerCss(ctx: Context) {
     return loadCopies();
   }
 
-  /** `load` reaches the document for every image and script too: only style elements matter. */
+  /** `load` and `error` reach the document for every image and script too: only style elements matter. */
   const onLoad = (event: Event) => {
     const target = event.target;
     if (isNode(target) && (isHtml(target, 'link') || isHtml(target, 'style'))) void syncSheets();
   };
 
-  /** The frames' documents the observer and the load listener watch. */
+  const unlisten = (doc: Document) => {
+    doc.removeEventListener('load', onLoad, true);
+    doc.removeEventListener('error', onLoad, true);
+  };
+
+  /** The frames' documents the observer and the load listeners watch. */
   let watched = new Set<Document>();
   let stopFrames: (() => void) | null = null;
 
@@ -239,7 +244,7 @@ export function registerCss(ctx: Context) {
     // Those of removed iframes and those navigated away from are let go.
     for (const doc of watched) {
       if (current.has(doc)) continue;
-      doc.removeEventListener('load', onLoad, true);
+      unlisten(doc);
       watched.delete(doc);
     }
     for (const doc of current) {
@@ -247,8 +252,10 @@ export function registerCss(ctx: Context) {
       watched.add(doc);
       collectParsed(doc);
       observer?.observe(doc, OBSERVED);
-      // A <link> stylesheet (or a <style> with @import) becomes available once loaded.
+      // A <link> stylesheet (or a <style> with @import) becomes available once loaded. One whose
+      // file is missing has an empty sheet, which Chrome reports too: `error` comes instead.
       doc.addEventListener('load', onLoad, true);
+      doc.addEventListener('error', onLoad, true);
     }
     // Adopted style sheets change without a DOM mutation, in the iframes' realms too.
     watchTrees(documents());
@@ -418,7 +425,7 @@ export function registerCss(ctx: Context) {
       observer = null;
       stopShadowRoots?.();
       stopShadowRoots = null;
-      for (const doc of watched) doc.removeEventListener('load', onLoad, true);
+      watched.forEach(unlisten);
       watched = new Set();
       stopFrames?.();
       stopFrames = null;
