@@ -8,6 +8,7 @@ import { setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Env } from '../../../../../test-support/conformance.ts';
 import { chromeSide, oursSide, type Side as OopifSide } from '../../../../../test-support/oopif/oopif-sides.ts';
 import { launchOopif } from '../../../../../test-support/oopif/oopif.ts';
+import { until } from '../../../../../test-support/waits.ts';
 
 type Scheme = 'dark' | 'light';
 
@@ -28,14 +29,23 @@ describe('a cross-origin iframe', () => {
     () => oopif?.close()
   );
 
+  /** Two frames: what the page draws from a change of its media has run by then. */
   const FRAMES =
-    'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 50))))';
+    'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve))))';
   const SCHEMES =
     "[matchMedia('(prefers-color-scheme: dark)').matches, matchMedia('(prefers-color-scheme: light)').matches]";
 
   /** Whether the page (or its iframe) matches each scheme now. */
   const schemes = async (side: OopifSide, inChild: boolean): Promise<boolean[]> =>
     (await side.run(SCHEMES, inChild)) as boolean[];
+
+  /** Whether the iframe matches each scheme, once as `expected`: the emulation reaches it by messages. */
+  const schemesOnce = (side: OopifSide, expected: boolean[]) =>
+    until(
+      () => schemes(side, true),
+      now => now.join() === expected.join(),
+      `the iframe to match dark, light: ${expected.join()}`
+    );
 
   /**
    * Opens one side, runs `act` on it and closes it. One side at a time: the other side's page, opened
@@ -62,13 +72,12 @@ describe('a cross-origin iframe', () => {
         const parentBefore = await schemes(side, false);
         // As the frontend does it: on the iframe's own target session.
         await side.send('Emulation.setEmulatedMedia', schemeEmulation(scheme), side.child);
-        await side.run(FRAMES, true);
-        const emulated = await schemes(side, true);
+        const emulated = await schemesOnce(side, [scheme === 'dark', scheme === 'light']);
         // The parent page is not emulated by its iframe's target.
+        await side.run(FRAMES);
         const parent = await schemes(side, false);
         await side.send('Emulation.setEmulatedMedia', NONE, side.child);
-        await side.run(FRAMES, true);
-        return { before, parentBefore, emulated, parent, cleared: await schemes(side, true) };
+        return { before, parentBefore, emulated, parent, cleared: await schemesOnce(side, before) };
       };
       // The scheme the page does not have by default, as in the other tests (see otherScheme).
       const chrome = await onSide(

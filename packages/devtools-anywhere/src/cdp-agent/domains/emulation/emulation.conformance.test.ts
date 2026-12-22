@@ -7,6 +7,7 @@ import type { CDPSession } from 'puppeteer-core';
 import { launch, sameOnBoth, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { openEmulationPage } from '../../../../test-support/emulation-fixture.ts';
+import { eventsOfFrames, frames } from '../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -133,7 +134,8 @@ for (const scheme of ['light', 'dark'] as const)
       const read = () =>
         t.page.evaluate(() => getComputedStyle(document.getElementById('em') ?? document.body).columnRuleColor);
       await both(
-        side => side.send('Emulation.setEmulatedMedia', { media: 'print' }).then(add),
+        // Added once the turn of the emulation's own writes is over, as a page's later sheet is.
+        side => side.send('Emulation.setEmulatedMedia', { media: 'print' }).then(nextTask).then(add),
         side =>
           side
             .send('Emulation.setEmulatedMedia', { media: '' })
@@ -475,20 +477,18 @@ for (const scheme of ['light', 'dark'] as const)
     }
 
     /**
-     * Reads `read` until it has given the same value for a few hundred milliseconds, for a value the
+     * Reads `read` until it has given the same value for 15 frames of the page, for a value the
      * browser settles on after a change, when there is no particular value to wait for.
      */
     async function steady<T>(read: () => Promise<T>): Promise<T> {
       const start = Date.now();
       let last = await read();
-      let since = Date.now();
-      while (Date.now() - since < 250 && Date.now() - start < 3000) {
-        await new Promise(r => setTimeout(r, 25));
+      for (let same = 0; same < 15; same++) {
+        if (Date.now() - start > 20_000) throw new Error(`still changing after 20 s, last read: ${String(last)}`);
+        await frames(t.page, 1);
         const value = await read();
-        if (value !== last) {
-          last = value;
-          since = Date.now();
-        }
+        if (value !== last) same = -1;
+        last = value;
       }
       return last;
     }
@@ -745,8 +745,8 @@ for (const scheme of ['light', 'dark'] as const)
             await step(id, 'append', 'print'),
             await step(id, 'set', 'screen'),
           ];
-          // A change told a moment late would be counted too: the events of the moment after the steps are waited for.
-          await t.page.evaluate(() => new Promise(r => setTimeout(r, 200)));
+          // A change told late would be counted too: the events of the frames after the steps are waited for.
+          await eventsOfFrames(t, 12);
           // Chrome sends nothing for a change of the list alone, and so do we.
           const changed = (await side.events('CSS.styleSheetChanged')).filter(e => e.styleSheetId === linkId);
           return { words, changed: changed.length };

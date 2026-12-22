@@ -5,6 +5,7 @@ import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, sameOnBoth, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../../test-support/conformance.ts';
+import { frames } from '../../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -279,6 +280,18 @@ const writePending = (block: string) =>
     DIRECTIONS
   );
 
+/**
+ * Until the emulation has fetched the text of the sheet of a file (writePending's link), which it does as
+ * it is set: the same file fetched by the page after it, then the frames a rewrite waits for.
+ */
+const fileFetched = async () => {
+  await t.page.evaluate(async () => {
+    const link = document.getElementById('sp-link') as HTMLLinkElement;
+    await (await fetch(link.href)).text();
+  });
+  await frames(t.page, 9);
+};
+
 const removePending = () =>
   t.page.evaluate(() => {
     document.querySelectorAll('.sp').forEach(el => el.remove());
@@ -334,8 +347,7 @@ for (const [name, block] of Object.entries(PENDING))
               moments[moment] = read;
             };
             await side.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5, left: 6 } });
-            // Longer than it takes to fetch the text of the sheet of a file.
-            await new Promise(resolve => setTimeout(resolve, 150));
+            await fileFetched();
             await during('on');
             await side.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 20, left: 7 } });
             await settle();
@@ -343,7 +355,7 @@ for (const [name, block] of Object.entries(PENDING))
             await t.page.evaluate(
               `for (const rule of Object.values(${PENDING_RULES})) { const style = rule.style; ${write} }`
             );
-            await new Promise(resolve => setTimeout(resolve, 100));
+            await frames(t.page, 6);
             await during('written');
             await side.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });
             await settle();
@@ -392,7 +404,7 @@ for (const name of ['max', 'between'])
       const run = async (side: (typeof t)['chrome']) => {
         await writePending(PENDING[name] ?? '');
         await side.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 20, left: 6 } });
-        await new Promise(resolve => setTimeout(resolve, 150));
+        await fileFetched();
         await side.send('DOM.enable');
         await side.send('CSS.enable');
         try {
@@ -471,7 +483,7 @@ const PAGE_WAYS: Record<string, { before?: string; during?: string }> = {
   },
   setTwice: {
     during: `rule.style.setProperty('--n', '1'); rule.style.setProperty('color', 'blue');
-      await new Promise(resolve => setTimeout(resolve, 20));
+      await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
       rule.style.setProperty('--n', '2'); rule.style.setProperty('color', 'green', 'important')`,
   },
 };
@@ -516,7 +528,7 @@ for (const [name, { before, during }] of Object.entries(PAGE_WAYS))
         await side.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5, left: 6 } });
         await settle();
         await script(during);
-        await new Promise(resolve => setTimeout(resolve, 100));
+        await frames(t.page, 6);
         const on = await read();
         await side.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });
         await settle();
