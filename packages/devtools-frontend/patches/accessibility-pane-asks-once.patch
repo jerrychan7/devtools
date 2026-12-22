@@ -1,0 +1,59 @@
+diff --git a/front_end/panels/accessibility/AccessibilitySidebarView.ts b/front_end/panels/accessibility/AccessibilitySidebarView.ts
+index c41cd6e8e6e..da7224a5f53 100644
+--- a/front_end/panels/accessibility/AccessibilitySidebarView.ts
++++ b/front_end/panels/accessibility/AccessibilitySidebarView.ts
+@@ -132,13 +132,17 @@ export class AccessibilitySidebarView extends UI.Widget.VBox {
+     if (this.#axNode !== axNode) {
+       this.#axNode = axNode;
+       this.#showAriaSubPane = axNode.isDOMNode();
+-      this.requestUpdate();
++      // Not requestUpdate(): that asks for the tree again, whose answer always has new objects, for ever.
++      this.#render();
+     }
+   }
+ 
+   override performUpdate(): void {
+     void this.#updateSubPanes(this.node());
++    this.#render();
++  }
+ 
++  #render(): void {
+     this.#view(
+         {
+           isToggled: this.toggleAction.toggled(),
+@@ -179,6 +183,9 @@ export class AccessibilitySidebarView extends UI.Widget.VBox {
+         SDK.DOMModel.DOMModel, SDK.DOMModel.Events.CharacterDataModified, this.onNodeChange, this, {scoped: true});
+     SDK.TargetManager.TargetManager.instance().addModelListener(
+         SDK.DOMModel.DOMModel, SDK.DOMModel.Events.ChildNodeCountUpdated, this.onNodeChange, this, {scoped: true});
++    SDK.TargetManager.TargetManager.instance().addModelListener(
++        SDK.AccessibilityModel.AccessibilityModel, SDK.AccessibilityModel.Events.TREE_UPDATED, this.requestUpdate, this,
++        {scoped: true});
+   }
+ 
+   override willHide(): void {
+@@ -191,6 +198,8 @@ export class AccessibilitySidebarView extends UI.Widget.VBox {
+         SDK.DOMModel.DOMModel, SDK.DOMModel.Events.CharacterDataModified, this.onNodeChange, this);
+     SDK.TargetManager.TargetManager.instance().removeModelListener(
+         SDK.DOMModel.DOMModel, SDK.DOMModel.Events.ChildNodeCountUpdated, this.onNodeChange, this);
++    SDK.TargetManager.TargetManager.instance().removeModelListener(
++        SDK.AccessibilityModel.AccessibilityModel, SDK.AccessibilityModel.Events.TREE_UPDATED, this.requestUpdate, this);
+   }
+ 
+   private pullNode(): void {
+@@ -208,12 +217,14 @@ export class AccessibilitySidebarView extends UI.Widget.VBox {
+   private onNodeChange(
+       event: Common.EventTarget.EventTargetEvent<{node: SDK.DOMModel.DOMNode, name: string}|SDK.DOMModel.DOMNode>):
+       void {
+-    if (!this.node()) {
++    const selected = this.node();
++    if (!selected) {
+       return;
+     }
+     const data = event.data;
+     const node = (data instanceof SDK.DOMModel.DOMNode ? data : data.node);
+-    if (this.node() !== node) {
++    // An ancestor's change shows in the node's too (aria-hidden, say).
++    if (selected !== node && !node.isAncestor(selected)) {
+       return;
+     }
+     this.requestUpdate();

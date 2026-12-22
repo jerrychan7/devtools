@@ -895,12 +895,36 @@ test("the Accessibility pane shows the selected node's role and name", { skip },
     })
   );
   await showView('accessibility.view');
-  await waitFor(async () => {
+  const computed = async () => {
     const lines = await shownText();
     const at = lines.indexOf('Computed properties');
-    const shown = lines.slice(at, at + 30);
-    return at >= 0 && shown.includes('"hello"') && shown.includes('heading');
-  });
+    return at < 0 ? [] : lines.slice(at, at + 30);
+  };
+  const shows = async (name: string) => {
+    const shown = await computed();
+    return shown.includes(`"${name}"`) && shown.includes('heading');
+  };
+  await waitFor(() => shows('hello'));
+
+  // It asks for the node's tree when that may have changed, not on each answer (accessibility-pane-asks-once.patch).
+  await idle(frontend);
+  const setLabel = (label: string | null) =>
+    page.evaluate(label => {
+      const heading = document.querySelector('#real-frontend-marker');
+      if (!heading) throw new Error('no heading');
+      if (label === null) heading.removeAttribute('aria-label');
+      else heading.setAttribute('aria-label', label);
+    }, label);
+  await setLabel('renamed');
+  await waitFor(() => shows('renamed'));
+  await setLabel(null);
+  await waitFor(() => shows('hello'));
+  // An ancestor's change too.
+  await page.evaluate(() => document.body.setAttribute('aria-hidden', 'true'));
+  await waitFor(async () => !(await shows('hello')) && (await shownText()).includes('Computed properties'));
+  await page.evaluate(() => document.body.removeAttribute('aria-hidden'));
+  await waitFor(() => shows('hello'));
+  await idle(frontend);
 });
 
 // Last: it reloads the page into shell mode and back.
