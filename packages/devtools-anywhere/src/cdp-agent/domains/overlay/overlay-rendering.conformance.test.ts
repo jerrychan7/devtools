@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { drawn } from '../../../../../../tests/support/browser.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -132,6 +133,17 @@ async function shotOf(points: number[][], want: number[][], tolerance: number, w
 const BOX = '<div id=gap></div><div id=box style="width:100px;height:50px;background:#ccc"></div>';
 
 /**
+ * Switches the layout shift regions on, and waits until a new shift will be drawn. Chrome adds the layer it draws
+ * them in at the end of the first frame after the switch (LayerTreeHost::DoUpdateLayers), once that frame's
+ * layout shifts were looked for: one in that very frame is reported to the page but never drawn. The second
+ * animation frame from the switch starts with that frame over.
+ */
+async function showShiftRegions(side: Side) {
+  await side.send('Overlay.setShowLayoutShiftRegions', { result: true });
+  await drawn(t.page);
+}
+
+/**
  * Shifts the box down (in the top document, or in an iframe 200px to the right), then screenshots
  * the points given (in the old rect, in the new one and beside both), three times in a row and once the
  * flash is over (Chrome fades it over 50 frames).
@@ -156,7 +168,7 @@ async function shift(side: Side, inFrame: boolean, points: number[][]) {
   );
   // The box drawn where it starts: one moved before its first frame has not shifted.
   await shotOf([[(inFrame ? 200 : 0) + 50, 10]], [GREY], 0, 'the box where it starts');
-  await side.send('Overlay.setShowLayoutShiftRegions', { result: true });
+  await showShiftRegions(side);
   // Shots from once the page has the shift: its observers are given it in a task of their own after
   // the frame, which a busy page runs some frames late. Ours draws from then, Chrome from the frame of
   // the shift: the shots are compared by fade step, not one for one.
@@ -261,7 +273,7 @@ test('Overlay.disable turns the layout shift regions off, as in Chrome', async (
       'the box where it starts'
     );
     await side.send('Overlay.enable');
-    await side.send('Overlay.setShowLayoutShiftRegions', { result: true });
+    await showShiftRegions(side);
     if (disable) await side.send('Overlay.disable');
     // Shifted, and given the frames the shift takes to be reported and drawn. The page has the shift
     // in a task of its own, which a busy page runs some frames late: waited for (one task gives it to
