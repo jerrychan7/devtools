@@ -374,7 +374,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **CPU 限速**（`Emulation.setCPUThrottlingRate` 大于 1）：做不到，返回错误。原因：Chrome 直接放慢页面脚本的执行；页面无法放慢或抢占自己的脚本。
 - **绘制闪烁、图层边框、广告高亮**（`Overlay.setShowPaintRects`、`setShowDebugBorders`、`setShowAdHighlights`）：做不到，开启时返回错误，关闭时返回成功。原因：这些由 Chrome 的合成器绘制，依据的是只有浏览器知道的信息：哪些区域重绘了、合成图层、广告标记认定的帧。
 - **滚动性能问题**（`Overlay.setShowScrollBottleneckRects`）：Chrome 159 开启合成器的五类调试矩形；其中来自页面的两类照 Chrome 的样子画出：阻塞（非 passive）的 `wheel`/`mousewheel` 监听区域，绿色；阻塞的 `touchstart`/`touchmove` 监听（`NONE`）和 CSS `touch-action` 形成的 touch action 区域，黄色，标签写允许的 touch action。另外三类不画：在主线程上滚动的滚动容器、主线程滚动命中测试区域、引起光栅化的滚动容器，由合成器按图层判定（实测 Chrome 159 对普通滚动容器一个都不画）。画出的区域取元素报告的盒（`getClientRects()`，变换过的元素取外接矩形），不是合成器按绘制图层算的命中测试区域，两者不同处会有出入；touch-action 会与祖先的取交集，但不像 Blink 那样在滚动容器处重置。只知道探针看见添加的监听器和 on* 处理函数：经别的 realm 原生 `addEventListener` 添加的不画，封闭的声明式 shadow root 和跨域 iframe 里的元素也不画。区域在滚动、窗口尺寸变化、顶层文档变动后重取，其余每 500 ms 重取一次，Chrome 则每帧重取。原因：哪些在主线程上滚动、命中测试区域，只有合成器知道。
-- **布局偏移区域**（`Overlay.setShowLayoutShiftRegions`）：闪烁的区域取浏览器在 `layout-shift` 条目里报告的偏移节点，至多 5 个，Chrome 的覆盖全部偏移节点；没有 `layout-shift` 条目的浏览器（Firefox、Safari）开启时返回错误。原因：页面只能从这些条目得知布局偏移。
+- **布局偏移区域**（`Overlay.setShowLayoutShiftRegions`）：闪烁的区域取浏览器在 `layout-shift` 条目里报告的偏移节点，至多 5 个，Chrome 的覆盖全部偏移节点；没有 `layout-shift` 条目的浏览器（Firefox、Safari）开启时返回错误；页面繁忙时闪框可能比 Chrome 晚几帧出现。原因：页面只能从这些条目得知布局偏移，而这些条目在该帧之后由单独的任务送来。
 - **帧渲染统计**（`Overlay.setShowFPSCounter`）：只显示帧率和帧图，没有 GPU 光栅化状态和 GPU 内存；帧取页面的动画帧，每次回调算已呈现，每错过一个刷新间隔算丢弃，所以空闲页面在这里读数接近刷新率，Chrome 接近 0，也分不出部分呈现的帧。原因：合成器的帧、GPU 状态和内存只有浏览器知道。
 - 页面做不到的命令一律返回错误「Not supported in the page: <原因>」；能做但还没做的见[路线图](roadmap.zh-CN.md)。
 

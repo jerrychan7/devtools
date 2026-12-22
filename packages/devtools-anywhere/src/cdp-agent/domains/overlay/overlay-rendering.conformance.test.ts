@@ -214,11 +214,20 @@ test('Overlay.disable turns the layout shift regions off, as in Chrome', async (
     await side.send('Overlay.enable');
     await side.send('Overlay.setShowLayoutShiftRegions', { result: true });
     if (disable) await side.send('Overlay.disable');
-    // Shifted, and given the frames the shift takes to be reported and drawn.
+    // Shifted, and given the frames the shift takes to be reported and drawn. The page has the shift
+    // in a task of its own, which a busy page runs some frames late: waited for (one task gives it to
+    // every observer, ours first, registered before), then the frames ours takes to draw it.
     await t.page.evaluate(async () => {
+      const reported = new Promise<void>(resolve => {
+        const observer = new PerformanceObserver(() => {
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe({ type: 'layout-shift' });
+      });
       (document.getElementById('gap') as HTMLElement).style.height = '40px';
+      await reported;
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-      await new Promise(r => setTimeout(r, 50));
     });
     const p = await shot();
     await side.send('Overlay.setShowLayoutShiftRegions', { result: false });
