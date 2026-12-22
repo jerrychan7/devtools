@@ -283,10 +283,9 @@ describe('Animation, beyond getAnimations()', () => {
           duration: animation.source?.duration,
         }));
     });
-    // Chrome sends an update 50ms after a change, with the changes made meanwhile in it: one for
-    // both, or, when setTiming came later than that, one for each. Either way the first has the
-    // page's change. Ours does the same with the changes of one frame: the test below puts them in
-    // one.
+    // An update is sent 50ms after a change, with the changes made meanwhile in it: one for both, or,
+    // when setTiming came later than that, one for each. Either way the first has the page's change.
+    // The test below makes both in one frame.
     const last = { moved: true, duration: 20000 };
     for (const [name, updates] of Object.entries({ chrome, ours }))
       assert.deepEqual(updates, updates.length === 1 ? [last] : [{ moved: true, duration: 10000 }, last], name);
@@ -355,7 +354,7 @@ describe('Animation, beyond getAnimations()', () => {
     const t = await openPage(env, [...EVENTS]);
     try {
       await t.ours.send('Animation.enable');
-      const updates = await t.page.evaluate(async () => {
+      const moved = await t.page.evaluate(async () => {
         const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
         const div = document.body.appendChild(document.createElement('div'));
         const animation = div.animate({ opacity: [0, 1] }, 10000);
@@ -368,13 +367,15 @@ describe('Animation, beyond getAnimations()', () => {
         const moved = Number(animation.startTime) - 1000;
         animation.startTime = moved;
         await window.__session.call('Animation.setTiming', { animationId: id, duration: 20000, delay: 0 });
-        await frame();
-        await frame();
-        return window.__ours
-          .filter(e => e.method === 'Animation.animationUpdated')
-          .map(e => Object(Object(e.params).animation))
-          .map(a => ({ moved: Math.abs(a.startTime - moved) < 1, duration: a.source.duration }));
+        return moved;
       });
+      await fence(t, t.ours);
+      const updates = (await t.ours.events('Animation.animationUpdated'))
+        .filter(e => !e.animation.name.startsWith('fence'))
+        .map(({ animation: a }) => ({
+          moved: Math.abs(a.startTime - moved) < 1,
+          duration: a.source?.duration,
+        }));
       // One update for both changes, as Chrome's of those less than 50ms apart.
       assert.deepEqual(updates, [{ moved: true, duration: 20000 }]);
     } finally {
@@ -452,12 +453,13 @@ describe('Animation, beyond getAnimations()', () => {
     assert.ok(env);
     const t = await openPage(env, [...EVENTS]);
     try {
-      const result = await t.page.evaluate(async () => {
+      await t.page.evaluate(async () => {
         const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
         const call = (method: string, params = {}) => window.__session.call(method, params);
         await call('Animation.enable');
         const div = document.body.appendChild(document.createElement('div'));
         const animation = div.animate({ opacity: [0, 1] }, 100000);
+        Reflect.set(window, '__left', animation);
         await frame();
         await frame();
         await call('Animation.setPlaybackRate', { playbackRate: 0.5 });
@@ -468,14 +470,18 @@ describe('Animation, beyond getAnimations()', () => {
         void call('Animation.disable');
         void call('Animation.enable');
         window.__ours.length = 0;
-        for (let i = 0; i < 5; i++) await frame();
-        const kinds = window.__ours
-          .map(e => e.method)
-          .filter(m => m === 'Animation.animationStarted' || m === 'Animation.animationUpdated');
-        await call('Animation.disable');
-        return { rate: animation.playbackRate, kinds };
+        await animation.ready;
       });
-      assert.deepEqual(result, { rate: 1, kinds: ['Animation.animationStarted'] });
+      await fence(t, t.ours);
+      const count = async (method: 'Animation.animationStarted' | 'Animation.animationUpdated') =>
+        (await t.ours.events(method)).filter(e => !e.animation.name.startsWith('fence')).length;
+      const kinds = {
+        started: await count('Animation.animationStarted'),
+        updated: await count('Animation.animationUpdated'),
+      };
+      await t.ours.send('Animation.disable');
+      const rate = await t.page.evaluate(() => (Reflect.get(window, '__left') as Animation).playbackRate);
+      assert.deepEqual({ rate, ...kinds }, { rate: 1, started: 1, updated: 0 });
     } finally {
       await t.page.close();
     }
@@ -488,12 +494,13 @@ describe('Animation, beyond getAnimations()', () => {
     assert.ok(env);
     const t = await openPage(env, [...EVENTS]);
     try {
-      const result = await t.page.evaluate(async () => {
+      await t.page.evaluate(async () => {
         const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
         const call = (method: string, params = {}) => window.__session.call(method, params);
         await call('Animation.enable');
         const div = document.body.appendChild(document.createElement('div'));
         const animation = div.animate({ opacity: [0, 1] }, 100000);
+        Reflect.set(window, '__left', animation);
         await frame();
         await frame();
         await call('Animation.setPlaybackRate', { playbackRate: 0.25 });
@@ -503,14 +510,15 @@ describe('Animation, beyond getAnimations()', () => {
         void call('Animation.disable');
         void call('Animation.enable');
         window.__ours.length = 0;
-        for (let i = 0; i < 5; i++) await frame();
-        const updated = window.__ours
-          .filter(e => e.method === 'Animation.animationUpdated')
-          .map(e => Number(Object(Object(e.params).animation).playbackRate));
-        await call('Animation.disable');
-        return { rate: animation.playbackRate, updated };
+        await animation.ready;
       });
-      assert.deepEqual(result, { rate: 2, updated: [2] });
+      await fence(t, t.ours);
+      const updated = (await t.ours.events('Animation.animationUpdated'))
+        .filter(e => !e.animation.name.startsWith('fence'))
+        .map(e => e.animation.playbackRate);
+      await t.ours.send('Animation.disable');
+      const rate = await t.page.evaluate(() => (Reflect.get(window, '__left') as Animation).playbackRate);
+      assert.deepEqual({ rate, updated }, { rate: 2, updated: [2] });
     } finally {
       await t.page.close();
     }

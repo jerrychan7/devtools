@@ -56,8 +56,8 @@ export let fences = 0;
 /**
  * Has the page start an animation and waits until each of `sides` announces it: what the page did before
  * has been reported by then, so a test can tell that something was not, without a sleep that a
- * slow machine outruns. Then it is seeked, and the update of that awaited: Chrome reports one
- * a while after the change (see below). The animation is cancelled again; its own events carry its
+ * slow machine outruns. Then it is seeked, and the update of that awaited: both sides report one
+ * 50ms after the change (see below). The animation is cancelled again; its own events carry its
  * name.
  */
 export async function fence(t: TestPage, ...sides: Side[]): Promise<void> {
@@ -73,9 +73,9 @@ export async function fence(t: TestPage, ...sides: Side[]): Promise<void> {
     );
   // Chrome reports an update a frame or so after a start in the same frame: frames go by too.
   for (const side of sides) await settle(t, side);
-  // Chrome sends an update 50ms after the change, and drops it if the animation is no longer running
-  // or finished by then (a pause or cancel of the next step). Its updates are sent in the order of
-  // the changes: once the fence's own seek is reported, the update of what the page did before has
+  // An update is sent 50ms after the change, and dropped if the animation is no longer running or
+  // finished by then (a pause or cancel of the next step). The updates are sent in the order of the
+  // changes: once the fence's own seek is reported, the update of what the page did before has
   // been sent too.
   await t.page.evaluate(n => {
     const fence = document.getAnimations().find(a => a.id === n);
