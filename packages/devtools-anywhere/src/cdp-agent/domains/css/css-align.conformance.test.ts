@@ -181,7 +181,8 @@ test('reading adoptedStyleSheets does not make us look for style sheets again', 
     });
     try {
       for (let i = 0; i < 50; i++) void document.adoptedStyleSheets.length;
-      await new Promise(resolve => setTimeout(resolve, 50));
+      // A look the reads ask for comes in a microtask; frames, should it ever wait for one.
+      for (let i = 0; i < 2; i++) await new Promise(resolve => requestAnimationFrame(resolve));
       return count;
     } finally {
       Object.defineProperty(Document.prototype, 'styleSheets', descriptor);

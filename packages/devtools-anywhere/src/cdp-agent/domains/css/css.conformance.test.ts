@@ -407,8 +407,17 @@ describe('CSS', () => {
     await t.ours.send('CSS.disable');
     try {
       // The @import brings a sheet: like Chrome, a disabled CSS domain does not report it.
+      // Ours hears of it by this very event, when enabled: past it, it would have been reported.
+      await t.page.evaluate(() => {
+        const loaded = new Promise<void>((resolve, reject) => {
+          document.addEventListener('load', e => e.target instanceof HTMLStyleElement && resolve(), true);
+          setTimeout(() => reject(new Error('timed out waiting for the @import to load')), 5000);
+        });
+        loaded.catch(() => {});
+        Reflect.set(window, '__importLoaded', loaded);
+      });
       await t.ours.send('CSS.setStyleSheetText', { styleSheetId, text: `@import url("data:text/css,b{}");\n${text}` });
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await t.page.evaluate(() => Reflect.get(window, '__importLoaded') as Promise<void>);
       assert.equal((await t.ours.events('CSS.styleSheetAdded')).length, count);
       await t.ours.send('CSS.setStyleSheetText', { styleSheetId, text });
     } finally {

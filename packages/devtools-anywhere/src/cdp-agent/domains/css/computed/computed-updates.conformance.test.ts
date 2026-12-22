@@ -2,6 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../../test-support/conformance.ts';
+import { settled } from '../../../../../test-support/settled.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -19,24 +20,24 @@ setUpAndTearDown(
   () => env?.close()
 );
 
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
-const run = (f: () => void) => t.page.evaluate(f);
+/** Longer than the updates are held back: 100ms in ours; Chrome's came within this too. */
+const THROTTLED = 300;
+const run = (f: () => unknown) => t.page.evaluate(f);
 
 async function nodeId(side: Side, selector: string) {
   const root = (await side.send('DOM.getDocument', { depth: -1 })).root;
   return (await side.send('DOM.querySelector', { nodeId: root.nodeId, selector })).nodeId;
 }
 
-/** How many `CSS.computedStyleUpdated` each side sent for its node after `action`, cleared first. */
+/** How many `CSS.computedStyleUpdated` each side sent for its node after `action` (and what it resolves to), cleared first. */
 async function updatesAfter(
-  action: () => void,
-  ids: [ours: number, chrome: number],
-  wait = 300
+  action: () => unknown,
+  ids: [ours: number, chrome: number]
 ): Promise<[ours: number, chrome: number]> {
   await t.ours.clear();
   await t.chrome.clear();
   await run(action);
-  await sleep(wait);
+  await settled(t, [t.ours, t.chrome], THROTTLED);
   const [o, c] = [await t.ours.events('CSS.computedStyleUpdated'), await t.chrome.events('CSS.computedStyleUpdated')];
   assert.ok(o.every(e => e.nodeId === ids[0]));
   assert.ok(c.every(e => e.nodeId === ids[1]));
@@ -66,17 +67,15 @@ describe('CSS.trackComputedStyleUpdatesForNode', () => {
     // An inherited value is.
     once(await updatesAfter(() => (document.body.style.fontSize = '30px'), ids));
     // Four changes 50ms apart are sent fewer times: throttled.
-    const [o, c] = await updatesAfter(
-      () => {
-        const s = (document.getElementById('a') as HTMLElement).style;
-        s.width = '1px';
-        setTimeout(() => (s.width = '9px'), 50);
-        setTimeout(() => (s.width = '19px'), 100);
-        setTimeout(() => (s.width = '29px'), 150);
-      },
-      ids,
-      800
-    );
+    const [o, c] = await updatesAfter(() => {
+      const s = (document.getElementById('a') as HTMLElement).style;
+      s.width = '1px';
+      setTimeout(() => (s.width = '9px'), 50);
+      setTimeout(() => (s.width = '19px'), 100);
+      return new Promise<void>(resolve => {
+        setTimeout(() => resolve(void (s.width = '29px')), 150);
+      });
+    }, ids);
     // Chrome's count varies with timing (2 or 3 seen).
     for (const n of [o, c]) assert.ok(n >= 2 && n <= 3, `sent ${o} (ours), ${c} (Chrome)`);
 
@@ -112,10 +111,10 @@ describe('CSS.trackComputedStyleUpdates', () => {
         return r.nodeIds;
       })
     );
-    await sleep(200);
+    await settled(t, [t.ours, t.chrome], THROTTLED);
     // Not a tracked property.
     await run(() => ((document.getElementById('b') as HTMLElement).style.color = 'pink'));
-    await sleep(200);
+    await settled(t, [t.ours, t.chrome], THROTTLED);
     assert.equal(done, 0);
     await run(() => ((document.getElementById('b') as HTMLElement).style.display = 'block'));
     assert.deepEqual(await Promise.all(takes), [[ids[0]], [ids[1]]]);
@@ -123,7 +122,7 @@ describe('CSS.trackComputedStyleUpdates', () => {
 
   test('untracking answers a waiting take with none', async () => {
     const takes = [t.ours, t.chrome].map(side => side.send('CSS.takeComputedStyleUpdates'));
-    await sleep(200);
+    await settled(t, [t.ours, t.chrome], THROTTLED);
     for (const side of [t.ours, t.chrome]) await side.send('CSS.trackComputedStyleUpdates', { propertiesToTrack: [] });
     assert.deepEqual(await Promise.all(takes), [{ nodeIds: [] }, { nodeIds: [] }]);
   });
