@@ -409,8 +409,12 @@ test('the Service Worker passes requests through once the shell is gone without 
   const other = await page.browser().newPage();
   await other.goto(env?.baseUrl + '/tests/e2e/pages/probe/zero-config.html');
   await waitFor(() => other.evaluate(() => !!document.querySelector('devtools-anywhere')));
-  // Longer than the probe's wait for the worker's answer.
-  await new Promise(r => setTimeout(r, 1200));
+  // The probe asks the worker, and unregisters it unless it answers within a second (probe.ts): a
+  // later timer of the same page, as long, comes after that.
+  await other.evaluate(async () => {
+    await navigator.serviceWorker.getRegistrations();
+    await new Promise(r => setTimeout(r, 1200));
+  });
   assert.equal(await other.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length), 1);
   await other.close();
   // Shell mode ends behind the shell's back: the worker stays registered.

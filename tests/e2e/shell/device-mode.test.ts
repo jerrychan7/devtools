@@ -369,10 +369,18 @@ test("device mode's page is only one next to the frontend's", { skip }, async ()
   // Same origin as the frontend, but not its page: refused.
   await (
     await frontend()
-  ).evaluate(() =>
-    parent.postMessage({ devtoolsAnywhere: { type: 'toolbox', url: '/tests/e2e/pages/inspect/device-mode.html' } }, '*')
+  ).evaluate(
+    () =>
+      new Promise<void>(resolve => {
+        // Its own message behind the request: the shell has answered that once this one comes.
+        parent.addEventListener('message', e => {
+          if (e.source === window && Reflect.get(Object(e.data), 'after') === 'the request') resolve();
+        });
+        const url = '/tests/e2e/pages/inspect/device-mode.html';
+        parent.postMessage({ devtoolsAnywhere: { type: 'toolbox', url } }, '*');
+        parent.postMessage({ after: 'the request' }, '*');
+      })
   );
-  await new Promise(r => setTimeout(r, 300));
   assert.equal(await page.evaluate(() => document.querySelectorAll('body > iframe[title="Device mode"]').length), 0);
 });
 

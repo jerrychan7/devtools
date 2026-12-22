@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Page } from 'puppeteer-core';
-import { frontendRequest, launch } from '../../support/browser.ts';
+import { drawn, frontendRequest, launch } from '../../support/browser.ts';
 import type { Env } from '../../support/browser.ts';
 import { CDP_BUNDLE, setUpAndTearDown } from '../../../packages/devtools-anywhere/test-support/conformance.ts';
 
@@ -26,17 +26,29 @@ setUpAndTearDown(
 
 const metrics = (width: number, height: number) => ({ width, height, deviceScaleFactor: 1, mobile: false });
 
+/** Waits for `check`, up to 5 s: what is read then is the caller's to compare. */
+async function until(check: () => Promise<boolean>): Promise<void> {
+  for (const start = Date.now(); !(await check()) && Date.now() - start < 5000;)
+    await new Promise(r => setTimeout(r, 50));
+}
+
 test("Chrome: one override, the last set; a session's clear or detach ends it if its own is on", async () => {
   assert.ok(env);
   const chrome = await env.browser.newPage();
   await chrome.setViewport(null);
   await chrome.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/fixture.html');
-  // innerWidth follows the override a frame later.
-  const size = async () => {
-    await new Promise(r => setTimeout(r, 300));
-    return chrome.evaluate(() => `${innerWidth}x${innerHeight}`);
+  const read = () => chrome.evaluate(() => `${innerWidth}x${innerHeight}`);
+  /**
+   * The page's size once it is `expected`: innerWidth follows the override a frame or more later. It
+   * is read again some frames on, for a change that was not to come.
+   */
+  const size = async (expected: string) => {
+    await until(async () => (await read()) === expected);
+    await drawn(chrome, 3);
+    return read();
   };
-  const natural = await size();
+  await drawn(chrome);
+  const natural = await read();
   const [a, b, c] = await Promise.all([
     chrome.createCDPSession(),
     chrome.createCDPSession(),
@@ -44,18 +56,18 @@ test("Chrome: one override, the last set; a session's clear or detach ends it if
   ]);
   await a.send('Emulation.setDeviceMetricsOverride', metrics(400, 600));
   await b.send('Emulation.setDeviceMetricsOverride', metrics(700, 300));
-  assert.equal(await size(), '700x300');
+  assert.equal(await size('700x300'), '700x300');
   await a.send('Emulation.clearDeviceMetricsOverride');
-  assert.equal(await size(), natural, "A's clear ends B's override too");
+  assert.equal(await size(natural), natural, "A's clear ends B's override too");
   await b.send('Emulation.setDeviceMetricsOverride', metrics(700, 300));
   await c.send('Emulation.clearDeviceMetricsOverride');
-  assert.equal(await size(), '700x300', 'a session without an override clears nothing');
+  assert.equal(await size('700x300'), '700x300', 'a session without an override clears nothing');
   await c.detach();
-  assert.equal(await size(), '700x300', 'nor does its detach');
+  assert.equal(await size('700x300'), '700x300', 'nor does its detach');
   await a.send('Emulation.setDeviceMetricsOverride', metrics(400, 600));
   await b.send('Emulation.setDeviceMetricsOverride', metrics(700, 300));
   await a.detach();
-  assert.equal(await size(), natural, "A's detach ends B's override too");
+  assert.equal(await size(natural), natural, "A's detach ends B's override too");
   await b.detach();
   await chrome.close();
 });
@@ -77,7 +89,7 @@ const call = (index: number, method: string, params: object = {}) =>
     params
   );
 
-/** The page iframe's size, once it is `expected` (or a timeout has passed) and has stayed so for a while. */
+/** The page iframe's size, once it is `expected` (or a timeout has passed) and still is some frames on. */
 async function pageSize(expected: string) {
   const read = () =>
     page.evaluate(() => {
@@ -85,10 +97,8 @@ async function pageSize(expected: string) {
       if (!view) throw new Error('no page window');
       return `${view.innerWidth}x${view.innerHeight}`;
     });
-  for (const start = Date.now(); (await read()) !== expected && Date.now() - start < 5000;) {
-    await new Promise(r => setTimeout(r, 100));
-  }
-  await new Promise(r => setTimeout(r, 300));
+  await until(async () => (await read()) === expected);
+  await drawn(page, 3);
   return read();
 }
 

@@ -337,7 +337,11 @@ test('in shell mode, a tab the page opens of its origin has its time zone at onc
   assert.deepEqual(await openedInShell(true, 'shell-ours'), chrome);
 });
 
-/** The times (ms after the open) of our messages the opener at `openerUrl` hears in 6s from a tab with the agent it opens. */
+/**
+ * The times (ms after the open) of our messages the opener at `openerUrl` hears from a tab with the agent it
+ * opens, until 6 s after that tab's first may have come: its agent says hello as it starts. The seconds are the
+ * opener's own, as the agent paces its hellos (opener-link.ts) with nothing else to tell by.
+ */
 async function hellosTo(openerUrl: string, tag: string) {
   assert.ok(env && remote);
   const page = await env.browser.newPage();
@@ -358,9 +362,22 @@ async function hellosTo(openerUrl: string, tag: string) {
     `${env.baseUrl}/tests/e2e/pages/inspect/remote-page.html?local&${tag}&remote=${encodeURIComponent(new URL(remote.url).origin + '/')}`
   );
   const tab = await created;
-  await new Promise(r => setTimeout(r, 6000));
-  const seen = await page.evaluate(() => Reflect.get(window, '__seen') as number[]);
-  await tab?.close();
+  assert.ok(tab);
+  await tab.waitForFunction(() => 'DevtoolsAnywhere' in window && document.readyState === 'complete', { polling: 50 });
+  // What the tab said while it loaded has come before this.
+  const heard = page.evaluate(
+    () => new Promise<void>(r => addEventListener('message', e => e.data === 'fence' && r()))
+  );
+  await page.evaluate(() => 0);
+  await tab.evaluate(() => (opener as Window).postMessage('fence', '*'));
+  await heard;
+  const seen = await page.evaluate(async () => {
+    const all = Reflect.get(window, '__seen') as number[];
+    const until = (all[0] ?? performance.now()) + 6000;
+    while (performance.now() < until) await new Promise(r => setTimeout(r, until - performance.now()));
+    return all.filter(t => t <= until);
+  });
+  await tab.close();
   await page.close();
   return seen.map(t => t - opened);
 }

@@ -28,16 +28,17 @@ setUpAndTearDown(
 
 /**
  * Collects garbage a few times, then tells which of window.gcRefs are still alive. Until
- * `within` ms have passed, tries again while one is: what the removal started (the frontend's
- * iframe unloading, its last messages) may hold the element for a moment, a leak for good.
+ * `within` ms have passed, tries again while one of the first `dropped` (all by default) is: what
+ * the removal started (the frontend's iframe unloading, its last messages) may hold the element for
+ * a moment, a leak for good.
  */
-async function alive(within = 0): Promise<boolean[]> {
+async function alive(within: number, dropped?: number): Promise<boolean[]> {
   const cdp = await page.createCDPSession();
   try {
     for (const start = Date.now(); ;) {
       for (let i = 0; i < 3; i++) await cdp.send('HeapProfiler.collectGarbage');
       const states = await page.evaluate(() => (window.gcRefs ?? []).map(ref => ref.deref() !== undefined));
-      if (!states.includes(true) || Date.now() - start >= within) return states;
+      if (!states.slice(0, dropped).includes(true) || Date.now() - start >= within) return states;
       await new Promise(r => setTimeout(r, 250));
     }
   } finally {
@@ -64,8 +65,6 @@ async function removeOnceLoaded(selector: string) {
     el.remove();
     return true;
   }, selector);
-  // Let what the removal starts (the iframe unloading, timers) settle.
-  await new Promise(r => setTimeout(r, 300));
 }
 
 test('the measure: without the probe, a removed element is collected, and a kept one is not', async () => {
@@ -85,8 +84,7 @@ test('the measure: without the probe, a removed element is collected, and a kept
     kept.remove();
     return true;
   });
-  await new Promise(r => setTimeout(r, 300));
-  assert.deepEqual(await alive(), [false, true]);
+  assert.deepEqual(await alive(3000, 1), [false, true]);
 });
 
 test('an element the page placed is collected once removed', async () => {

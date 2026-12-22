@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Page } from 'puppeteer-core';
-import { launch, setUpAndTearDown } from '../support/browser.ts';
+import { drawn, launch, setUpAndTearDown } from '../support/browser.ts';
 import type { Env } from '../support/browser.ts';
 
 let env: Env | undefined;
@@ -22,7 +22,8 @@ setUpAndTearDown(
 type Received = { id?: number; method?: string }[];
 type TestWindow = Window & { __hostRef?: WeakRef<Element>; __moved?: Element };
 
-const settle = () => page.evaluate(() => new Promise(r => setTimeout(r, 50)));
+/** The mutation observers have run, and what they put off to a frame. */
+const settle = () => drawn(page);
 
 /** Opens the zero-config page and waits for its frontend to have enabled Page. */
 async function openWithProbe(): Promise<void> {
@@ -42,7 +43,7 @@ const framesAttached = () =>
     return (received ?? []).filter(m => m.method === 'Page.frameAttached').length;
   });
 
-/** Inserts a custom element with an open shadow root, removes it, and tells whether it survives GC. */
+/** Inserts a custom element with an open shadow root, removes it, and tells whether it survives GC (tried for 3 s: a leak is for good). */
 async function hostSurvives(): Promise<boolean> {
   await page.evaluate(() => {
     customElements.define(
@@ -64,9 +65,16 @@ async function hostSurvives(): Promise<boolean> {
   });
   await settle();
   const session = await page.createCDPSession();
-  for (let i = 0; i < 3; i++) await session.send('HeapProfiler.collectGarbage');
-  await session.detach();
-  return page.evaluate(() => (window as TestWindow).__hostRef?.deref() !== undefined);
+  try {
+    for (const start = Date.now(); ;) {
+      for (let i = 0; i < 3; i++) await session.send('HeapProfiler.collectGarbage');
+      const survives = await page.evaluate(() => (window as TestWindow).__hostRef?.deref() !== undefined);
+      if (!survives || Date.now() - start > 3000) return survives;
+      await new Promise(r => setTimeout(r, 100));
+    }
+  } finally {
+    await session.detach();
+  }
 }
 
 test('without the probe, a removed shadow host is collected (the measure works)', async () => {
