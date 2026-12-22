@@ -50,7 +50,9 @@ export class RawCdp {
   readonly log: Recorded[] = [];
   #ws: WebSocket;
   #nextId = 1;
-  #pending = new Map<number, (reply: Reply) => void>();
+  #pending = new Map<number, { sessionId: string; reply(reply: Reply): void }>();
+  /** The session each attached session was attached on. */
+  #parents = new Map<string, string>();
 
   private constructor(ws: WebSocket) {
     this.#ws = ws;
@@ -59,12 +61,35 @@ export class RawCdp {
         String(e.data)
       );
       if (msg.id !== undefined) {
-        this.#pending.get(msg.id)?.(msg as Reply);
+        this.#pending.get(msg.id)?.reply(msg as Reply);
         this.#pending.delete(msg.id);
       } else if (msg.method) {
-        this.log.push({ sessionId: msg.sessionId ?? '', method: msg.method, params: msg.params ?? {} });
+        const params = msg.params ?? {};
+        this.log.push({ sessionId: msg.sessionId ?? '', method: msg.method, params });
+        const target = String(params['sessionId']);
+        if (msg.method === 'Target.attachedToTarget') this.#parents.set(target, msg.sessionId ?? '');
+        if (msg.method === 'Target.detachedFromTarget') this.#detached(target);
       }
     });
+  }
+
+  /** The sessions attached now. */
+  sessions(): string[] {
+    return [...this.#parents.keys()];
+  }
+
+  /**
+   * Forgets a session, and those attached on it (Chrome does not report theirs in every case), and
+   * fails the commands they had not answered, which Chrome drops without a reply.
+   */
+  #detached(sessionId: string): void {
+    this.#parents.delete(sessionId);
+    for (const [id, pending] of this.#pending) {
+      if (pending.sessionId !== sessionId) continue;
+      this.#pending.delete(id);
+      pending.reply({ id, error: { message: 'the session was detached' } });
+    }
+    for (const [child, parent] of this.#parents) if (parent === sessionId) this.#detached(child);
   }
 
   static async connect(env: Env): Promise<RawCdp> {
@@ -80,10 +105,13 @@ export class RawCdp {
     const id = this.#nextId++;
     this.#ws.send(JSON.stringify({ id, method, params: params ?? {}, ...(sessionId ? { sessionId } : {}) }));
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, reply => {
-        if (reply.error) reject(new Error(`${method}: ${reply.error.message}`));
-        // The reply is what the protocol says this method returns.
-        else resolve(reply.result as Commands[M]['returnType']);
+      this.#pending.set(id, {
+        sessionId,
+        reply: reply => {
+          if (reply.error) reject(new Error(`${method}: ${reply.error.message}`));
+          // The reply is what the protocol says this method returns.
+          else resolve(reply.result as Commands[M]['returnType']);
+        },
       });
     });
   }
@@ -105,17 +133,135 @@ export class RawCdp {
     }
   }
 
-  /** Waits until no event has arrived for `quiet` ms. */
-  async settle(quiet = 300): Promise<void> {
-    let seen = -1;
-    while (seen !== this.log.length) {
-      seen = this.log.length;
-      await new Promise(r => setTimeout(r, quiet));
-    }
-  }
-
   close(): void {
     this.#ws.close();
+  }
+}
+
+const str = (value: unknown, name: string): string => {
+  const found: unknown = typeof value === 'object' && value !== null ? Reflect.get(value, name) : undefined;
+  return typeof found === 'string' ? found : '';
+};
+
+/**
+ * What a client's events say is still under way, or undefined: a frame loading or about to
+ * navigate, a frame leaving, or a request not finished.
+ */
+export function underWay(log: Recorded[]): string | undefined {
+  /** What each frame is waited for, by its id. */
+  const frames = new Map<string, string>();
+  /** The requests not finished. */
+  const requests = new Map<string, { sessionId: string; frameId: string; loaderId: string; what: string }>();
+  /** The targets attached, by session. */
+  const targets = new Map<string, string>();
+  /** The frames each session has, and the parent of each frame. */
+  const held = new Map<string, Set<string>>();
+  const parents = new Map<string, string>();
+  const removed = new Set<string>();
+  const gone = (frameId: string) => {
+    frames.delete(frameId);
+    for (const [id, r] of requests) if (r.frameId === frameId) requests.delete(id);
+    for (const [child, parent] of parents) {
+      if (parent !== frameId) continue;
+      parents.delete(child);
+      gone(child);
+    }
+  };
+  for (const { sessionId, method, params } of log) {
+    const frameId = str(params, 'frameId');
+    const requestId = str(params, 'requestId');
+    const own = held.get(sessionId) ?? new Set();
+    held.set(sessionId, own);
+    switch (method) {
+      case 'Page.frameAttached':
+        own.add(frameId);
+        removed.delete(frameId);
+        parents.set(frameId, str(params, 'parentFrameId'));
+        break;
+      case 'Page.frameScheduledNavigation':
+      case 'Page.frameRequestedNavigation':
+      case 'Page.frameStartedNavigating':
+      case 'Page.frameStartedLoading':
+        // Not one within the document, which loads nothing.
+        if (!/samedocument/i.test(str(params, 'navigationType'))) frames.set(frameId, `frame ${frameId} to load`);
+        break;
+      case 'Page.navigatedWithinDocument':
+      case 'Page.frameStoppedLoading':
+        frames.delete(frameId);
+        break;
+      case 'Page.frameSubtreeWillBeDetached':
+        frames.set(frameId, `frame ${frameId} to be detached`);
+        break;
+      case 'Page.frameDetached':
+        own.delete(frameId);
+        // Swapped out, it goes on in a target of its own.
+        if (params['reason'] !== 'swap') {
+          removed.add(frameId);
+          gone(frameId);
+        }
+        break;
+      case 'Page.frameNavigated': {
+        // The document before is gone, and its requests with it.
+        const [id, loaderId] = [str(params['frame'], 'id'), str(params['frame'], 'loaderId')];
+        for (const [key, r] of requests) if (r.frameId === id && r.loaderId !== loaderId) requests.delete(key);
+        break;
+      }
+      case 'Target.attachedToTarget':
+        targets.set(str(params, 'sessionId'), str(params['targetInfo'], 'targetId'));
+        break;
+      case 'Target.detachedFromTarget': {
+        const session = str(params, 'sessionId');
+        targets.delete(session);
+        for (const [id, r] of requests) if (r.sessionId === session) requests.delete(id);
+        break;
+      }
+      case 'Network.requestWillBeSent': {
+        const url = str(params['request'], 'url');
+        requests.set(requestId, { sessionId, frameId, loaderId: str(params, 'loaderId'), what: `${url} to finish` });
+        break;
+      }
+      case 'Network.loadingFinished':
+      case 'Network.loadingFailed':
+        requests.delete(requestId);
+        break;
+    }
+  }
+  const [frame] = frames.values();
+  if (frame) return frame;
+  for (const [sessionId, frames] of held)
+    for (const [session, targetId] of targets)
+      if (session !== sessionId && frames.has(targetId)) return `frame ${targetId} to be swapped out for its target`;
+  for (const targetId of targets.values()) if (removed.has(targetId)) return `the target of frame ${targetId} to go`;
+  const [request] = requests.values();
+  return request?.what;
+}
+
+/**
+ * Waits until nothing is under way (`underWay`, `more`), and `fence`, a round trip on everything
+ * events come through, brings no more of them. Fails after `timeout`, saying what was awaited.
+ */
+export async function settle(
+  events: () => Promise<Recorded[]>,
+  fence: () => Promise<unknown>,
+  more: () => string | undefined | Promise<string | undefined> = () => undefined,
+  timeout = 15_000
+): Promise<void> {
+  let seen = -1;
+  for (const start = Date.now(); ;) {
+    await fence();
+    const log = await events();
+    const awaited = (await more()) ?? underWay(log) ?? (log.length === seen ? undefined : 'the events to end');
+    if (awaited === undefined) return;
+    if (Date.now() - start > timeout)
+      throw new Error(
+        `timed out waiting for ${awaited}; last events: ${log
+          .slice(-5)
+          .map(e => e.method)
+          .join(', ')}`
+      );
+    // More is coming, unless it is only to be seen that no more is.
+    if (log.length === seen) await new Promise(r => setTimeout(r, 20));
+    seen = log.length;
   }
 }
 
@@ -180,7 +326,10 @@ export class OopifPage {
     const poll = setInterval(() => {
       for (; handled < this.cdp.log.length; handled++) {
         const e = this.cdp.log[handled];
-        if (e?.method === 'Target.attachedToTarget' && e.sessionId === sessionId) void onAttach(e).catch(() => {});
+        if (e?.method === 'Target.attachedToTarget' && e.sessionId === sessionId)
+          void onAttach(e)
+            .catch(() => {})
+            .finally(() => this.#setUp.add(String(e.params['sessionId'])));
       }
     }, 5);
     this.#polls.push(poll);
@@ -192,6 +341,30 @@ export class OopifPage {
   }
 
   #polls: ReturnType<typeof setInterval>[] = [];
+  /** The child sessions set up and resumed (or that failed to be). */
+  #setUp = new Set<string>();
+
+  /**
+   * Waits until nothing is under way any more: every target attached is set up, what the log says
+   * has begun has ended (`underWay`), and a command answered by each session brings no more events.
+   */
+  settle(): Promise<void> {
+    return settle(
+      async () => this.cdp.log,
+      async () => {
+        // A session detached meanwhile has nothing more to say.
+        const fence = (sessionId: string) =>
+          this.cdp.send('Runtime.evaluate', { expression: '0' }, sessionId).catch(() => {});
+        await Promise.all(this.cdp.sessions().map(fence));
+        await this.cdp.send('Browser.getVersion');
+      },
+      () => {
+        const children = this.cdp.sessions().filter(s => s !== this.sessionId);
+        const left = children.filter(s => !this.#setUp.has(s));
+        return left.length ? `the setup of ${left.length} child session(s)` : undefined;
+      }
+    );
+  }
 
   /**
    * The latest child session whose target's URL contains `part`. A child target is attached
@@ -302,10 +475,10 @@ export async function chromeSequence(
   const page = await OopifPage.open(env, fixtureUrl(env, 'oopif/oopif-parent.html'));
   try {
     await page.child(THIRD_HOST);
-    await page.cdp.settle();
+    await page.settle();
     const from = page.cdp.log.length;
     await act(page);
-    await page.cdp.settle();
+    await page.settle();
     const all = compact(page, page.cdp.log, match);
     const setup = compact(page, page.cdp.log.slice(0, from), match);
     return { setup, steps: all.slice(setup.length) };

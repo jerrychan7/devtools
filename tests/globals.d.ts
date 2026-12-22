@@ -92,8 +92,12 @@ declare global {
       /** What the overlay's drawing layer dispatched to Chrome's overlay code last (domains/overlay/drawing.ts). */
       overlay: { drawnCalls: () => [name: string, argument: unknown][]; screenshotReady: () => boolean };
     };
+    /** The commands the real frontend sent, those unanswered, and the last fence (tests/support/real-frontend.ts). */
+    __commands?: { sent: string[]; pending: Map<number, string>; fence: number };
     /** The links frame-links.test.ts has seen, and how many of them have closed. */
     __links?: { frameId: string; closed: boolean }[];
+    /** Whether the page answers the echo messages of frame-links.test.ts. */
+    __echoes?: boolean;
     /** The layouts asked of embeds (getClientRects) since a test started counting. */
     __rects?: number;
     /** A flatten client of the page's agent: its events, and its commands' replies (oopif.conformance.test.ts). */
@@ -101,6 +105,8 @@ declare global {
       log: Record<string, unknown>[];
       send(method: string, params?: object, sessionId?: string): Promise<Record<string, unknown>>;
     };
+    /** That client's setting up of each target it was attached to, in order (oopif-sides.ts). */
+    __setUps?: Promise<void>[];
     /** Flatten clients of the page's agent, each a session of its own (target-clients.conformance.test.ts). */
     __clients?: {
       log: Record<string, unknown>[];

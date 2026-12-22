@@ -5,8 +5,8 @@
 // the page's target, with no child target: so does the merge. In the style of oopif-sides.ts.
 import type { Page } from 'puppeteer-core';
 import type { Env } from '../../../../tests/support/browser.ts';
-import { FRONTEND_ENABLES, fixtureUrl, OopifPage } from './oopif.ts';
-import { get, type Received } from './oopif-sides.ts';
+import { FRONTEND_ENABLES, fixtureUrl, OopifPage, settle } from './oopif.ts';
+import { get, oursFence, type Received } from './oopif-sides.ts';
 
 export { get, type Received };
 
@@ -56,7 +56,7 @@ export function mergedUrl(
 /** Chrome, through OopifPage: the page's session set up as the frontend does, auto-attach on. */
 export async function chromeSide(env: Env, { child, viewport, zoom }: MergedOptions = {}): Promise<MergedSide> {
   const page = await OopifPage.open(env, mergedUrl(env, { child, zoom }), { viewport });
-  await page.cdp.settle();
+  await page.settle();
   return {
     send: (method, params = {}) =>
       // Any method: the comparison reads the replies loosely.
@@ -121,11 +121,22 @@ export async function oursSide(env: Env, { child, viewport, zoom }: MergedOption
     }));
   for (const method of FRONTEND_ENABLES) await send(method);
   await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-  // Settled: no event for a while.
-  for (let seen = -1, now = 0; seen !== now; await new Promise(r => setTimeout(r, 300))) {
-    seen = now;
-    now = (await events()).length;
-  }
+  await settle(
+    events,
+    () => oursFence(page),
+    async () => {
+      // The merged iframe's agent answers on its own: its context comes last of what Runtime.enable brings.
+      const tree = get(await send('Page.getFrameTree'), 'frameTree');
+      const children = get(tree, 'childFrames');
+      if (!Array.isArray(children)) return "the iframe in the page's frame tree";
+      const contexts = (await events())
+        .filter(e => e.method === 'Runtime.executionContextCreated')
+        .map(e => get(get(e.params['context'], 'auxData'), 'frameId'));
+      return children.every(c => contexts.includes(get(get(c, 'frame'), 'id')))
+        ? undefined
+        : "the iframe's execution context";
+    }
+  );
   return {
     send,
     events,

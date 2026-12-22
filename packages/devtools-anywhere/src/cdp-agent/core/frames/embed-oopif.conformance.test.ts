@@ -42,6 +42,9 @@ async function open(query: Record<string, string>, file = 'frames/child-windows.
   return OopifPage.open(env, url.href);
 }
 
+/** Two frames drawn: Chrome updates what an embed shows as it updates the layout. */
+const DRAWN = 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))';
+
 /** The value of `expression` in the page's main frame. */
 async function value(page: OopifPage, expression: string, sessionId = page.sessionId): Promise<unknown> {
   const { result, exceptionDetails } = await page.cdp.send(
@@ -60,7 +63,7 @@ async function hellos(page: OopifPage, count: number): Promise<Hello[]> {
     if (Date.now() - start > 10_000) throw new Error(`fewer than ${count} hellos`);
     await new Promise(r => setTimeout(r, 50));
   }
-  await page.cdp.settle(500);
+  await page.settle();
   return (await value(page, 'hellos')) as Hello[];
 }
 
@@ -107,7 +110,7 @@ test('chrome: a cross-origin <embed> of a page is a child target, as a cross-ori
   const page = await OopifPage.open(env, linkedUrl(env, { owner: 'embed' }));
   try {
     await page.child('frame-link-child');
-    await page.cdp.settle();
+    await page.settle();
     const root = page.sessionId;
     const log = page.cdp.log.filter(e => e.sessionId === root);
     const attachedAt = log.findIndex(e => e.method === 'Target.attachedToTarget');
@@ -233,8 +236,8 @@ for (const [kind, length, targets] of [
       await hellos(page, ['html', 'fallback', 'svghtml'].includes(kind) ? 1 : 0);
       if (kind === 'pdf') await page.child('blank.pdf');
       if (kind === 'svg') await page.child('shape.svg');
-      await new Promise(r => setTimeout(r, 500));
-      await page.cdp.settle(500);
+      await value(page, DRAWN);
+      await page.settle();
       assert.equal(await value(page, 'window.length'), length);
       const attached = await childTargets(page);
       assert.deepEqual(
@@ -275,8 +278,8 @@ for (const change of [
       assert.equal(before.length, 1);
       assert.ok(before.frameId);
       await value(page, change);
-      await new Promise(r => setTimeout(r, 500));
-      await page.cdp.settle(500);
+      await value(page, DRAWN);
+      await page.settle();
       assert.deepEqual(await shape(), before);
     } finally {
       page.close();
