@@ -18,6 +18,8 @@ interface Tracked {
   seen: number;
   /** The start time last reported. */
   start: number | null;
+  /** The timing (`timingOf`) before `setTiming` changed it, until the next look compares them. */
+  timing: string | null;
   /** Frames to wait before reporting a seek's new start time (see `seekAnimations`). */
   hold: number;
   /**
@@ -283,14 +285,25 @@ function timelineOf(ctx: Context, animation: Animation): Protocol.Animation.View
 }
 
 /**
- * What `animationUpdated` follows: Chrome sends it when an animation gets a new start time (the page
- * finishing it, or playing it again once finished, or the domain seeking it while it runs), not
- * when the page pauses it, nor for the domain's other commands. Null while paused or pending,
- * which is no update.
+ * The start time `animationUpdated` follows. Chrome (`InspectorAnimationAgent::AnimationUpdated`)
+ * sends an update when a running or finished animation has another start time or timing than last
+ * seen, whoever changed it: a new start time comes from the page finishing it, or playing it again
+ * once finished, and of the domain's commands from `seekAnimations` while it runs and `setPaused`
+ * playing it again; a new timing from `setTiming` (see `timingOf`). Pausing, releasing and
+ * `setPlaybackRate` bring none. Null while paused or pending, which is no update.
  */
 function startOf(animation: Animation): number | null {
   const { startTime } = animation;
   return typeof startTime === 'number' ? startTime : null;
+}
+
+/**
+ * What `setTiming` sets, as reported (a scroll-driven animation's in percent of its timeline):
+ * Chrome compares it with the last, and sends no update when it is the same.
+ */
+function timingOf(animation: Animation): string {
+  const timing = animation.effect?.getComputedTiming();
+  return `${numberOf(timing?.duration) ?? 0} ${numberOf(timing?.delay) ?? 0}`;
 }
 
 /** Whether it is paused (pending a pause too) or idle, the states Chrome reports with a cancel. */
@@ -492,6 +505,7 @@ export function registerAnimation(ctx: Context) {
       rate: owed.get(animation)?.own ?? rateOf(animation),
       seen: 0,
       start: null,
+      timing: null,
       hold: 0,
       // Chrome reports a cancel on the change to idle or paused: one made idle (`new Animation()`)
       // never had it, nor one already paused when first seen.
@@ -538,42 +552,48 @@ export function registerAnimation(ctx: Context) {
     return changed;
   };
 
-  /** Reports what the page changed: the start (Chrome's `animationStarted`), the start time, the rate. */
-  /** Whether an update was sent. */
-  const check = (t: Tracked): boolean => {
+  /**
+   * Reports what changed: the start (Chrome's `animationStarted`), the start time, the rate, and the
+   * timing `setTiming` set, in one update for all of them.
+   */
+  const check = (t: Tracked) => {
     const { animation } = t;
     const rated = syncRate(t);
-    if (t.released) return false;
+    if (t.released) return;
     if (!t.started) {
       // Chrome announces no start of one paused before it started (measured).
-      if (animation.pending || pausedOrIdle(animation)) return false;
+      if (animation.pending || pausedOrIdle(animation)) return;
       t.started = true;
       t.start = startOf(animation);
+      t.timing = null;
       session.emit('Animation.animationStarted', { animation: describe(t) });
       // A rate the page set while it was pending, taken over from a disable (see `owed`): Chrome
       // reports it with an update after the start. One the page set before the start otherwise
       // (`playbackRate = 2` right after `animate()`) is in the start alone (measured).
-      const update = rated && t.owing;
-      if (update) session.emit('Animation.animationUpdated', { animation: describe(t) });
-      return update;
+      if (rated && t.owing) session.emit('Animation.animationUpdated', { animation: describe(t) });
+      return;
     }
     if (t.hold > 0) {
       t.hold--;
-      return false;
+      return;
     }
     // A paused one's start time is the pause's doing (or the page's in the task that paused it),
     // which Chrome reports with the cancel alone (measured); so is a rate the page sets while it is
     // paused (measured, with `playbackRate` and `updatePlaybackRate()`): the rate is taken above,
     // and reported with the update when it plays again, as in Chrome. A scroll-driven one paused is
-    // reported with a cancel as well (measured).
-    if (animation.playState === 'paused') return false;
+    // reported with a cancel as well (measured). A timing set while it is paused, pending or idle
+    // waits for it to run too, as in Chrome.
+    if (animation.playState === 'paused') return;
     const start = startOf(animation);
-    if ((start !== null && start !== t.start) || rated) {
+    let timed = false;
+    if (t.timing !== null && !animation.pending && animation.playState !== 'idle') {
+      timed = timingOf(animation) !== t.timing;
+      t.timing = null;
+    }
+    if ((start !== null && start !== t.start) || rated || timed) {
       t.start = start ?? t.start;
       session.emit('Animation.animationUpdated', { animation: describe(t) });
-      return true;
     }
-    return false;
   };
 
   /**
@@ -624,11 +644,10 @@ export function registerAnimation(ctx: Context) {
    * left pending is not known yet: Chrome reports it once it is, and so does the next frame here.
    */
   const quietly = (t: Tracked, change: () => void) => {
-    const updated = check(t);
+    check(t);
     change();
     t.start = startOf(t.animation) ?? t.start;
     t.seen = rateOf(t.animation);
-    return updated;
   };
 
   const setRate = (value: number) => {
@@ -757,11 +776,12 @@ export function registerAnimation(ctx: Context) {
     },
     setTiming: ({ animationId, duration, delay }: Protocol.Animation.SetTimingRequest) => {
       const t = find(animationId);
-      const updated = quietly(t, () => t.animation.effect?.updateTiming({ duration, delay }));
-      // Chrome reports a scroll-driven one with an update, its timing back in percent (measured),
-      // and one only when the page changed its rate in that frame too (measured): the page's
-      // change, reported first, stands for it.
-      if (!updated && scrollDriven(t.animation)) session.emit('Animation.animationUpdated', { animation: describe(t) });
+      // Not quietly: Chrome reports a new timing with `animationUpdated`, sent 50ms after the frame
+      // that takes it, with what the page changed meanwhile in it (measured: one update when this
+      // comes right after the page's change, two 100ms after). Here the next frame's look reports it,
+      // with what the page changed in this one.
+      t.timing ??= timingOf(t.animation);
+      t.animation.effect?.updateTiming({ duration, delay });
       wake(t);
     },
     releaseAnimations: ({ animations }: Protocol.Animation.ReleaseAnimationsRequest) => {
