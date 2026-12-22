@@ -278,7 +278,17 @@ test('a tab of another site does not', async () => {
 const pageFrame = (page: Page): Frame =>
   page.frames().find(f => f !== page.mainFrame() && f.url().includes('/tests/e2e/pages/')) ?? page.mainFrame();
 
-/** What a tab of the same origin the page opens sees of its time zone: at once (its first script), then live. */
+/** A target the remote server lists. */
+interface Listed {
+  id: string;
+  url: string;
+  webSocketDebuggerUrl: string;
+}
+
+/**
+ * What a tab of the same origin the page opens sees of its time zone: at once (its first script), then live, with
+ * the opener's own; then both again once the tab has reloaded.
+ */
 async function openedInShell(ours: boolean, tag: string) {
   assert.ok(env && remote);
   const at = new URL(remote.url).origin;
@@ -287,16 +297,21 @@ async function openedInShell(ours: boolean, tag: string) {
     ours
       ? `${base}/tests/e2e/pages/inspect/remote-page.html?local&panel&reload-settings&${t}&remote=${encodeURIComponent(at + '/')}`
       : `${base}/tests/e2e/pages/probe/first-script.html?reload-settings&${t}`;
+  /** The remote server's targets of this test, once `ready`. */
+  const targets = (ready: (all: Listed[]) => boolean) =>
+    waitFor(async () => {
+      const list: Listed[] = await (await fetch(`${at}/json/list`)).json();
+      const own = list.filter(t => t.url.includes(tag));
+      return ready(own) ? own : null;
+    });
   const page = await env.browser.newPage();
   await page.goto(url(tag));
   let send: (method: string, params: object) => Promise<unknown>;
   let close: () => unknown;
   if (ours) {
     await page.waitForFunction(() => !!document.querySelector('#devtools-anywhere-page'));
-    const listed = await waitFor(async () => {
-      const list: { url: string; webSocketDebuggerUrl: string }[] = await (await fetch(`${at}/json/list`)).json();
-      return list.find(t => t.url.includes(tag));
-    });
+    const [listed] = await targets(own => own.length > 0);
+    assert.ok(listed);
     const client = await Client.connect(listed.webSocketDebuggerUrl);
     await waitFor(
       async () => !JSON.stringify(await client.call('Runtime.evaluate', { expression: '1' })).includes('"error"')
@@ -324,19 +339,33 @@ async function openedInShell(ours: boolean, tag: string) {
   const first = await (
     await frame()
   ).evaluate(() => (window as unknown as { __first: { timeZone: string } }).__first.timeZone);
-  await send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Berlin' });
-  await waitFor(async () => (await zone(await frame())) === 'Europe/Berlin' || null, 5000).catch(() => {});
-  const live = await zone(await frame());
+  /** The tab's target, one of its own as in Chrome: the opener's stays the opener's. */
+  const ownTarget = async () => {
+    const opened = (t: { url: string }) => t.url.includes(`${tag}-opened`);
+    const own = await targets(all => all.some(opened) && all.some(t => !opened(t)));
+    return own.find(opened)?.id;
+  };
+  const target = ours && (await ownTarget());
+  // Shared, not told by message: there once the command is answered, as in Chrome.
+  const both = async (timezoneId: string) => {
+    await send('Emulation.setTimezoneOverride', { timezoneId });
+    return [await zone(await frame()), await zone(pageFrame(page))];
+  };
+  const live = await both('Europe/Berlin');
+  await tab.reload();
+  await frame();
+  if (ours) assert.equal(await ownTarget(), target, 'the reloaded tab keeps its target');
+  const reloaded = await both('Europe/Paris');
   await send('Emulation.setTimezoneOverride', { timezoneId: '' });
   await tab.close();
   await close();
   await page.close();
-  return [first, live];
+  return [first, live, reloaded];
 }
 
 test('in shell mode, a tab the page opens of its origin has its time zone at once and live, as in Chrome', async () => {
   const chrome = await openedInShell(false, 'shell-chrome');
-  assert.deepEqual(chrome, ['Asia/Tokyo', 'Europe/Berlin']);
+  assert.deepEqual(chrome, ['Asia/Tokyo', ['Europe/Berlin', 'Europe/Berlin'], ['Europe/Paris', 'Europe/Paris']]);
   assert.deepEqual(await openedInShell(true, 'shell-ours'), chrome);
 });
 

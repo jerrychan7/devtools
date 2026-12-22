@@ -1,4 +1,5 @@
 import { LOADER_ID, frames, installProbe, type CdpSession } from './cdp-agent';
+import { isShellPage } from './cdp-agent/probe';
 import {
   ATTACH_METHOD,
   DETACH_METHOD,
@@ -26,11 +27,16 @@ function newId() {
 /**
  * Whether this document is the first of a tab another page opened with an opener (window.open()): its
  * sessionStorage is a copy of the opener's, whose target id is the opener's, while Chrome makes it a
- * target of its own.
+ * target of its own. In shell mode the page is in the shell's iframe, and the opener is the shell's: a
+ * reload of the tab makes the iframe anew, so the shell's own load must be the tab's first too.
  */
 function openedTab(): boolean {
-  const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-  return window.opener !== null && history.length === 1 && navigation?.type === 'navigate';
+  const tab = isShellPage() && top ? top : window;
+  const loadedFirst = (w: Window) => {
+    const [load] = w.performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
+    return load?.type === 'navigate';
+  };
+  return tab.opener !== null && history.length === 1 && loadedFirst(window) && loadedFirst(tab);
 }
 
 function targetId(fresh = false) {
