@@ -3,6 +3,7 @@
 // from the container's snap data as SnapCoordinator computes it (snap_coordinator.cc).
 import type { Protocol } from 'devtools-protocol';
 import { frameToTop, zoomOf } from '../../../core/frames/geometry';
+import { platformOf } from '../../../core/platform';
 import { isElement, isHtml, isShadowRoot, realmOf, styleOf } from '../../../core/realm';
 import { borderBoxToTop } from '../../dom/dom';
 import { rectPath, rgba, type PathCommands } from './common';
@@ -258,8 +259,8 @@ const styledScrollbar = (el: Element, side: 'width' | 'height') => parseFloat(st
  * The room the scrollbars and their gutters take across and down, in the container's local
  * lengths (the viewport's pixels for the root): see {@link thickness}. Its hint along each side: a
  * styled scrollbar's thickness, unless scrollbar-width or scrollbar-color, which Chrome prefers,
- * are set; else a classic scrollbar's: 11 for a thin one, the viewport's where it shows an
- * unstyled one, or 15 (Chrome 159's on macOS, at any zoom).
+ * are set; else a classic scrollbar's: a thin one's (11 on macOS, 10 on Linux), the viewport's
+ * where it shows an unstyled one, or 15 (Chrome 159's, at any zoom).
  */
 function scrollbarSpace(el: Element, padding: Rect, isRoot: boolean) {
   const zoom = isRoot ? 1 : zoomOf(el);
@@ -269,7 +270,9 @@ function scrollbarSpace(el: Element, padding: Rect, isRoot: boolean) {
   const viewport = realmOf(el).innerWidth - root.clientWidth;
   const classic =
     s.scrollbarWidth === 'thin'
-      ? 11
+      ? platformOf(realmOf(el)) === 'linux'
+        ? 10
+        : 11
       : viewport > 0 && zoomOf(root) === 1 && isNaN(styledScrollbar(root, 'width'))
         ? viewport
         : 15;
