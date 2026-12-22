@@ -144,17 +144,19 @@ test('chrome: a cross-origin <embed> of a page is a child target, as a cross-ori
   }
 });
 
-// The order of window[i] is that of the child targets, which is not the document's but depends on
-// how the elements were inserted: iframes first when the parser or one script inserts them all, as
-// Chrome makes frames for objects and embeds later; among those, the order varies from run to run
-// when one script inserts them, so only the iframes leading is pinned there.
+// The order of window[i] is that in which Chrome made the frames (Page.frameAttached), which is not the
+// document's but depends on how the elements were inserted. An iframe gets its frame as it is inserted;
+// objects and embeds get theirs after the next layout, those it laid out in no set order (Chrome 159
+// keeps them in a hash set: LocalFrameView::part_update_set_). So the iframes come first when the parser
+// (before any layout) or one script inserts them all, and only their order is pinned there. The child
+// targets come in another order, that in which the documents' responses do.
 for (const [mode, order] of [
-  ['parser', ['i1', 'i2', 'o1', 'e0', 'e1']],
+  ['parser', null],
   ['task', null],
   // One per task: the order they are inserted in, here the document's.
   ['tasks', ['e0', 'i1', 'o1', 'e1', 'i2']],
 ] as const) {
-  test(`chrome: window[i] holds cross-origin embeds, in the order their targets come, inserted by ${mode} (Q4)`, async () => {
+  test(`chrome: window[i] holds cross-origin embeds, in the order their frames are made, inserted by ${mode} (Q4)`, async () => {
     // In document order: e0 (embed), i1 (iframe), o1 (object), e1 (embed), i2 (iframe).
     const page = await (mode === 'parser'
       ? open({}, 'frames/child-windows-parsed.html')
@@ -166,8 +168,12 @@ for (const [mode, order] of [
       assert.ok(heard.every(h => h.index >= 0));
       const byIndex = [...new Map(heard.map(h => [h.index, h.n])).entries()].sort(([a], [b]) => a - b);
       const windows = byIndex.map(([, n]) => n);
+      // Each is a child target, whose id is its frame's.
+      const names = new Map((await childTargets(page)).map(t => [t.targetId, t.n]));
+      assert.equal(names.size, 5);
+      const made = page.cdp.events('Page.frameAttached', page.sessionId);
       assert.deepEqual(
-        (await childTargets(page)).map(t => t.n),
+        made.map(e => names.get(String(e.params['frameId']))),
         windows
       );
       if (order) assert.deepEqual(windows, order);
