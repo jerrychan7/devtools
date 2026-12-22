@@ -258,19 +258,27 @@ describe('Animation, beyond getAnimations()', () => {
       const id = (await until(async () => (await side.events('Animation.animationStarted'))[0], 'the start')).animation
         .id;
       await side.clear();
-      await t.page.evaluate(() => {
+      const moved = await t.page.evaluate(() => {
         const animation = Reflect.get(window, '__moved') as Animation;
-        animation.startTime = Number(animation.startTime) - 1000;
+        return Number((animation.startTime = Number(animation.startTime) - 1000));
       });
       await side.send('Animation.setTiming', { animationId: id, duration: 20000, delay: 0 });
       await fence(t, side);
-      return (await side.events('Animation.animationUpdated')).filter(e => !e.animation.name.startsWith('fence'))
-        .length;
+      return (await side.events('Animation.animationUpdated'))
+        .filter(e => !e.animation.name.startsWith('fence'))
+        .map(({ animation }) => ({
+          moved: Math.abs(animation.startTime - moved) < 1,
+          duration: animation.source?.duration,
+        }));
     });
-    // Only that the result matches Chrome's: the two changes may fall in different frames here, so
-    // this passes without the fix too. The test below puts them in one frame, on our side only.
-    assert.equal(chrome, 1);
-    assert.equal(ours, chrome);
+    // Chrome sends an update 50ms after a change, with the changes made meanwhile in it: one for
+    // both, or, when setTiming came later than that, one for each. Either way the first has the
+    // page's change.
+    const last = { moved: true, duration: 20000 };
+    assert.deepEqual(chrome, chrome.length === 1 ? [last] : [{ moved: true, duration: 10000 }, last]);
+    // Ours reports the page's change alone, before the panel's. The two may fall in different frames
+    // here, so this passes without the fix too: the test below puts them in one frame.
+    assert.deepEqual(ours, [{ moved: true, duration: 10000 }]);
   });
 
   test("the page's change to a start time in the panel's frame is reported (ours, one frame)", async () => {
