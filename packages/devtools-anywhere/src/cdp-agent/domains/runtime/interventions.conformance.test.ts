@@ -2,6 +2,7 @@ import { before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 setUpAndTearDown(
@@ -43,9 +44,27 @@ describe('Log interventions', () => {
       script.textContent = ${JSON.stringify(PASSIVE_WHEEL)};
       document.body.append(script);
     })()`);
+    await t.page.evaluate(() =>
+      new ReportingObserver(
+        reports =>
+          Reflect.set(
+            window,
+            '__interventions',
+            reports.map(r => r.type)
+          ),
+        {
+          types: ['intervention'],
+        }
+      ).observe()
+    );
     await t.page.mouse.move(50, 50);
     await t.page.mouse.wheel({ deltaY: 100 });
-    await new Promise(r => setTimeout(r, 300));
+    // Enabled once the page itself has been told of it: it came before.
+    await until(
+      () => t.page.evaluate(() => Reflect.get(window, '__interventions')),
+      types => Array.isArray(types),
+      "the page's own report of the intervention"
+    );
     for (const side of [t.chrome, t.ours]) await side.send('Log.enable');
     const chrome = await interventions(t.chrome, 1);
     const ours = await interventions(t.ours, 1);
@@ -75,10 +94,12 @@ describe('Log interventions', () => {
       await side.clear();
       await side.send('Log.enable');
     }
-    await new Promise(r => setTimeout(r, 300));
-    const of = async (side: Side) =>
-      (await side.events('Log.entryAdded')).filter(e => e.entry.source === 'intervention').length;
-    assert.equal(await of(t.ours), await of(t.chrome));
-    assert.equal(await of(t.ours), 0);
+    // A new one: any sent again on enable came before it.
+    await t.page.mouse.move(100, 100);
+    await t.page.mouse.wheel({ deltaY: 100 });
+    const chrome = await interventions(t.chrome, 1);
+    const ours = await interventions(t.ours, 1);
+    assert.equal(chrome.length, 1);
+    assert.deepEqual(ours, chrome);
   });
 });

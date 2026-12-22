@@ -27,7 +27,7 @@ setUpAndTearDown(
           const s = document.createElement('script');
           s.src = src;
           // The script throws from a timer once it has run.
-          s.onload = () => setTimeout(resolve, 50);
+          addEventListener('error', resolve, { once: true });
           document.head.append(s);
         }),
       SCRIPT

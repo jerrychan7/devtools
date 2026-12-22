@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CDP_BUNDLE, launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 setUpAndTearDown(
@@ -114,7 +115,8 @@ describe('Log.startViolationsReport', () => {
     // The worker notes every fetch event; a cache-only fetch from the page would still be one.
     await t.page.evaluate(async s => {
       await navigator.serviceWorker.register(s + 'sw-fetch-log.js', { scope: s });
-      while (!navigator.serviceWorker.controller) await new Promise(r => setTimeout(r, 50));
+      for (const start = Date.now(); !navigator.serviceWorker.controller; await new Promise(r => setTimeout(r, 50)))
+        if (Date.now() - start > 10000) throw new Error('timed out waiting for the worker to control the page');
     }, scope);
     try {
       await t.page.evaluate(`new Promise(r => {
@@ -148,15 +150,49 @@ describe('Log.startViolationsReport', () => {
   });
 
   test('stopping ends the reports', async () => {
+    // A second session on each side goes on reporting: once it has the slow handler, the stopped one,
+    // which started before it, would have it too.
+    const cdp = await t.page.createCDPSession();
+    const goingOn: { chrome: string[]; ours: string[] } = { chrome: [], ours: [] };
+    cdp.on('Log.entryAdded', ({ entry }) => goingOn.chrome.push(entry.text));
+    await cdp.send('Log.enable');
+    await cdp.send('Log.startViolationsReport', { config: [...CONFIG] });
+    await t.page.evaluate(
+      async config => {
+        const session = window.DevtoolsAnywhere.createCdpSession();
+        const texts: string[] = [];
+        Reflect.set(window, '__goingOn', texts);
+        session.onMessage(m => {
+          const { method, params } = JSON.parse(m);
+          if (method === 'Log.entryAdded') texts.push(params.entry.text);
+        });
+        await session.call('Log.enable');
+        await session.call('Log.startViolationsReport', { config });
+      },
+      [...CONFIG]
+    );
     for (const side of [t.chrome, t.ours]) {
       await side.send('Log.stopViolationsReport');
       await side.clear();
     }
-    await t.page.evaluate(
-      `new Promise(r => setTimeout(() => { const s = Date.now(); while (Date.now() - s < 250); r(); }, 10))`
+    // From a script of the page: long animation frames attribute no time to puppeteer's.
+    await t.page.evaluate(() => {
+      const script = document.createElement('script');
+      script.textContent = 'setTimeout(() => { const s = Date.now(); while (Date.now() - s < 250); }, 10);';
+      document.body.append(script);
+    });
+    await until(
+      async () => {
+        goingOn.ours = await t.page.evaluate(() => Reflect.get(window, '__goingOn'));
+        return goingOn;
+      },
+      ({ chrome, ours }) => [chrome, ours].every(texts => texts.some(text => text.startsWith("'setTimeout'"))),
+      'the sessions that go on to report the handler'
     );
-    await new Promise(r => setTimeout(r, 300));
-    assert.deepEqual(await t.ours.events('Log.entryAdded'), await t.chrome.events('Log.entryAdded'));
+    // Chrome's own: a round trip on the stopped session, after the other's event.
+    await t.chrome.send('Log.enable');
+    assert.deepEqual(await t.chrome.events('Log.entryAdded'), []);
+    assert.deepEqual(await t.ours.events('Log.entryAdded'), []);
   });
 });
 
