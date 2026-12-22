@@ -349,10 +349,14 @@ describe('Animation', () => {
         async () => (await side.events('Animation.animationStarted')).find(e => e.animation.name === 'r3'),
         'r3'
       );
-      /** Each animation's current time in a frame, by id, and that frame's time on the page's clock. */
+      /**
+       * Each animation's current time in a frame, by id, and the time on the page's clock. Not the frame's
+       * own time: Chrome slows that down with the animations.
+       */
       const read = () =>
         t.page.evaluate(async () => {
-          const now = await new Promise<number>(resolve => requestAnimationFrame(resolve));
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          const now = performance.now();
           return { now, times: Object.fromEntries(document.getAnimations().map(a => [a.id, Number(a.currentTime)])) };
         });
       const before = await read();
