@@ -277,6 +277,9 @@ describe('Animation', () => {
       await side.send('Animation.setPaused', { animations: ids, paused: false });
       const resumed = await stateOf(t, name);
       await side.send('Animation.releaseAnimations', { animations: ids });
+      // Chrome reports the resume with an update 50ms after it runs, if not released by then: one
+      // that came before the release is right, and none may come after it (the fence is waited for).
+      await side.clear();
       const releasedError = await side.send('Animation.getCurrentTime', { id: animation.id }).then(
         () => 'none',
         () => 'error'
@@ -308,7 +311,7 @@ describe('Animation', () => {
         releasedError,
         released,
         className: remoteObject.className,
-        // The domain's own changes are no updates.
+        // Since the release.
         updated: (await updatesOf(side, animation.id)).length,
       });
     }
