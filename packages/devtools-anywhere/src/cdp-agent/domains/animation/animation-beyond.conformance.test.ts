@@ -4,7 +4,6 @@ import { openPage } from '../../../../test-support/conformance.ts';
 import {
   EVENTS,
   env,
-  sleep,
   until,
   fence,
   aFramePast,
@@ -203,12 +202,13 @@ describe('Animation, beyond getAnimations()', () => {
         add('ended', { duration: 100 });
         add('long', { duration: 1000, delay: 100, endDelay: 50 });
       });
-      await sleep(400);
       const state = (id: string) =>
         t.page.evaluate(n => {
           const animation = Reflect.get(window, n) as Animation;
           return [animation.playState, Math.round(Number(animation.currentTime))];
         }, `__${id}`);
+      await until(async () => (await side.events('Animation.animationStarted'))[1], 'both starts');
+      await t.page.evaluate(() => (Reflect.get(window, '__ended') as Animation).finished.then(() => undefined));
       // Chrome takes `currentTimes` as seconds (see above): only times past the end compare.
       await side.send('Animation.seekAnimations', { animations: ['1'], currentTimes: [1e6] });
       const ended = await state('ended');
@@ -217,9 +217,12 @@ describe('Animation, beyond getAnimations()', () => {
       // about 1 run in 20 under load): a frame's slack.
       const [playState, time] = await state('long');
       const long = [playState, aFramePast(Number(time), 1150, side === t.chrome)];
-      await t.page.evaluate(() => (Reflect.get(window, '__long') as Animation).pause());
       // Paused for good: one still pending pause takes the time of the frame it is paused in.
-      await sleep(100);
+      await t.page.evaluate(() => {
+        const animation = Reflect.get(window, '__long') as Animation;
+        animation.pause();
+        return animation.ready.then(() => undefined);
+      });
       await side.send('Animation.seekAnimations', { animations: ['2'], currentTimes: [1e6] });
       return { ended, long, paused: await state('long') };
     });
@@ -233,14 +236,23 @@ describe('Animation, beyond getAnimations()', () => {
         const div = document.body.appendChild(document.createElement('div'));
         Reflect.set(window, '__pending', div.animate({ opacity: [0, 1] }, 10000));
       });
-      // Sleeps, not fences: a fence's own animation moves the frame the reverse is taken in.
-      await sleep(200);
+      // No fence before the rate is taken: its own animation moves the frame the reverse is taken in.
+      await until(async () => (await side.events('Animation.animationStarted'))[0], 'the start');
+      // Far enough from its start to run back for a while.
+      await until(async () => {
+        const time = await t.page.evaluate(() => Number((Reflect.get(window, '__pending') as Animation).currentTime));
+        return time >= 200 ? time : undefined;
+      }, 'the animation to be 200ms in');
       await side.clear();
       // The rate is set while the reverse is pending, in the same frame as a rule (not guaranteed).
       await t.page.evaluate(() => (Reflect.get(window, '__pending') as Animation).updatePlaybackRate(-2));
       await side.send('Animation.setPlaybackRate', { playbackRate: 0.5 });
-      await sleep(300);
-      const reported = (await side.events('Animation.animationUpdated')).map(e => e.animation.playbackRate);
+      const updates = async () =>
+        (await side.events('Animation.animationUpdated')).filter(e => !e.animation.name.startsWith('fence'));
+      await until(async () => (await updates())[0], 'an update');
+      // Then the last of them: none is still to come after a fence.
+      await fence(t, side);
+      const reported = (await updates()).map(e => e.animation.playbackRate);
       await side.send('Animation.disable');
       const after = await t.page.evaluate(() => (Reflect.get(window, '__pending') as Animation).playbackRate);
       return { reported: reported.at(-1), after };

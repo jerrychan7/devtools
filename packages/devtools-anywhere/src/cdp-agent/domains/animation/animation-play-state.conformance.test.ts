@@ -1,15 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PROBE_BUNDLE, openPage } from '../../../../test-support/conformance.ts';
-import {
-  EVENTS,
-  env,
-  sleep,
-  until,
-  fence,
-  reports,
-  onEachSide,
-} from '../../../../test-support/animation-conformance.ts';
+import { EVENTS, env, until, fence, reports, onEachSide } from '../../../../test-support/animation-conformance.ts';
 
 describe('Animation, play state changes', () => {
   /** Runs each step in the page, and takes what each side reported after it. */
@@ -54,15 +46,19 @@ describe('Animation, play state changes', () => {
   test("the panel's pause is reported with a cancel, its play with an update, as in Chrome", async () => {
     const [chrome, ours] = await onEachSide(async (t, side) => {
       await t.page.evaluate(() => {
-        document.body.appendChild(document.createElement('div')).animate({ opacity: [0, 1] }, 10000);
+        const div = document.body.appendChild(document.createElement('div'));
+        Reflect.set(window, '__panel', div.animate({ opacity: [0, 1] }, 100000));
       });
-      // Sleeps, not fences: Chrome reports the play's new start time a while after a fence's start.
-      await sleep(300);
+      await until(async () => (await side.events('Animation.animationStarted'))[0], 'the start');
+      await fence(t, side);
       await reports(side);
       const out: Record<string, string[]> = {};
       const step = async (name: string, send: () => Promise<unknown>) => {
         await send();
-        await sleep(250);
+        // The pause or the play is taken by a later frame, which gives the new start time: only then
+        // does the fence's own update come after the one for it.
+        await t.page.evaluate(() => (Reflect.get(window, '__panel') as Animation).ready.then(() => undefined));
+        await fence(t, side);
         out[name] = (await reports(side)).map(r => r.split(' ').slice(0, 2).join(' '));
       };
       const animations = ['1'];
@@ -73,7 +69,13 @@ describe('Animation, play state changes', () => {
       await step('pause again', () => side.send('Animation.setPaused', { animations, paused: true }));
       return out;
     });
-    assert.deepEqual(chrome['pause'], ['Canceled 1']);
+    assert.deepEqual(chrome, {
+      pause: ['Canceled 1'],
+      'seek paused': [],
+      play: ['Updated 1'],
+      'seek running': ['Updated 1'],
+      'pause again': ['Canceled 1'],
+    });
     assert.deepEqual(ours, chrome);
   });
 

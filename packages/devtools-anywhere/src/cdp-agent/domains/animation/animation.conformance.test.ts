@@ -6,7 +6,6 @@ import type { Protocol } from 'devtools-protocol';
 import {
   EVENTS,
   env,
-  sleep,
   until,
   reset,
   fence,
@@ -350,15 +349,18 @@ describe('Animation', () => {
         async () => (await side.events('Animation.animationStarted')).find(e => e.animation.name === 'r3'),
         'r3'
       );
-      /** Each animation's current time, by id, and the time on the page's clock. */
+      /** Each animation's current time in a frame, by id, and that frame's time on the page's clock. */
       const read = () =>
-        t.page.evaluate(() => ({
-          now: performance.now(),
-          times: Object.fromEntries(document.getAnimations().map(a => [a.id, Number(a.currentTime)])),
-        }));
+        t.page.evaluate(async () => {
+          const now = await new Promise<number>(resolve => requestAnimationFrame(resolve));
+          return { now, times: Object.fromEntries(document.getAnimations().map(a => [a.id, Number(a.currentTime)])) };
+        });
       const before = await read();
-      await sleep(600);
-      const after = await read();
+      // By the page's clock: however long it really took, the rates are measured over that time.
+      const after = await until(async () => {
+        const later = await read();
+        return later.now - before.now >= 600 ? later : undefined;
+      }, "600ms to pass on the page's clock");
       await side.send('Animation.disable');
       assert.deepEqual(await side.send('Animation.getPlaybackRate'), { playbackRate: 1 });
       const wall = after.now - before.now;

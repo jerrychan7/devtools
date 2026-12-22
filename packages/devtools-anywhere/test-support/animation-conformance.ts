@@ -23,7 +23,7 @@ before(async () => {
 });
 after(() => env?.close());
 
-export const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 export async function until<T>(read: () => Promise<T | undefined>, what: string): Promise<T> {
   for (const start = Date.now(); Date.now() - start < 5000; await sleep(20)) {
