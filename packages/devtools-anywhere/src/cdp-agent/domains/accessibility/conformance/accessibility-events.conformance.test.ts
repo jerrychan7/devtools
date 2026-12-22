@@ -5,7 +5,7 @@ import type { CDPSession } from 'puppeteer-core';
 import { launch, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../../test-support/conformance.ts';
 import { openAxPage, setBody } from '../../../../../test-support/accessibility.ts';
-import { settled, until } from '../../../../../test-support/settled.ts';
+import { settled, until } from '../../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -58,7 +58,7 @@ let fences = 0;
  * the changes before it have been told by then to the sessions compared.
  */
 async function fence() {
-  await settled(t, [t.ours]);
+  await settled(t, { sides: [t.ours] });
   const { root } = await watcher.send('DOM.getDocument', { depth: 0 });
   const { nodeId } = await watcher.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#w' });
   await watcher.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });

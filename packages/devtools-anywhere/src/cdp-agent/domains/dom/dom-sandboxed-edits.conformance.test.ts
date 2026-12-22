@@ -15,7 +15,7 @@ import {
   type Received,
 } from '../../../../test-support/oopif/merged-sides.ts';
 import { childContext } from '../../../../test-support/oopif/sandboxed-overlay.ts';
-import { until } from '../../../../test-support/settled.ts';
+import { until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 const sides: { name: string; side: MergedSide }[] = [];

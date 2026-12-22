@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import type { CDPSession, Page } from 'puppeteer-core';
 import { CDP_BUNDLE, launch, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env } from '../../../../test-support/conformance.ts';
+import { until } from '../../../../test-support/until.ts';
 
 type Json = Record<string, unknown>;
 interface Event {
@@ -179,17 +180,6 @@ setUpAndTearDown(
 
 const sides = () => [chrome, ours];
 
-/** Polls until `get` gives something truthy, or fails after `timeout` ms. */
-async function until<T>(get: () => Promise<T>, what: string, timeout = 5000): Promise<NonNullable<T>> {
-  const start = Date.now();
-  for (;;) {
-    const value = await get();
-    if (value) return value as NonNullable<T>;
-    if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${what}`);
-    await new Promise(r => setTimeout(r, 50));
-  }
-}
-
 /** The same `run` on both sides; returns [chrome, ours]. */
 async function both<T>(run: (side: WSide) => Promise<T>): Promise<[T, T]> {
   return [await run(chrome), await run(ours)];
@@ -217,7 +207,7 @@ describe('dedicated workers', () => {
   before(async () => {
     for (const side of sides()) {
       await side.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-      await until(async () => (await side.events('Target.attachedToTarget')).length, 'the worker target');
+      await until(async () => (await side.events('Target.attachedToTarget')).length > 0, 'the worker target');
     }
   });
 
@@ -645,7 +635,7 @@ describe('dedicated workers', () => {
       }, 'the new worker');
       const targetId = (created['targetInfo'] as Json)['targetId'];
       await side.page.evaluate(() => (window as unknown as { other: Worker }).other.terminate());
-      await until(async () => (await side.events('Target.targetDestroyed')).length, 'the destroyed worker');
+      await until(async () => (await side.events('Target.targetDestroyed')).length > 0, 'the destroyed worker');
       // Its events on the page's session, in order.
       const lines: string[] = [];
       for (const method of [
@@ -670,7 +660,10 @@ describe('dedicated workers', () => {
     const [a, b] = await both(async side => {
       await side.clear();
       await side.ask('close');
-      const detached = await until(async () => (await side.events('Target.detachedFromTarget')).length, 'the detach');
+      const detached = await until(
+        async () => (await side.events('Target.detachedFromTarget')).length || undefined,
+        'the detach'
+      );
       return detached;
     });
     assert.deepEqual(b, a);

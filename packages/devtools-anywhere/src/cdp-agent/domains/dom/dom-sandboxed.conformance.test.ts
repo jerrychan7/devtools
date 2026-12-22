@@ -13,7 +13,7 @@ import {
   oursSide,
   type Received,
 } from '../../../../test-support/oopif/merged-sides.ts';
-import { until } from '../../../../test-support/settled.ts';
+import { until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 const sides: { name: string; side: MergedSide }[] = [];

@@ -2,7 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../../test-support/conformance.ts';
-import { settled } from '../../../../../test-support/settled.ts';
+import { settled } from '../../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -37,7 +37,7 @@ async function updatesAfter(
   await t.ours.clear();
   await t.chrome.clear();
   await run(action);
-  await settled(t, [t.ours, t.chrome], THROTTLED);
+  await settled(t, { ms: THROTTLED });
   const [o, c] = [await t.ours.events('CSS.computedStyleUpdated'), await t.chrome.events('CSS.computedStyleUpdated')];
   assert.ok(o.every(e => e.nodeId === ids[0]));
   assert.ok(c.every(e => e.nodeId === ids[1]));
@@ -111,10 +111,10 @@ describe('CSS.trackComputedStyleUpdates', () => {
         return r.nodeIds;
       })
     );
-    await settled(t, [t.ours, t.chrome], THROTTLED);
+    await settled(t, { ms: THROTTLED });
     // Not a tracked property.
     await run(() => ((document.getElementById('b') as HTMLElement).style.color = 'pink'));
-    await settled(t, [t.ours, t.chrome], THROTTLED);
+    await settled(t, { ms: THROTTLED });
     assert.equal(done, 0);
     await run(() => ((document.getElementById('b') as HTMLElement).style.display = 'block'));
     assert.deepEqual(await Promise.all(takes), [[ids[0]], [ids[1]]]);
@@ -122,7 +122,7 @@ describe('CSS.trackComputedStyleUpdates', () => {
 
   test('untracking answers a waiting take with none', async () => {
     const takes = [t.ours, t.chrome].map(side => side.send('CSS.takeComputedStyleUpdates'));
-    await settled(t, [t.ours, t.chrome], THROTTLED);
+    await settled(t, { ms: THROTTLED });
     for (const side of [t.ours, t.chrome]) await side.send('CSS.trackComputedStyleUpdates', { propertiesToTrack: [] });
     assert.deepEqual(await Promise.all(takes), [{ nodeIds: [] }, { nodeIds: [] }]);
   });

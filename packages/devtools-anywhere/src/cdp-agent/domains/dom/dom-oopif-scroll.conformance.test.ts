@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import type { Env } from '../../../../test-support/conformance.ts';
 import { launchOopif } from '../../../../test-support/oopif/oopif.ts';
 import { chromeSide, get, oursSide, type Side } from '../../../../test-support/oopif/oopif-sides.ts';
-import { until } from '../../../../test-support/settled.ts';
+import { until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 

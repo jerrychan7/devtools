@@ -1,7 +1,7 @@
 // Waits of the conformance tests that a slow machine does not outrun: for a state, for frames of the
 // page, for input or events to be through. None sleeps for a time to be long enough.
 import type { Page } from 'puppeteer-core';
-import type { EventName, TestPage } from './conformance.ts';
+import type { EventName, Side, TestPage } from './conformance.ts';
 import { until } from './until.ts';
 
 export { until };
@@ -28,12 +28,27 @@ export async function frames(page: Pick<Page, 'evaluate'>, count: number): Promi
 }
 
 /**
- * Lets the page run `count` frames, then makes a round trip on Chrome's session: the events Chrome
- * sent it by then have arrived (ours are kept in the page). For events that should not come.
+ * Lets the page run `count` frames, 3 by default, then makes a round trip to each of `sides`, both by
+ * default. What the page and the commands did before has been reported by then: Chrome tells of style
+ * sheets and styles when a frame updates the styles, ours in the page's microtasks and frames, and a
+ * command's reply comes after the events sent before it. For events that should not come.
+ *
+ * With `ms`, a timer of the page as long runs next, then as many frames again: for events held back by
+ * timers of that length at most, which were set before it and so run before it, however late the page is.
+ *
+ * The page must be in the front: one in the background draws no frames.
  */
-export async function eventsOfFrames(t: TestPage, count: number): Promise<void> {
+export async function settled(
+  t: TestPage,
+  { sides = [t.chrome, t.ours], count = 3, ms = 0 }: { sides?: Side[]; count?: number; ms?: number } = {}
+): Promise<void> {
   await frames(t.page, count);
-  await t.chrome.send('Runtime.evaluate', { expression: '0' });
+  if (ms) {
+    await t.page.evaluate(ms => new Promise(r => setTimeout(r, ms)), ms);
+    await frames(t.page, count);
+  }
+  // A command that changes nothing on either side.
+  for (const side of sides) await side.send('Animation.getPlaybackRate');
 }
 
 /** The key of {@link inputFence}, which a page's recorder of key events leaves out. */
@@ -73,7 +88,7 @@ export async function pageWitness(t: TestPage, event: EventName & `Page.${string
         n => n.chrome > 0 && n.ours > 0,
         `the witnesses to be told of ${event}`
       );
-      await eventsOfFrames(t, 1);
+      await settled(t, { sides: [t.chrome], count: 1 });
     },
     async close() {
       await ours.evaluate(w => w.session.reset());

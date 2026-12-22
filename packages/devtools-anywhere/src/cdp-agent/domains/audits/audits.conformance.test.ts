@@ -2,6 +2,7 @@ import { before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { diffSubset, launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { until } from '../../../../test-support/until.ts';
 import type { Protocol } from 'devtools-protocol';
 
 let env: Env | undefined;
@@ -11,14 +12,6 @@ setUpAndTearDown(
   },
   () => env?.close()
 );
-
-async function until<T>(read: () => Promise<T | undefined>, what: string): Promise<T> {
-  for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 20))) {
-    const value = await read();
-    if (value !== undefined) return value;
-  }
-  throw new Error(`timed out waiting for ${what}`);
-}
 
 /** The `data-k` of the node a backend node id names on one side, for comparing the two. */
 async function keyOf(side: Side, backendNodeId: number | undefined): Promise<string | undefined> {

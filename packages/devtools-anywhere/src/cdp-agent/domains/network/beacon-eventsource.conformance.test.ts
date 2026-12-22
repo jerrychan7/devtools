@@ -4,6 +4,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, EventName, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -107,17 +108,6 @@ async function eventsOf(side: Side, marker: string) {
     });
 }
 
-/** Resolves with what `check` gives once it gives something, trying again every 20 ms for 5 s. */
-async function until<T>(check: () => Promise<T | false | 0 | undefined>, limit = 5000): Promise<T> {
-  const start = Date.now();
-  for (;;) {
-    const value = await check();
-    if (value) return value;
-    assert.ok(Date.now() - start < limit, 'timed out');
-    await new Promise(r => setTimeout(r, 20));
-  }
-}
-
 /** What the page and the side's client see of `code` run with `marker` under `setup`. */
 async function on(side: Side, setup: keyof typeof SETUPS, marker: string, code: string) {
   const [setUp, tearDown] = SETUPS[setup];
@@ -137,8 +127,8 @@ async function on(side: Side, setup: keyof typeof SETUPS, marker: string, code: 
     const list = await eventsOf(side, marker);
     const ends = list.filter(e => /^(loadingFinished|loadingFailed|webSocketClosed)$/.test(e.name)).length;
     const starts = list.filter(e => /^(requestWillBeSent|webSocketCreated)$/.test(e.name)).length;
-    return starts && ends === starts && (setup !== 'normal' || !code.includes('UPMARK') || sent()) && list;
-  });
+    return starts > 0 && ends === starts && (setup !== 'normal' || !code.includes('UPMARK') || sent() > 0) && list;
+  }, `the requests of ${marker} to end`);
   return { seen, events, hits: sent() };
 }
 
@@ -254,7 +244,12 @@ describe('sendBeacon, EventSource and WebSocket', () => {
       })`
     );
     await t.page.evaluate(`window.__es.push('offline')`);
-    await until(async () => (await log()).filter(l => l.startsWith('error')).length >= 3, 15_000);
+    await until(
+      async () => (await log()).filter(l => l.startsWith('error')),
+      errors => errors.length >= 3,
+      'three errors',
+      15_000
+    );
     await offline(false);
     await t.page.evaluate(`window.__es.push('online')`);
     const seen = await run;
@@ -264,7 +259,7 @@ describe('sendBeacon, EventSource and WebSocket', () => {
         list.filter(e => e.name === 'requestWillBeSent').length ===
           list.filter(e => /^loading(Finished|Failed)$/.test(e.name)).length && list
       );
-    });
+    }, `the requests of ${marker} to end`);
     return { seen, events, hits: hits.filter(h => h.includes(marker)).map(h => h.replace(marker, '')) };
   }
 

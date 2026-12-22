@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -35,6 +36,14 @@ const paddingTop = (id: string) =>
     if (!el) throw new Error(`#${id} is not in the page`);
     return getComputedStyle(el).paddingTop;
   }, id);
+
+/** Waits for the emulated inset, 5px, on the element `id`: the browser applies a change a little after the page's task. */
+const emulatedPadding = (id: string) =>
+  until(
+    () => paddingTop(id),
+    padding => padding === '5px',
+    `the emulated padding of #${id}, 5px`
+  );
 
 /** Gives what `wait` gives, or fails saying that `what` did not come: the limit is for a page that hangs only. */
 async function within<T>(wait: Promise<T>, what: string, limit = 20_000): Promise<T> {
@@ -72,21 +81,6 @@ const frames = (count: number) =>
 
 /** The most frames the emulation holds a rewrite for (MAX_WAIT, core/turn.ts). */
 const LONGEST_HOLD = 64;
-
-/**
- * Polls `read` until it gives `expected`, the state `what` names, or fails with what it last read: the
- * browser applies a change of the emulation a little after the page's task.
- */
-async function until<T>(read: () => Promise<T>, expected: T, what: string, timeout = 8000): Promise<void> {
-  const start = Date.now();
-  for (;;) {
-    const value = await read();
-    if (value === expected) return;
-    if (Date.now() - start > timeout)
-      assert.fail(`timed out after ${timeout} ms waiting for ${what}: ${String(value)}, not ${String(expected)}`);
-    await new Promise(r => setTimeout(r, 20));
-  }
-}
 
 test("a page wrapping the element's getAttribute and setAttribute does not see the emulation's writes", async () => {
   await t.page.evaluate(() =>
@@ -241,7 +235,7 @@ test('a page guard that puts back the style it had does not loop with the emulat
     assert.ok(fires >= 1 && fires <= 10, `${fires} answers to the guard`);
     // Once the guard lets go, the emulation rewrites the element again (the last wait may be 64 frames).
     await t.page.evaluate(() => (Reflect.get(window, 'guard') as { observer: MutationObserver }).observer.disconnect());
-    await until(() => paddingTop('grd'), '5px', 'the emulated padding of #grd');
+    await emulatedPadding('grd');
   } finally {
     // The page first, and the emulation reset whatever happens there: the guard and its element must not outlive the test.
     try {
@@ -287,7 +281,7 @@ test('a page guard that puts back the style of a <style> element does not loop w
       (Reflect.get(window, 'styleGuard') as { observer: MutationObserver }).observer.disconnect()
     );
     // The page's style attribute reads the var() form now, so the padding is what the inset gives.
-    await until(() => paddingTop('gst'), '5px', 'the emulated padding of #gst');
+    await emulatedPadding('gst');
     const style = await t.page.evaluate(() => document.getElementById('gst')?.getAttribute('style') ?? null);
     assert.notEqual(style, 'padding-top: env(safe-area-inset-top, 7px)');
   } finally {
@@ -338,7 +332,7 @@ test('a guard that also answers each rewrite with a sheet attribute does not loo
     await t.page.evaluate(() =>
       (Reflect.get(window, 'sheetGuard') as { observer: MutationObserver }).observer.disconnect()
     );
-    await until(() => paddingTop('gsm'), '5px', 'the emulated padding of #gsm');
+    await emulatedPadding('gsm');
     const style = await t.page.evaluate(() => document.getElementById('gsm')?.getAttribute('style') ?? null);
     assert.notEqual(style, 'padding-top: env(safe-area-inset-top, 7px)');
   } finally {
@@ -406,7 +400,7 @@ test('a page that clears its style and puts back a value with env() in each new 
       counter.disconnect();
       document.getElementById('clr')?.setAttribute('style', fixed);
     }, FIXED);
-    await until(() => paddingTop('clr'), '5px', 'the emulated padding of #clr');
+    await emulatedPadding('clr');
   } finally {
     try {
       await t.page.evaluate(() => {
@@ -469,7 +463,7 @@ test('a page guard that puts back a value with env() in each new task is backed 
       guard.disconnect();
       counter.disconnect();
     });
-    await until(() => paddingTop('tsk'), '5px', 'the emulated padding of #tsk');
+    await emulatedPadding('tsk');
   } finally {
     try {
       await t.page.evaluate(() => {
@@ -524,7 +518,7 @@ test('a page guard that puts back the original value in each new task is backed 
     const { reverts, rewrites } = await read();
     assert.ok(rewrites <= 15, `${rewrites} rewrites of the emulation, answered ${reverts} times, in 60 frames`);
     // The guard did answer: its timers may run late on a busy page, so its put-backs are waited for.
-    await until(async () => (await read()).reverts > 3, true, 'more than 3 put-backs of the guard');
+    await until(async () => (await read()).reverts > 3, 'more than 3 put-backs of the guard');
     // Once the guard lets go, the emulation rewrites the element again (the last wait may be 64 frames).
     await t.page.evaluate(() => {
       const { guard, counter } = Reflect.get(window, 'originalGuard') as {
@@ -534,7 +528,7 @@ test('a page guard that puts back the original value in each new task is backed 
       guard.disconnect();
       counter.disconnect();
     });
-    await until(() => paddingTop('tso'), '5px', 'the emulated padding of #tso');
+    await emulatedPadding('tso');
   } finally {
     try {
       await t.page.evaluate(() => {
@@ -626,8 +620,8 @@ async function restoreBurst(guardFirst: boolean, n: number): Promise<number> {
           .restores,
         frame: Reflect.get(window, 'pacingFrames') as number,
       }));
-    await until(async () => (await read()).frame - framesBefore >= 3, true, "3 frames after the page's change");
-    await until(async () => (await read()).restores.length >= 2, true, 'a second restore of the guard');
+    await until(async () => (await read()).frame - framesBefore >= 3, "3 frames after the page's change");
+    await until(async () => (await read()).restores.length >= 2, 'a second restore of the guard');
     const { restores } = await read();
     const [first] = restores;
     assert.ok(first);
@@ -676,7 +670,7 @@ test('a timer guard that puts back another spelling of the value the emulation w
     await t.ours.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
     const read = () =>
       t.page.evaluate(() => (Reflect.get(window, 'spellingGuard') as { state: { restores: number } }).state.restores);
-    await until(async () => (await read()) > 0, true, "the guard's first restore");
+    await until(async () => (await read()) > 0, "the guard's first restore");
     // A write over that restore would be held for a few frames at most, and the guard's answer to it is a timer.
     await frames(60);
     const restores = await read();
@@ -917,7 +911,7 @@ test('a shorthand the rewrite changes keeps its rewrite when a longhand after it
   });
   try {
     await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5 } });
-    await until(() => paddingTop('shorthand'), '5px', 'the emulated padding of #shorthand', 3000);
+    await emulatedPadding('shorthand');
   } finally {
     try {
       await t.page.evaluate(() => document.getElementById('shorthand')?.remove());
@@ -948,7 +942,11 @@ test('a shadow host the page removes under the emulation is collected, an iframe
       return alive.slice(0, count).join();
     };
     const gone = Array.from({ length: count }, () => false).join();
-    await until(read, gone, `the first ${count} of the host, its root, the iframe and its document to go ${when}`);
+    await until(
+      read,
+      alive => alive === gone,
+      `the first ${count} of the host, its root, the iframe and its document to go ${when}`
+    );
     return alive;
   };
   /**
@@ -985,7 +983,7 @@ test('a shadow host the page removes under the emulation is collected, an iframe
             const p = root instanceof ShadowRoot ? root.querySelector('p') : null;
             return p && getComputedStyle(p).paddingTop;
           }),
-        '5px',
+        padding => padding === '5px',
         'the emulated padding in the shadow tree'
       );
       await frames(6);

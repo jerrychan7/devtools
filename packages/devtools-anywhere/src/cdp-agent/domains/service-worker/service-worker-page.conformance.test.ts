@@ -4,6 +4,7 @@ import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../test-support/conformance.ts';
+import { until } from '../../../../test-support/until.ts';
 
 let env: Env;
 let t: TestPage;
@@ -21,13 +22,6 @@ setUpAndTearDown(
 );
 
 const both = <T>(fn: (side: TestPage['ours']) => Promise<T>) => Promise.all([fn(t.ours), fn(t.chrome)]);
-const until = async (check: () => Promise<boolean>, what: string, timeout = 5000) => {
-  const start = Date.now();
-  while (!(await check())) {
-    if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${what}`);
-    await new Promise(r => setTimeout(r, 50));
-  }
-};
 const scopesOf = async (side: TestPage['ours']) =>
   (await side.events('ServiceWorker.workerRegistrationUpdated')).flatMap(e =>
     e.registrations.map(r => `${r.scopeURL} ${r.isDeleted}`)

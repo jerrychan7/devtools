@@ -13,7 +13,7 @@ import { readFile } from 'node:fs/promises';
 import type { Page } from 'puppeteer-core';
 import { PROBE_BUNDLE, launch, openPage, setUpAndTearDown } from '../../../../../../test-support/conformance.ts';
 import type { Env, EventName, EventParams, Side, TestPage } from '../../../../../../test-support/conformance.ts';
-import { settled, until } from '../../../../../../test-support/settled.ts';
+import { settled, until } from '../../../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 
@@ -61,7 +61,7 @@ async function waitFor<E extends EventName>(
     () => side.events(method)
   );
   await t.page.evaluate(() => new Promise(r => requestIdleCallback(r)));
-  await settled(t, [side]);
+  await settled(t, { sides: [side] });
   const events = await side.events(method);
   assert.equal(events.length, count, `${method}: ${JSON.stringify(events)}`);
   return events;

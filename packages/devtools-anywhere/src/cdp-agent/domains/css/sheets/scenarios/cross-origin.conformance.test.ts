@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../../../test-support/conformance.ts';
-import { settled, until } from '../../../../../../test-support/settled.ts';
+import { settled, until } from '../../../../../../test-support/waits.ts';
 
 type DomNode = Protocol.DOM.Node;
 
@@ -259,11 +259,11 @@ test('a session that disabled CSS before its copy came is not told of it; one en
   // The page changes its sheets meanwhile: each sync asks for the copies again.
   for (let i = 0; i < 3; i++) {
     await t.page.evaluate(() => document.head.appendChild(document.createElement('style')).classList.add('held'));
-    await settled(t, [t.ours]);
+    await settled(t, { sides: [t.ours] });
   }
   release();
   await until(async () => (await w.seen()).length > 0, 'the copy told of');
-  await settled(t, [t.ours]);
+  await settled(t, { sides: [t.ours] });
   assert.equal((await w.seen()).length, 1, 'the enabled session is told of the copy, once');
   assert.deepEqual(await t.ours.events('CSS.styleSheetChanged'), []);
   await w.stop();

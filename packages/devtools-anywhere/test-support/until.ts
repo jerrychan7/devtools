@@ -3,16 +3,35 @@
  * was waited for and what was read last. The timeout only bounds a wait that will not end: a test
  * must not depend on it.
  */
-export async function until<T>(
+export function until<T>(
   read: () => T | Promise<T>,
   done: (value: T) => boolean,
   what: string,
+  timeout?: number
+): Promise<T>;
+/**
+ * Reads until there is something, neither undefined nor false (0, '' and null are something), and
+ * returns it. `last`, if given, tells what was there instead when the wait fails.
+ */
+export function until<T>(
+  read: () => T | undefined | false | Promise<T | undefined | false>,
+  what: string,
+  last?: () => unknown
+): Promise<T>;
+export async function until<T>(
+  read: () => unknown,
+  doneOrWhat: ((value: T) => boolean) | string,
+  whatOrLast?: string | (() => unknown),
   timeout = 10_000
 ): Promise<T> {
+  const there = typeof doneOrWhat === 'string';
+  const what = there ? doneOrWhat : whatOrLast;
   for (const start = Date.now(); ; await new Promise(r => setTimeout(r, 20))) {
-    const value = await read();
-    if (done(value)) return value;
-    if (Date.now() - start > timeout)
-      throw new Error(`timed out waiting for ${what}; last read: ${JSON.stringify(value)?.slice(0, 4000)}`);
+    const value = (await read()) as T;
+    if (there ? value !== undefined && value !== false : doneOrWhat(value)) return value;
+    if (Date.now() - start > timeout) {
+      const seen = typeof whatOrLast === 'function' ? await whatOrLast() : value;
+      throw new Error(`timed out waiting for ${what}; last read: ${JSON.stringify(seen)?.slice(0, 4000)}`);
+    }
   }
 }

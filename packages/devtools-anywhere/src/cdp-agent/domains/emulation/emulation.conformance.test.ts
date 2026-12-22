@@ -7,7 +7,7 @@ import type { CDPSession } from 'puppeteer-core';
 import { launch, sameOnBoth, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { openEmulationPage } from '../../../../test-support/emulation-fixture.ts';
-import { eventsOfFrames, frames } from '../../../../test-support/waits.ts';
+import { frames, settled, until } from '../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -464,19 +464,6 @@ for (const scheme of ['light', 'dark'] as const)
     });
 
     /**
-     * Polls `read` until it gives `expected`, or gives up after a few seconds with what it last read: the
-     * browser chooses an image's candidate, and applies a media change, a little after the page's task.
-     */
-    async function until<T>(read: () => Promise<T>, expected: T, timeout = 3000): Promise<T> {
-      const start = Date.now();
-      for (;;) {
-        const value = await read();
-        if (value === expected || Date.now() - start > timeout) return value;
-        await new Promise(r => setTimeout(r, 20));
-      }
-    }
-
-    /**
      * Reads `read` until it has given the same value for 15 frames of the page, for a value the
      * browser settles on after a change, when there is no particular value to wait for.
      */
@@ -506,6 +493,22 @@ for (const scheme of ['light', 'dark'] as const)
     /** The candidate an image shows, by the last letter of its query: `a` or `b`. */
     const chosen = async (id: string) => (await shown(id)).slice(-1);
 
+    /** Waits until the image shows `query`: the browser chooses a candidate a little after the page's task. */
+    const showing = (id: string, query: string) =>
+      until(
+        () => shown(id),
+        seen => seen === query,
+        `#${id} to show ${query}`
+      );
+
+    /** Waits until the image shows the candidate `letter`, as `showing` does. */
+    const choosing = (id: string, letter: string) =>
+      until(
+        () => chosen(id),
+        seen => seen === letter,
+        `#${id} to show the candidate ${letter}`
+      );
+
     test('a <picture> source with a media query is chosen as the emulation has it', async () => {
       await t.page.evaluate(
         ([source, img]) =>
@@ -517,11 +520,11 @@ for (const scheme of ['light', 'dark'] as const)
       );
       try {
         const r = await sameOnBoth(t, async side => {
-          const base = await until(() => shown('pici'), '?pic-img');
+          const base = await showing('pici', '?pic-img');
           await side.send('Emulation.setEmulatedMedia', { media: 'print' });
-          const printed = await until(() => shown('pici'), '?pic-source');
+          const printed = await showing('pici', '?pic-source');
           await side.send('Emulation.setEmulatedMedia', { media: '' });
-          return { base, printed, cleared: await until(() => shown('pici'), '?pic-img') };
+          return { base, printed, cleared: await showing('pici', '?pic-img') };
         });
         assert.deepEqual(r, { base: '?pic-img', printed: '?pic-source', cleared: '?pic-img' });
       } finally {
@@ -542,12 +545,12 @@ for (const scheme of ['light', 'dark'] as const)
         const r = await sameOnBoth(t, async side => {
           await t.page.evaluate(() => document.getElementById('pic2s')?.setAttribute('media', 'print'));
           await side.send('Emulation.setEmulatedMedia', { media: 'print' });
-          const printed = await until(() => shown('pic2i'), '?pic2-source');
+          const printed = await showing('pic2i', '?pic2-source');
           // The page sets another media while the emulation rewrites this one: the page's value is its own.
           await t.page.evaluate(() => document.getElementById('pic2s')?.setAttribute('media', 'screen'));
-          const during = await until(() => shown('pic2i'), '?pic2-img');
+          const during = await showing('pic2i', '?pic2-img');
           await side.send('Emulation.setEmulatedMedia', { media: '' });
-          const cleared = await until(() => shown('pic2i'), '?pic2-source');
+          const cleared = await showing('pic2i', '?pic2-source');
           const media = await t.page.evaluate(() => document.getElementById('pic2s')?.getAttribute('media'));
           return { printed, during, cleared, media };
         });
@@ -576,12 +579,12 @@ for (const scheme of ['light', 'dark'] as const)
             features: [{ name: 'prefers-color-scheme', value: 'dark' }],
           });
           await make(`sz-base-${tag}`);
-          const base = await until(() => chosen(`sz-base-${tag}`), 'b');
+          const base = await choosing(`sz-base-${tag}`, 'b');
           await side.send('Emulation.setEmulatedMedia', {
             features: [{ name: 'prefers-color-scheme', value: 'light' }],
           });
           await make(`sz-light-${tag}`);
-          const light = await until(() => chosen(`sz-light-${tag}`), 'a');
+          const light = await choosing(`sz-light-${tag}`, 'a');
           await side.send('Emulation.setEmulatedMedia', { features: [] });
           await make(`sz-cleared-${tag}`);
           // Cleared, the browser's own scheme is back, whichever it is: compared with Chrome's, not assumed.
@@ -620,12 +623,12 @@ for (const scheme of ['light', 'dark'] as const)
               features: [{ name: 'prefers-color-scheme', value: 'dark' }],
             });
             await make(`szc-dark-${i}-${tag}`, sizes);
-            out.push(await until(() => chosen(`szc-dark-${i}-${tag}`), 'b'));
+            out.push(await choosing(`szc-dark-${i}-${tag}`, 'b'));
             await side.send('Emulation.setEmulatedMedia', {
               features: [{ name: 'prefers-color-scheme', value: 'light' }],
             });
             await make(`szc-light-${i}-${tag}`, sizes);
-            out.push(await until(() => chosen(`szc-light-${i}-${tag}`), 'a'));
+            out.push(await choosing(`szc-light-${i}-${tag}`, 'a'));
           }
           await side.send('Emulation.setEmulatedMedia', { features: [] });
           return out;
@@ -746,7 +749,7 @@ for (const scheme of ['light', 'dark'] as const)
             await step(id, 'set', 'screen'),
           ];
           // A change told late would be counted too: the events of the frames after the steps are waited for.
-          await eventsOfFrames(t, 12);
+          await settled(t, { sides: [t.chrome], count: 12 });
           // Chrome sends nothing for a change of the list alone, and so do we.
           const changed = (await side.events('CSS.styleSheetChanged')).filter(e => e.styleSheetId === linkId);
           return { words, changed: changed.length };
