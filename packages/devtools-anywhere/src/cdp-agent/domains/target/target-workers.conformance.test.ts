@@ -902,19 +902,37 @@ test("an iframe with the probe of its own: its earliest worker, a target of the 
     const page = await env.browser.newPage();
     await page.goto(pageUrl(env, ours ? '' : '?chrome'));
     const received = await attachClient(page, ours, false);
-    await page.evaluate(
-      query =>
-        new Promise<void>(resolve => {
-          const frame = document.createElement('iframe');
-          frame.src = `worker-frame.html${query}`;
-          frame.onload = () => resolve();
-          document.body.append(frame);
-        }),
-      ours ? '' : '?chrome'
+    // Chrome's side hung twice on CI, not reproduced here: a step that fails says which it was, and
+    // what the client had been told by then.
+    const at = <T>(step: string, run: Promise<T>) =>
+      run.catch((e: unknown) => {
+        const told = received.map(m => {
+          const info = (m['params'] as Json | undefined)?.['targetInfo'] as Json | undefined;
+          return info ? `${String(m['method'])} (${String(info['title'])})` : String(m['method']);
+        });
+        const side = ours ? 'ours' : "Chrome's";
+        throw new Error(`${side} side, ${step}: ${String(e)}; told: ${told.join(', ') || 'nothing'}`, { cause: e });
+      });
+    await at(
+      "the iframe's load",
+      page.evaluate(
+        query =>
+          new Promise<void>(resolve => {
+            const frame = document.createElement('iframe');
+            frame.src = `worker-frame.html${query}`;
+            frame.onload = () => resolve();
+            document.body.append(frame);
+          }),
+        ours ? '' : '?chrome'
+      )
     );
-    const answer = await page.evaluate(
-      () =>
-        ((document.querySelector('iframe') as HTMLIFrameElement).contentWindow as unknown as { answer: unknown }).answer
+    const answer = await at(
+      "its worker's answer",
+      page.evaluate(
+        () =>
+          ((document.querySelector('iframe') as HTMLIFrameElement).contentWindow as unknown as { answer: unknown })
+            .answer
+      )
     );
     const event = await until(
       async () =>
