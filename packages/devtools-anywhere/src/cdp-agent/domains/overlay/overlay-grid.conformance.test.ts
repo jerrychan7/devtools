@@ -362,6 +362,7 @@ test("subgrids in scrolled, zoomed, transformed parents, or through display: con
     rule?.style.setProperty('grid-template-columns', '32px 10px');
   });
   await ourGrid('cached');
+  // The authored value is read again a second after it was (KEEP_MS, grid-layout.ts), which nothing tells.
   await new Promise(r => setTimeout(r, 1100));
   assert.equal(differ(data(await ourGrid('cached')), data(await chromeGrid('cached')), 'cached, edited'), null);
 });

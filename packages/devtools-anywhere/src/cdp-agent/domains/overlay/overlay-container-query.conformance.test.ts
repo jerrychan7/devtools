@@ -9,6 +9,7 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { frames as framesOf } from '../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -441,10 +442,20 @@ test('looking again for the querying descendants of a large container takes no l
         const p = document.createElement('p');
         p.className = 'q';
         document.getElementById('big')?.append(p);
-        setTimeout(() => {
+        // Over some of the searches made each second, and until the element added is in the list drawn.
+        const listed = () => {
+          const [call] = window.__devtoolsAnywhereTest.overlay.drawnCalls();
+          const list: unknown = Reflect.get(Object(call?.[1]), 'queryingDescendants');
+          return Array.isArray(list) ? list.length : -1;
+        };
+        const start = performance.now();
+        const timer = setInterval(() => {
+          const took = performance.now() - start;
+          if (took < 3000 || (listed() < 201 && took < 20_000)) return;
+          clearInterval(timer);
           observer.disconnect();
           resolve(max);
-        }, 3000);
+        }, 100);
       })
   );
   const after = await count();
@@ -489,7 +500,8 @@ test('a descendant that comes to query the container, or stops, is drawn on the 
       await persistent(['#c1'])(side, true);
       if (side === t.ours) await drawn(1);
       else await frames();
-      await t.page.evaluate(() => new Promise(r => setTimeout(r, 100)));
+      // Ours lists again no sooner than four times as long as its last search took: within these frames.
+      await framesOf(t.page, 6);
       if (side === t.chrome) shots.push(await shot());
       await t.page.evaluate(`(${change.toString()})()`);
       await frames();

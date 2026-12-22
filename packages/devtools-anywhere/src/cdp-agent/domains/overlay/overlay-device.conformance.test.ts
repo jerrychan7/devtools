@@ -10,6 +10,7 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { until } from '../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -508,9 +509,20 @@ test('the viewport size and a mouse move take the other overlays away, as in Chr
     await t.page.setViewport({ width: 600, height: ++height, deviceScaleFactor: 1 });
     await resized;
   };
+  // `ms`: past the second the label shows for after a resize, which nothing tells the end of.
   const settle = async (ms = 0) => {
     await new Promise(r => setTimeout(r, ms));
     for (let i = 0; i < 10; i++) await frames();
+  };
+  /** The label drawn, soon enough to be shot in the second it shows. */
+  const labelled = async (side: Side) => {
+    if (side === t.ours)
+      await until(
+        () => t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls().map(([name]) => name)),
+        names => names.includes('drawViewSize'),
+        "the viewport size's label"
+      );
+    for (let i = 0; i < 2; i++) await frames();
   };
   /** What a side showed taken away, also when a step failed. */
   const reset = async (side: Side) => {
@@ -538,7 +550,7 @@ test('the viewport size and a mouse move take the other overlays away, as in Chr
       await side.send('Overlay.highlightNode', { nodeId: box, highlightConfig: { contentColor: BLUE } });
       await side.send('Overlay.setShowViewportSizeOnResize', { show: true });
       await resize();
-      await settle(200);
+      await labelled(side);
       shots.push(await shot());
       await settle(1300);
       shots.push(await shot());
@@ -546,7 +558,7 @@ test('the viewport size and a mouse move take the other overlays away, as in Chr
       await side.send('Overlay.disable');
       await side.send('Overlay.setShowViewportSizeOnResize', { show: true });
       await resize();
-      await settle(200);
+      await settle();
       shots.push(await shot());
       // The pick a second after the resize is made once enabled too: it takes a highlight away.
       await side.send('Overlay.enable');

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { eventsOfFrames, until } from '../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -50,11 +51,11 @@ test('inspect mode requests the hovered node and swallows touches', async () => 
   await t.ours.clear();
   await t.ours.send('Overlay.setInspectMode', { mode: 'searchForNode', highlightConfig: {} });
   await t.page.hover('#app');
-  let requested: unknown[] = [];
-  for (let i = 0; i < 20 && !requested.length; i++) {
-    await new Promise(r => setTimeout(r, 50));
-    requested = await t.ours.events('Overlay.nodeHighlightRequested');
-  }
+  const requested = await until(
+    () => t.ours.events('Overlay.nodeHighlightRequested'),
+    events => events.length > 0,
+    'Overlay.nodeHighlightRequested'
+  );
   assert.deepEqual(requested, [{ nodeId }]);
   const touch = () =>
     t.page.evaluate(() =>
@@ -132,9 +133,9 @@ test('inspect mode hands the input to the tool that takes its place, as in Chrom
       await p.page.mouse.move(ax, ay);
       const first = (await moves()).map((n, i) => n > (moved[i] ?? 0)).join('/');
       await p.page.mouse.move(bx, by, { steps: 2 });
-      await new Promise(r => setTimeout(r, 150));
+      await eventsOfFrames(p, 9);
       await p.page.mouse.click(sx, sy);
-      await new Promise(r => setTimeout(r, 150));
+      await eventsOfFrames(p, 9);
       const hovers = (await side.events('Overlay.nodeHighlightRequested')).length > 0;
       const inspects = (await side.events('Overlay.inspectNodeRequested')).length > 0;
       return `move ${first} hover ${hovers} inspect ${inspects} click ${(await clicks()) > before}`;

@@ -250,7 +250,16 @@ test('Overlay.disable turns the layout shift regions off, as in Chrome', async (
       document.body.style.cssText = 'margin:0;background:white';
       document.body.innerHTML = box;
     }, BOX);
-    await new Promise(r => setTimeout(r, 300));
+    // The box drawn where it starts: one moved before its first frame has not shifted.
+    await shotOf(
+      [
+        [50, 10],
+        [50, 80],
+      ],
+      [GREY, WHITE],
+      0,
+      'the box where it starts'
+    );
     await side.send('Overlay.enable');
     await side.send('Overlay.setShowLayoutShiftRegions', { result: true });
     if (disable) await side.send('Overlay.disable');

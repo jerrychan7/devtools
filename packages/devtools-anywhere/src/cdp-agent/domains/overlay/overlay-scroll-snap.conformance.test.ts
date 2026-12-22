@@ -12,6 +12,7 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, mismatches, newMismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { frames as framesOf } from '../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -562,7 +563,8 @@ test('an element that becomes a snap area, or stops, is drawn on the next frame 
       await persistent(['#s1', '#s6', '#none', '#empty'])(side, true);
       if (side === t.ours) await drawn(2);
       else await frames();
-      await t.page.evaluate(() => new Promise(r => setTimeout(r, 100)));
+      // Ours lists again no sooner than four times as long as its last search took: within these frames.
+      await framesOf(t.page, 6);
       shots.push(await shot());
       await t.page.evaluate(`(${change.toString()})()`);
       await frames();
