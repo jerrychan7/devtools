@@ -29,28 +29,40 @@ export async function openAxPage(env: Env, html = ''): Promise<TestPage> {
  * the body itself (attributes, click handlers) is taken off first, as it decides whether Chrome
  * keeps the body.
  *
+ * `setup` runs in the same task as the new body, before Chrome can render a frame or build its
+ * tree in between: once Chrome has a node for a body that is not editable, setting contenteditable
+ * on it later leaves that node ignored, until its tree is built anew (a fresh tree has it as a
+ * generic), so whether a frame came between the two decided which one a comparison saw.
+ *
  * aria-owns attributes are put back one at a time, in document order, Chrome's tree brought up to
  * date after each. When owns conflict (a cycle, two owners of one node), Chrome keeps the one it
  * processes first, and with a whole body inserted at once that order is not the document's: it
  * changes with what the page held before, so the winner of a cycle changed with the groups run
  * earlier. Added in document order, the first owner in the document wins, as in ours.
  */
-export async function setBody(t: TestPage, html: string): Promise<void> {
-  const owners = await t.page.evaluate(html => {
-    const body = document.body;
-    for (const name of body.getAttributeNames()) body.removeAttribute(name);
-    body.onclick = body.onmousedown = body.onmouseup = null;
-    body.setHTMLUnsafe(html);
-    // The fixture's own focus would differ between the sides' runs.
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    const owners = [...document.body.querySelectorAll('[aria-owns]')];
-    window.__axOwners = owners.map(el => {
-      const value = el.getAttribute('aria-owns') ?? '';
-      el.removeAttribute('aria-owns');
-      return [el, value] as const;
-    });
-    return owners.length;
-  }, html);
+export async function setBody(t: TestPage, html: string, setup?: (() => void) | string): Promise<void> {
+  const source = typeof setup === 'function' ? `(${setup.toString()})()` : setup;
+  const owners = await t.page.evaluate(
+    (html, source) => {
+      const body = document.body;
+      for (const name of body.getAttributeNames()) body.removeAttribute(name);
+      body.onclick = body.onmousedown = body.onmouseup = null;
+      body.setHTMLUnsafe(html);
+      // oxlint-disable-next-line no-eval -- a group's setup, sent as source to run in this task
+      if (source) (0, eval)(source);
+      // The fixture's own focus would differ between the sides' runs.
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      const owners = [...document.body.querySelectorAll('[aria-owns]')];
+      window.__axOwners = owners.map(el => {
+        const value = el.getAttribute('aria-owns') ?? '';
+        el.removeAttribute('aria-owns');
+        return [el, value] as const;
+      });
+      return owners.length;
+    },
+    html,
+    source
+  );
   if (owners) {
     await t.chrome.send('Accessibility.getFullAXTree', {});
     for (let i = 0; i < owners; i++) {
@@ -254,9 +266,7 @@ export function describeCases(groups: CaseGroup[], options: CaseOptions = {}): v
   for (const group of groups)
     describe(group.name, () => {
       before(async () => {
-        await setBody(t, group.html);
-        const setup = options.setups?.[group.name];
-        if (setup) await t.page.evaluate(setup);
+        await setBody(t, group.html, options.setups?.[group.name]);
       });
       const localized = options.localized?.includes(group.name);
       for (const id of group.ids)
