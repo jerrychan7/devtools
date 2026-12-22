@@ -52,6 +52,8 @@ declare global {
       session: CdpSession;
       frames: { sessionId: number; data: string; deviceWidth: number }[];
       scales: number[];
+      /** A session like it whose frames are acknowledged as they come, and how many came. */
+      witness: { session: CdpSession; frames: number };
     };
     /** Page.screencastFrame messages the real frontend received. */
     __screencastFrames?: number;
