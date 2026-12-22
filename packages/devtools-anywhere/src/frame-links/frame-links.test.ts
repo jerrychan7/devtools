@@ -552,12 +552,16 @@ test('a sandboxed iframe (no allow-same-origin) loads the probe without errors, 
     );
     const sandboxed = page.frames().find(f => f.url().includes('n=sandboxed'));
     assert.ok(sandboxed);
+    // The probe loads the bundle, which may say hello, and does not hold the frame's load event for it.
+    await sandboxed.waitForFunction(() => 'DevtoolsAnywhere' in window, { polling: 50, timeout: 5000 });
     await handshaken(page, sandboxed);
     // Chrome attaches a target before its document commits, and this one has loaded.
     await session.send('Target.getTargetInfo');
+    // Neither a child target nor merged into the page's own, which is what a trusted one would be.
     assert.deepEqual(await links(page), []);
+    assert.deepEqual(await mergedOf(page), []);
+    assert.equal(await childLinked(sandboxed), false);
     assert.deepEqual(attached, []);
-    assert.equal(await sandboxed.evaluate(() => 'DevtoolsAnywhere' in window), true);
     // Its own panel opens too.
     await sandboxed.evaluate(() => {
       // setOpen is private to the element's class; call it as the shell's toggle would.
