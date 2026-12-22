@@ -1,6 +1,7 @@
 import type { Protocol } from 'devtools-protocol';
 import type { Context } from '../../core/context';
 import { closestOwn } from '../../core/nodes/nodes';
+import { platformOf } from '../../core/platform';
 import { resizersTakeMouse } from '../overlay/tool-input/isolation-input';
 import { screenshotTakesMouse } from '../overlay/tool-input/screenshot-tool';
 import { toolsTakeKey } from '../overlay/tool-input/tool-keys';
@@ -753,6 +754,7 @@ export function registerInput({ session, frames, probe, shadowRoots }: Context) 
       touchStart.y = p.y;
     }
     if (type === 'touchend') {
+      const started = touchStart;
       touchStart = null;
       setPressed(null);
       // A tap is followed by the compatibility mouse events (without pointer events) and a
@@ -760,14 +762,21 @@ export function registerInput({ session, frames, probe, shadowRoots }: Context) 
       if (tapped && proceed) {
         // A touch lifted out of the viewport taps in it, as Chrome's mostly does (measured: not
         // always taken for a tap; where exactly follows its gesture detection, the nearest point here).
+        // The spot tapped: where the touch was lifted, as Chrome on macOS has it, or where it
+        // started, as on Linux (measured on 159: a touch moved 5px, within the tap's slop).
+        const from = started && platformOf(top.window) === 'linux' ? started : null;
+        const spot = from ? { ...p, x: from.x, y: from.y } : p;
+        const spotPath = from ? elementsAt(spot.x, spot.y) : path;
+        const spotOn = from ? (spotPath[spotPath.length - 1] ?? null) : found;
+        if (from) target = spotOn ?? top.document.documentElement;
         const view = top.window;
-        const inView = !found && !touchOffPage;
-        const at = inView ? { ...p, x: clamp(p.x, view.innerWidth), y: clamp(p.y, view.innerHeight) } : p;
-        const tapPath = inView ? elementsAt(at.x, at.y) : path;
+        const inView = !spotOn && !touchOffPage;
+        const at = inView ? { ...spot, x: clamp(spot.x, view.innerWidth), y: clamp(spot.y, view.innerHeight) } : spot;
+        const tapPath = inView ? elementsAt(at.x, at.y) : spotPath;
         if (inView) target = innermost(tapPath);
         const init = mouseInit({ ...at, button: 'left', clickCount: 1 }, 0, target);
         // Measured: a tap off the page leaves the page again once moved over its root element.
-        hover(found ? path : touchOffPage ? [target] : tapPath, at, 0, false);
+        hover(spotOn ? spotPath : touchOffPage ? [target] : tapPath, at, 0, false);
         target.dispatchEvent(mouseEvent(target, 'mousemove', { ...init, detail: 0 }));
         if (touchOffPage) {
           hover([], at, 0, false);
