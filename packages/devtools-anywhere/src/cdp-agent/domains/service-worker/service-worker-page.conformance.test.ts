@@ -50,7 +50,6 @@ const collect = () =>
     navigator.serviceWorker.addEventListener('message', e => page.posted.push(JSON.stringify(e.data)));
   });
 const posted = () => t.page.evaluate(() => (window as unknown as { posted: string[] }).posted);
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 test('a registration made in another tab shows when the page gets focus', async () => {
   await both(side => side.clear());
@@ -125,6 +124,14 @@ const dispatchSync = async (side: TestPage['ours'], s: string, tag: string, last
     tag,
     lastChance,
   });
+/**
+ * Has our side fire a sync event and waits until the worker has posted it: one of ours before it, on
+ * the same path, has been posted by then.
+ */
+const syncFence = async (s: string, tag: string) => {
+  await dispatchSync(t.ours, s, tag);
+  await until(async () => (await posted()).includes(syncOf(tag)), `our sync ${tag}`);
+};
 const syncOf = (tag: string, lastChance = false) => JSON.stringify({ sync: tag, lastChance });
 /** Waits until both sides last reported `s` live. */
 const reported = (s: string) =>
@@ -171,7 +178,7 @@ test('dispatchSyncEvent with lastChance: Chrome fires it as the last chance, the
     dispatchSync(t.ours, scope, 'last-ours', true),
     /the browser decides whether a sync event is the last chance/
   );
-  await sleep(500);
+  await syncFence(scope, 'after-last');
   assert.ok(!(await posted()).some(p => p.includes('last-ours')));
 });
 
@@ -189,17 +196,18 @@ test('dispatchSyncEvent offline: Chrome fires it at once, the page fails rather 
     await t.page.setOfflineMode(false);
   }
   // Nothing was registered, so nothing fires once online again.
-  await sleep(500);
+  await until(() => t.page.evaluate(() => navigator.onLine), 'the page to be online');
+  await syncFence(scope, 'after-offline');
   assert.ok(!(await posted()).some(p => p.includes('offline-ours')));
 });
 
 test('dispatchSyncEvent on a registration with no active worker succeeds without effect', async () => {
   const held = scope + 'held/';
   await collect();
-  // Installing for 3s: the registration has no active worker meanwhile.
+  // Installing until it is told to go on: the registration has no active worker meanwhile.
   await t.page.evaluate(
     (src, s) => navigator.serviceWorker.register(src, { scope: s }).then(() => {}),
-    `${scope}sw-events.js?hold=3000`,
+    `${scope}sw-events.js?hold`,
     held
   );
   await reported(held);
@@ -216,11 +224,17 @@ test('dispatchSyncEvent on a registration with no active worker succeeds without
     await dispatchSync(side, held, tag);
   }
   // Once active, the worker gets neither: none was kept for it.
-  await t.page.evaluate(async s => {
-    const reg = await navigator.serviceWorker.getRegistration(s);
-    while (!reg?.active) await new Promise(r => setTimeout(r, 50));
-  }, held);
-  await sleep(1000);
+  await t.page.evaluate(
+    async s => (await navigator.serviceWorker.getRegistration(s))?.installing?.postMessage({ type: 'RELEASE' }),
+    held
+  );
+  await until(
+    () => t.page.evaluate(async s => !!(await navigator.serviceWorker.getRegistration(s))?.active, held),
+    'the held worker to be active'
+  );
+  await dispatchSync(t.chrome, held, 'released-chrome');
+  await until(async () => (await posted()).includes(syncOf('released-chrome')), "Chrome's sync once active");
+  await syncFence(held, 'released-ours');
   assert.deepEqual(
     (await posted()).filter(p => p.includes('held-')),
     []

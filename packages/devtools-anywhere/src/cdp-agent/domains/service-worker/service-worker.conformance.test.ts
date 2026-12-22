@@ -17,7 +17,8 @@ setUpAndTearDown(
       await navigator.serviceWorker.register(scope + 'sw.js', { scope });
       const reg = await navigator.serviceWorker.getRegistration(scope);
       // Waits for it to activate, which the worker does at once.
-      while (!reg?.active) await new Promise(resolve => setTimeout(resolve, 50));
+      for (const start = Date.now(); !reg?.active; await new Promise(resolve => setTimeout(resolve, 50)))
+        if (Date.now() - start > 10000) throw new Error('timed out waiting for the worker to be active');
     }, scope);
   },
   () => env?.close()
