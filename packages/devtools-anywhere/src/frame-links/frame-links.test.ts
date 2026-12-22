@@ -916,46 +916,60 @@ test('a cross-origin embed of type image/svg+xml is linked: Chrome gives it a fr
 
 // Measured in Chrome 159: an embed keeps the frame it has when its type is set to an image's, its
 // src removed or set to an image's: the window may still be its.
-test("an embed made to show an image keeps its frame, whose window is not taken for another embed's", async () => {
-  assert.ok(env);
-  const page = await embedParent();
-  try {
-    const other = new URL(fixtureUrl(env, 'frames/child-windows-child.html', '127.0.0.1'));
-    other.searchParams.set('n', 'a');
-    await addEmbed(page, 'a', other.href);
-    await page.waitForFunction(() => window.length === 1, { timeout: 5000, polling: 50 });
-    // A client reads the document while embed a may hold a frame.
-    await page.evaluate(
-      () =>
-        new Promise(resolve => {
-          const session = window.DevtoolsAnywhere.createCdpSession();
-          session.onMessage(resolve);
-          void session.dispatch(JSON.stringify({ id: 1, method: 'DOM.getDocument', params: { depth: -1 } }));
-        })
-    );
-    // Then made to show an image, and an embed of an image added, which gets no frame.
-    await page.evaluate(() => document.getElementById('a')?.setAttribute('type', 'image/png'));
-    await addEmbed(page, 'b', new URL('../assets/pixel.png', other).href);
-    // The image has come, and the embed shows it.
-    await page.waitForFunction(
-      () => performance.getEntriesByType('resource').some(e => e.name.endsWith('/pixel.png')),
-      { timeout: 5000, polling: 50 }
-    );
-    await drawn(page);
-    assert.equal(await page.evaluate(() => window.length), 1);
-    // Embed a's window loads a page that links: it could be either embed's.
-    await page.evaluate(url => {
-      const win = window[0];
-      if (win) win.location.href = url;
-    }, linkableChild());
-    const child = await childFrame(page);
-    await child.waitForFunction(() => 'DevtoolsAnywhere' in window);
-    await handshaken(page, child);
-    assert.deepEqual(await links(page), [], "either embed's");
-  } finally {
-    await page.close();
-  }
-});
+// Seen to hold it at either moment: its cross-origin document there, or still the blank one, of the
+// parent's origin, that its frame starts with.
+for (const loaded of [true, false])
+  test(`an embed made to show an image ${loaded ? 'once loaded' : 'while it loads'} keeps its frame, whose window is not taken for another embed's`, async () => {
+    assert.ok(env);
+    const page = await embedParent();
+    try {
+      const other = new URL(fixtureUrl(env, 'frames/child-windows-child.html', '127.0.0.1'));
+      other.searchParams.set('n', 'a');
+      if (!loaded) other.searchParams.set('delay', '3000');
+      await addEmbed(page, 'a', other.href);
+      await page.waitForFunction(() => window.length === 1, { timeout: 5000, polling: 50 });
+      /** Whether embed a's window has its cross-origin document, which is out of reach. */
+      const crossOrigin = () => {
+        try {
+          return !window[0]?.document;
+        } catch {
+          return true;
+        }
+      };
+      if (loaded) await page.waitForFunction(crossOrigin, { timeout: 5000, polling: 50 });
+      // A client reads the document while embed a may hold a frame.
+      await page.evaluate(
+        () =>
+          new Promise(resolve => {
+            const session = window.DevtoolsAnywhere.createCdpSession();
+            session.onMessage(resolve);
+            void session.dispatch(JSON.stringify({ id: 1, method: 'DOM.getDocument', params: { depth: -1 } }));
+          })
+      );
+      assert.equal(await page.evaluate(crossOrigin), loaded);
+      // Then made to show an image, and an embed of an image added, which gets no frame.
+      await page.evaluate(() => document.getElementById('a')?.setAttribute('type', 'image/png'));
+      await addEmbed(page, 'b', new URL('../assets/pixel.png', other).href);
+      // The image has come, and the embed shows it.
+      await page.waitForFunction(
+        () => performance.getEntriesByType('resource').some(e => e.name.endsWith('/pixel.png')),
+        { timeout: 5000, polling: 50 }
+      );
+      await drawn(page);
+      assert.equal(await page.evaluate(() => window.length), 1);
+      // Embed a's window loads a page that links: it could be either embed's.
+      await page.evaluate(url => {
+        const win = window[0];
+        if (win) win.location.href = url;
+      }, linkableChild());
+      const child = await childFrame(page);
+      await child.waitForFunction(() => 'DevtoolsAnywhere' in window);
+      await handshaken(page, child);
+      assert.deepEqual(await links(page), [], "either embed's");
+    } finally {
+      await page.close();
+    }
+  });
 
 // An opaque origin's hello is heeded only when the list names sandboxed, as another origin's only
 // when the list names it: till then, its window is not taken for any element's.
