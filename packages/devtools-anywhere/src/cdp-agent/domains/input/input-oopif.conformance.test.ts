@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import type { Env } from '../../../../test-support/conformance.ts';
 import { launchOopif } from '../../../../test-support/oopif/oopif.ts';
 import { chromeSide, get, oursSide, type Side } from '../../../../test-support/oopif/oopif-sides.ts';
+import { until } from '../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 
@@ -289,7 +290,14 @@ async function overlay(side: Side) {
     button: 'left',
     clickCount: 1,
   });
-  await new Promise(r => setTimeout(r, 300));
+  await until(
+    async () => (await side.events()).slice(from).map(e => e.method),
+    methods => methods.includes('Overlay.inspectNodeRequested'),
+    'Overlay.inspectNodeRequested'
+  );
+  // Any other of either page is told by the frames after, and before the answer of a command on its session.
+  for (let i = 0; i < 3; i++) await drawn(side);
+  for (const sessionId of ['', side.child]) await side.send('DOM.getDocument', { depth: 0 }, sessionId);
   const inspected = [];
   for (const e of (await side.events()).slice(from).filter(e => e.method.startsWith('Overlay.'))) {
     const session = e.sessionId === '' ? 'root' : e.sessionId === side.child ? 'child' : e.sessionId;

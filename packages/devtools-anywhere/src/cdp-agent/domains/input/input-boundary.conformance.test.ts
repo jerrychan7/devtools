@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { frames as framesOf, inputFence } from '../../../../test-support/waits.ts';
 
 // The page's boundary events (over, out, enter, leave) as the mouse moves between elements, into a
 // same-origin iframe and out of the viewport, and where input out of the viewport goes.
@@ -132,8 +133,9 @@ async function run(side: Side, steps: (Step | Action)[]) {
   });
   for (const step of steps)
     await (typeof step === 'function' ? step(side) : side.send('Input.dispatchMouseEvent', step as never));
-  // Give an asynchronous wheel time to arrive.
-  await new Promise(r => setTimeout(r, 200));
+  // A wheel reaches the page after Chrome answered it; then the frames an event too many could come in.
+  await inputFence(t);
+  await framesOf(t.page, 12);
   const events = await t.page.evaluate(() => window.__inputEvents?.slice() ?? []);
   // Off the page, so that this side's hover does not follow the page's changes while the other runs.
   await side.send('Input.dispatchMouseEvent', move(-1, -1) as never);
