@@ -227,8 +227,8 @@ function cssIdOf(
   return id;
 }
 
-/** `0.3` → `"30%"`: Blink's number formatting, which drops the float noise of `0.3 * 100`. */
-const percent = (offset: number) => `${Number((offset * 100).toPrecision(6))}%`;
+/** `0.3` → `"30%"`: Blink multiplies and formats doubles as JS does, noise and all (`0.55` → `"55.00000000000001%"`). */
+const percent = (offset: number) => `${offset * 100}%`;
 
 /**
  * Who an effect animates: its element, or the pseudo-element of it the effect names. Of the other
