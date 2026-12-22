@@ -40,8 +40,8 @@ declare global {
     __mqNoReference: [string, boolean][];
     /** A WeakRef to a MediaQueryList nobody holds: the garbage collector must take it, or the test proves nothing. */
     __mqControl: WeakRef<MediaQueryList>;
-    /** The animation frames the page has run, counted by the loop startFrames starts. */
-    __frames: number;
+    /** Lets the page's frames go on, once inOneFrame has made its changes: gives whether one ran before that. */
+    __resumeFrames(): Promise<boolean>;
   }
 }
 
@@ -97,12 +97,15 @@ async function inTurn<T>(t: TestPage, run: (side: Side) => Promise<T>): Promise<
   return { chrome, ours };
 }
 
-/** Two frames and a short settle: the rendering step that reports media changes has run by then. */
+/**
+ * Waits for three frames, by the end of which every change event of what was done before has come. The browser
+ * evaluates the queries in a frame, after its callbacks at the latest, and fires their events before the callbacks of
+ * the next one; ours come in the callbacks of the first frame, or with those events of the browser's.
+ */
 const settle = (t: TestPage) =>
-  t.page.evaluate(
-    () =>
-      new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 50))))
-  );
+  t.page.evaluate(async () => {
+    for (let i = 0; i < 3; i++) await new Promise(resolve => requestAnimationFrame(resolve));
+  });
 
 /** Whether each query matches in the page now. */
 const matchesNow = (t: TestPage, queries: string[]) =>
@@ -595,41 +598,44 @@ test('a width change is still reported while another feature is emulated', async
   }
 });
 
-/** Counts the page's animation frames: a frame that comes between two calls shows as a change of the count. */
-const startFrames = (t: TestPage) =>
-  t.page.evaluate(() => {
-    window.__frames = 0;
-    const loop = () => {
-      window.__frames++;
-      requestAnimationFrame(loop);
-    };
-    requestAnimationFrame(loop);
-  });
-const frameCount = (t: TestPage) => t.page.evaluate(() => window.__frames);
-
 /**
- * Makes `changes` back to back, so that they all reach the page before its next frame. `prepare` puts the page in
- * the state they start from, and runs before every try: a try in which a frame came between the changes is made
- * again, so that they always land in one frame. The caller settles and reads the record afterwards.
+ * Makes `changes`, one after the other, while the page's frames are stopped, so that its next frame sees them all,
+ * however slow the machine is. A view transition stops them: the browser renders nothing while the transition's update
+ * callback has not ended, but the page's tasks, and so the commands, run as ever (a `debugger` statement would not do:
+ * Chrome still evaluates the media queries while the page is paused there). The caller settles and reads the record
+ * afterwards.
  */
-async function inOneFrame(
-  t: TestPage,
-  prepare: () => Promise<void>,
-  changes: (() => Promise<unknown>)[]
-): Promise<void> {
-  for (let attempt = 1; ; attempt++) {
-    await prepare();
-    const before = await frameCount(t);
-    await Promise.all(changes.map(change => change()));
-    if ((await frameCount(t)) === before) return;
-    assert.ok(attempt < 20, 'the changes kept landing in different frames');
-  }
+async function inOneFrame(t: TestPage, changes: (() => Promise<unknown>)[]): Promise<void> {
+  await t.page.evaluate(
+    () =>
+      new Promise<void>(stopped => {
+        const transition = document.startViewTransition(
+          () =>
+            new Promise<void>(end => {
+              let ran = false;
+              requestAnimationFrame(() => (ran = true));
+              window.__resumeFrames = async () => {
+                const before = ran;
+                end();
+                transition.skipTransition();
+                await transition.finished;
+                return before;
+              };
+              stopped();
+            })
+        );
+        // Skipped, the transition is never ready.
+        transition.ready.catch(() => {});
+      })
+  );
+  for (const change of changes) await change();
+  // Chrome ends a transition whose callback takes over four seconds.
+  assert.equal(await t.page.evaluate(() => window.__resumeFrames()), false, 'a frame ran between the changes');
 }
 
 test('a width change in the frame its emulation is set: one change event', async () => {
   const t = await open();
   try {
-    await startFrames(t);
     const scheme = await otherScheme(t);
     await watch(t, 'wide', `(prefers-color-scheme: ${scheme}) and (min-width: 900px)`);
     const { chrome, ours } = await inTurn(t, async side => {
@@ -640,7 +646,8 @@ test('a width change in the frame its emulation is set: one change event', async
         await settle(t);
         await takeChanges(t);
       };
-      await inOneFrame(t, prepare, [
+      await prepare();
+      await inOneFrame(t, [
         () => side.send('Emulation.setEmulatedMedia', schemeEmulation(scheme)),
         () => t.page.setViewport({ width: 1000, height: 600 }),
       ]);
@@ -659,9 +666,20 @@ test('a width change in the frame its emulation is set: one change event', async
 test('an emulation undone in the frame it is set, by a width change or by clearing it: no change event', async () => {
   const t = await open();
   try {
-    await startFrames(t);
     const scheme = await otherScheme(t);
     await watch(t, 'wide', `(prefers-color-scheme: ${scheme}) and (min-width: 900px)`);
+    // The sentinel: a change of the height alone, which the browser reports after all that came before it. The record
+    // up to its event is what the changes measured gave.
+    await watch(t, 'sentinel', '(min-height: 700px)', ['add1']);
+    const untilSentinel = async (width: number) => {
+      await t.page.setViewport({ width, height: 800 });
+      await t.page
+        .waitForFunction(() => window.__mqChanges.some(c => c.label === 'sentinel'), { timeout: 10_000 })
+        .catch(e => assert.fail(`waiting for the sentinel's change event: ${e}`));
+      const fired = brief(await takeChanges(t));
+      assert.equal(fired.pop(), 'sentinel.add1=true');
+      return fired;
+    };
     const { chrome, ours } = await inTurn(t, async side => {
       // At 1000px the emulated query holds: each case starts from there.
       const prepare = async () => {
@@ -670,19 +688,18 @@ test('an emulation undone in the frame it is set, by a width change or by cleari
         await settle(t);
         await takeChanges(t);
       };
-      await inOneFrame(t, prepare, [
+      await prepare();
+      await inOneFrame(t, [
         () => side.send('Emulation.setEmulatedMedia', schemeEmulation(scheme)),
         () => t.page.setViewport({ width: 800, height: 600 }),
       ]);
-      await settle(t);
-      const byWidth = brief(await takeChanges(t));
+      const byWidth = await untilSentinel(800);
       await prepare();
-      await inOneFrame(t, prepare, [
+      await inOneFrame(t, [
         () => side.send('Emulation.setEmulatedMedia', schemeEmulation(scheme)),
         () => side.send('Emulation.setEmulatedMedia', NONE),
       ]);
-      await settle(t);
-      const byClearing = brief(await takeChanges(t));
+      const byClearing = await untilSentinel(1000);
       await prepare();
       return { byWidth, byClearing };
     });
@@ -696,7 +713,6 @@ test('an emulation undone in the frame it is set, by a width change or by cleari
 test('a width change and an emulation cleared in one frame: one change event', async () => {
   const t = await open();
   try {
-    await startFrames(t);
     const scheme = await otherScheme(t);
     await watch(t, 'wide', `(prefers-color-scheme: ${scheme}) and (min-width: 900px)`);
     const { chrome, ours } = await inTurn(t, async side => {
@@ -707,7 +723,8 @@ test('a width change and an emulation cleared in one frame: one change event', a
         await settle(t);
         await takeChanges(t);
       };
-      await inOneFrame(t, prepare, [
+      await prepare();
+      await inOneFrame(t, [
         () => t.page.setViewport({ width: 800, height: 600 }),
         () => side.send('Emulation.setEmulatedMedia', NONE),
       ]);
@@ -729,7 +746,6 @@ test('a width change and an emulation cleared in one frame: one change event', a
 test('a list the emulation does not touch reports its own change once, in a frame an emulation is set', async () => {
   const t = await open();
   try {
-    await startFrames(t);
     const scheme = await otherScheme(t);
     await watch(t, 'plain', '(min-width: 900px)');
     await watch(t, 'emulated', `(prefers-color-scheme: ${scheme}) and (min-width: 900px)`);
@@ -740,7 +756,8 @@ test('a list the emulation does not touch reports its own change once, in a fram
         await settle(t);
         await takeChanges(t);
       };
-      await inOneFrame(t, prepare, [
+      await prepare();
+      await inOneFrame(t, [
         () => side.send('Emulation.setEmulatedMedia', schemeEmulation(scheme)),
         () => t.page.setViewport({ width: 1000, height: 600 }),
       ]);
