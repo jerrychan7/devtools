@@ -280,6 +280,18 @@ describe('sendBeacon, EventSource and WebSocket', () => {
             // Nor the net error of a connection closed without a response.
             if (e.errorText === 'net::ERR_EMPTY_RESPONSE') e.errorText = 'net::ERR_FAILED';
           }
+          // A response the source refused: Chrome cancels its load, and reports it finished unless
+          // the cancel won the race with the end of the response (a few times in a hundred, body or
+          // not). The page cannot tell which: its Resource Timing entry can be the same either way.
+          const last = chrome.events.at(-1);
+          if (bad !== 'cors' && bad !== 'closed' && last?.errorText === 'net::ERR_ABORTED' && last.canceled)
+            chrome.events[chrome.events.length - 1] = {
+              ...last,
+              name: 'loadingFinished',
+              type: undefined,
+              errorText: undefined,
+              canceled: undefined,
+            };
           // The source retries every 3 s: the server may get one more before it is closed.
           if (bad === 'closed') chrome.hits = ours.hits = Math.min(chrome.hits, ours.hits, 3);
         }

@@ -5,6 +5,7 @@
 // one session per client that attaches the worker's target.
 import {
   CLASSIC,
+  FAILED,
   HELLO,
   MODULE,
   type PageUserAgent,
@@ -37,6 +38,8 @@ const guard = (f: () => void) => {
   }
 };
 const nativeError = console.error.bind(console);
+/** The worker's own postMessage, before the page's script can replace it. */
+const nativePost = w.postMessage;
 
 const hash = w.location.hash.slice(1);
 const kind = hash[0];
@@ -184,7 +187,10 @@ function start(url: string, module: boolean) {
   const report = (failed: NonNullable<PortMessage['failed']>, end: boolean) => {
     failure = [failed, end];
     if (!control) return;
-    control.postMessage({ failed } satisfies PortMessage);
+    // As the worker's own message, not on the control port: the page gets a port's messages and
+    // the worker's in no set order, and its listeners must see the error before what the worker
+    // posts after it (a module that throws once it set onmessage answers the messages held).
+    nativePost.call(w, { [HELLO]: FAILED, failed });
     if (end) w.close();
   };
   // A classic script that failed to load or to parse throws out of importScripts(): no uncaught

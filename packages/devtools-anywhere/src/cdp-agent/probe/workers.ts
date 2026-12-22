@@ -1,5 +1,6 @@
 import {
   CLASSIC,
+  FAILED,
   HELLO,
   MODULE,
   type PageUserAgent,
@@ -312,7 +313,20 @@ export function hookWorkers(
         // Before the page's own listeners: the agent's first message says it runs; an error before
         // it, that it did not start.
         listen.call(worker, 'message', event => {
-          if (state.up || (event as MessageEvent).data?.[HELLO] !== UP) return;
+          const data = (event as MessageEvent<Record<string, unknown> | null>).data;
+          // The page's script failed to load or to run: the worker's error as the browser fires it,
+          // in its place among the worker's messages (worker/index.ts, report).
+          if (state.up && !state.native && data?.[HELLO] === FAILED) {
+            event.stopImmediatePropagation();
+            const failed = (data as PortMessage).failed;
+            if (failed)
+              dispatch.call(
+                worker,
+                failed.message === undefined ? new Event('error') : new ErrorEvent('error', failed)
+              );
+            return;
+          }
+          if (state.up || data?.[HELLO] !== UP) return;
           event.stopImmediatePropagation();
           state.up = true;
           byWorker.set(worker, record);
@@ -331,10 +345,6 @@ export function hookWorkers(
           if (event.data.loaded && blob) done(blob);
           if (event.data.closed) end(record);
           if (event.data.resumed) record.waiting = false;
-          // The page's script failed to load or to run: the worker's error as the browser fires it.
-          const failed = event.data.failed;
-          if (failed)
-            dispatch.call(worker, failed.message === undefined ? new Event('error') : new ErrorEvent('error', failed));
         };
         if (blob) setTimeout(() => loading.has(blob) && done(blob), REVOKE_DELAY);
         return worker;
