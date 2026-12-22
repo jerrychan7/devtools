@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, type Pixels } from '../../../../test-support/png-pixels.ts';
@@ -135,9 +136,21 @@ async function shift(side: Side, inFrame: boolean, points: number[][]) {
   );
   await new Promise(r => setTimeout(r, 300));
   await side.send('Overlay.setShowLayoutShiftRegions', { result: true });
-  await t.page.evaluate(inFrame => {
+  // Shots from once the page has the shift: its observers are given it in a task of their own after
+  // the frame, which a busy page runs some frames late. Ours draws from then, Chrome from the frame of
+  // the shift: the shots are compared by fade step, not one for one.
+  await t.page.evaluate(async inFrame => {
     const doc = inFrame ? (document.querySelector('iframe')?.contentDocument ?? document) : document;
+    const win = doc.defaultView as Window & typeof globalThis;
+    const reported = new Promise<void>(resolve => {
+      const observer = new win.PerformanceObserver(() => {
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe({ type: 'layout-shift' });
+    });
     (doc.getElementById('gap') as HTMLElement).style.height = '40px';
+    await reported;
   }, inFrame);
   const shots: number[][][] = [];
   for (let i = 0; i < 3; i++) {
@@ -154,6 +167,21 @@ async function shift(side: Side, inFrame: boolean, points: number[][]) {
 /** Whether two shots' pixels are within `tolerance` of each other in every channel. */
 const close = (a: number[][][], b: number[][][], tolerance: number) =>
   a.every((shot, i) => shot.every((px, j) => px.every((c, k) => Math.abs(c - (b[i]?.[j]?.[k] ?? -999)) <= tolerance)));
+
+/**
+ * The fill's alpha out of 255 in a shot of the three points, if it is the blue of one fade step over
+ * white and the grey box, none beside: Chrome's FadedBlue, trunc(step * 60 / 50) at steps 50 to 1.
+ */
+function fadeAlpha([white = [], grey = [], beside = []]: number[][]): number | undefined {
+  const alpha = 255 - (white[0] ?? 0);
+  const over = (c: number, base: number) => base + ((c - base) * alpha) / 255;
+  const near = (px: number[], want: number[]) => px.every((c, i) => Math.abs(c - (want[i] ?? -999)) <= 2);
+  const blue = [over(0, 255), over(0, 255), 255];
+  const greyBlue = [over(0, 204), over(0, 204), over(255, 204)];
+  const steps = Array.from({ length: 50 }, (_, i) => Math.trunc(((i + 1) * 60) / 50));
+  if (!steps.includes(alpha) || !near(white, blue) || !near(grey, greyBlue)) return undefined;
+  return near(beside, [255, 255, 255]) ? alpha : undefined;
+}
 
 for (const inFrame of [false, true])
   test(`layout shift regions flash blue where the layout shifted, as in Chrome${inFrame ? ", not an iframe's" : ''}`, async () => {
@@ -175,33 +203,25 @@ for (const inFrame of [false, true])
     if (inFrame) {
       // Chrome does not show an iframe's shifts.
       assert.deepEqual(chrome, [after, after, after, after]);
-    } else {
-      // Chrome's blue, alpha 60/255 at first (a frame or so of fading later when screenshot), over
-      // white and the grey box; none beside.
-      assert.ok(
-        close(
-          [chrome[0] ?? []],
-          [
-            [
-              [198, 198, 255],
-              [158, 158, 215],
-              [255, 255, 255],
-            ],
-          ],
-          8
-        ),
-        JSON.stringify(chrome)
-      );
     }
     const ours = await shift(t.ours, inFrame, points);
-    // The fade is counted in frames, which our screenshots and Chrome's catch some frames apart: the
-    // first flash alike, then fading (never bluer), then gone.
-    assert.ok(close([ours[0] ?? []], [chrome[0] ?? []], 8), JSON.stringify({ ours, chrome }));
-    for (let i = 1; i < 3; i++)
-      assert.ok(close([ours[i] ?? []], [chrome[i] ?? []], 30), JSON.stringify({ ours, chrome }));
-    const red = (shots: number[][][]) => shots.map(shot => shot[0]?.[0] ?? 0);
-    for (let i = 1; i < 4; i++) assert.ok((red(ours)[i] ?? 0) >= (red(ours)[i - 1] ?? 0), JSON.stringify(ours));
     assert.deepEqual(ours[3], after);
+    if (inFrame) {
+      assert.deepEqual(ours, chrome);
+      return;
+    }
+    // The fade is counted in frames, which each side's shots catch some frames into it, and a busy
+    // page runs fewer of them between shots than Chrome's compositor (measured in Chrome 159: its
+    // flash gone by the second shot, ours still showing). In both, the first shot one step of
+    // Chrome's blue (alpha 60/255 down) in the first half of the fade (alpha 30 or more), each one
+    // after a step no bluer, or the flash gone (as after) for good.
+    for (const shots of [chrome, ours]) {
+      const alphas = shots.slice(0, 3).map(shot => (isDeepStrictEqual(shot, after) ? 0 : fadeAlpha(shot)));
+      assert.ok(
+        (alphas[0] ?? 0) >= 30 && alphas.every((a, i) => a !== undefined && (i === 0 || a <= (alphas[i - 1] ?? 0))),
+        JSON.stringify({ alphas, ours, chrome })
+      );
+    }
   });
 
 test('Overlay.disable turns the layout shift regions off, as in Chrome', async () => {
