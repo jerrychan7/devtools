@@ -295,9 +295,10 @@ async function overlay(side: Side) {
     methods => methods.includes('Overlay.inspectNodeRequested'),
     'Overlay.inspectNodeRequested'
   );
-  // Any other of either page is told by the frames after, and before the answer of a command on its session.
+  // Any other of either page is told by the frames after, and before the answer of a command on its session
+  // (not DOM.getDocument, which takes back the node ids given, the highlighted node's too).
   for (let i = 0; i < 3; i++) await drawn(side);
-  for (const sessionId of ['', side.child]) await side.send('DOM.getDocument', { depth: 0 }, sessionId);
+  for (const sessionId of ['', side.child]) await side.send('Page.getFrameTree', {}, sessionId);
   const inspected = [];
   for (const e of (await side.events()).slice(from).filter(e => e.method.startsWith('Overlay.'))) {
     const session = e.sessionId === '' ? 'root' : e.sessionId === side.child ? 'child' : e.sessionId;
