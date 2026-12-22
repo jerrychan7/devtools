@@ -1007,6 +1007,14 @@ test('the toolbar keeps DevTools open across reloads, and reloads the page', { s
     // asElement() is typed as a handle to any Node; the page function returns an Element or null.
     return handle.asElement() as ElementHandle<Element> | null;
   };
+  /**
+   * Clicks a button of a frontend that has just loaded. Not with the mouse: its info bars slide in
+   * above the toolbar, which moves the button away between finding where it is and the click.
+   */
+  const press = async (label: string) =>
+    (await waitFor(() => button(label))).evaluate(b => {
+      if (b instanceof HTMLElement) b.click();
+    });
   const inShell = () => page.evaluate(() => !!document.getElementById('devtools-anywhere-page'));
 
   assert.ok(await button('Reload page'), 'the reload button');
@@ -1035,16 +1043,16 @@ test('the toolbar keeps DevTools open across reloads, and reloads the page', { s
     frontend = await waitFor(() => page.frames().find(f => f.url().includes('anywhere_app.html')));
     return (await text()).includes('DevTools stays open across reloads');
   });
-  await (await waitFor(() => button('Stop keeping DevTools open'))).click();
+  await press('Stop keeping DevTools open');
   await waitFor(async () => !(await inShell()));
   // Asked not to, the dialog is skipped the next time.
-  await (await waitFor(() => button('Keep DevTools open'))).click();
+  await press('Keep DevTools open');
   await waitFor(inShell);
   assert.equal(await button('Reload and keep open'), null);
   await waitFor(async () => {
     frontend = await waitFor(() => page.frames().find(f => f.url().includes('anywhere_app.html')));
     return (await text()).includes('DevTools stays open across reloads');
   });
-  await (await waitFor(() => button('Stop keeping DevTools open'))).click();
+  await press('Stop keeping DevTools open');
   await waitFor(async () => !(await inShell()));
 });
