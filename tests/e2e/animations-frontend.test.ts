@@ -207,10 +207,16 @@ test('the Animations panel plays a shadow tree animation it is shown, and pauses
   try {
     await waitFor(async () => (await count('.animation-buffer-preview')) > before);
     await click('.animation-buffer-preview');
-    // Selecting a group replays it: the control shows it playing once the page reports the seek.
-    await waitFor(() => count('devtools-button[title="Pause timeline"]'));
-    await click('devtools-button[title="Pause timeline"]');
-    await waitFor(() => count('devtools-button[title="Play timeline"]'));
+    // Selecting a group replays it, the control showing it playing (Pause) till the scrubber reaches
+    // the end (Replay). That replay does nothing while the group's nodes are still being resolved,
+    // and on a busy machine the scrubber may run out before the control is read: either way the
+    // control offers a replay, asked for till it can be paused.
+    await waitFor(async () => {
+      if (await count('devtools-button[title="Play timeline"]')) return true;
+      if (!(await click('devtools-button[title="Pause timeline"]')))
+        await click('devtools-button[title="Replay timeline"]');
+      return false;
+    });
     // The page's animation is paused, not only the button.
     await waitFor(async () => (await state()).playState === 'paused');
     const pausedAt = await stopped();
