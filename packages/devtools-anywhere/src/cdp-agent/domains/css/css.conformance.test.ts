@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, waitForBoth, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../test-support/conformance.ts';
+import { settled } from '../../../../test-support/waits.ts';
 
 type DomNode = Protocol.DOM.Node;
 
@@ -407,17 +408,13 @@ describe('CSS', () => {
     await t.ours.send('CSS.disable');
     try {
       // The @import brings a sheet: like Chrome, a disabled CSS domain does not report it.
-      // Ours hears of it by this very event, when enabled: past it, it would have been reported.
-      await t.page.evaluate(() => {
-        const loaded = new Promise<void>((resolve, reject) => {
-          document.addEventListener('load', e => e.target instanceof HTMLStyleElement && resolve(), true);
-          setTimeout(() => reject(new Error('timed out waiting for the @import to load')), 5000);
-        });
-        loaded.catch(() => {});
-        Reflect.set(window, '__importLoaded', loaded);
-      });
+      // A data: URL loads within the command, so the page fires no load event for it.
       await t.ours.send('CSS.setStyleSheetText', { styleSheetId, text: `@import url("data:text/css,b{}");\n${text}` });
-      await t.page.evaluate(() => Reflect.get(window, '__importLoaded') as Promise<void>);
+      const imported = await t.page.evaluate(() =>
+        [...document.styleSheets].some(({ cssRules: [rule] }) => rule instanceof CSSImportRule && rule.styleSheet)
+      );
+      assert.ok(imported, 'the @import brought its sheet');
+      await settled(t, { sides: [t.ours] });
       assert.equal((await t.ours.events('CSS.styleSheetAdded')).length, count);
       await t.ours.send('CSS.setStyleSheetText', { styleSheetId, text });
     } finally {
