@@ -7,7 +7,15 @@ import { setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import assert from 'node:assert/strict';
 import type { Env } from '../../../../../../tests/support/browser.ts';
 import { launchOopif } from '../../../../test-support/oopif/oopif.ts';
-import { chromeSide, get, type MergedSide, oursSide } from '../../../../test-support/oopif/merged-sides.ts';
+import {
+  chromeSide,
+  get,
+  type MergedSide,
+  oursSide,
+  type Received,
+} from '../../../../test-support/oopif/merged-sides.ts';
+import { childContext } from '../../../../test-support/oopif/sandboxed-overlay.ts';
+import { until } from '../../../../test-support/settled.ts';
 
 let env: Env | undefined;
 const sides: { name: string; side: MergedSide }[] = [];
@@ -23,7 +31,6 @@ setUpAndTearDown(
   }
 );
 
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const children = (node: unknown): unknown[] => {
   const list = get(node, 'children');
   return Array.isArray(list) ? list : [];
@@ -58,6 +65,28 @@ async function nodes(side: MergedSide) {
   };
 }
 
+let fences = 0;
+/**
+ * The events from the `from`th on, up to those of a change the frame's own script then makes to its body: what was
+ * done to the frame before has been reported by then. By script, not by a command, which DOM.undo would undo.
+ */
+async function eventsBeforeFence(side: MergedSide, from: number): Promise<Received[]> {
+  const value = `fence${++fences}`;
+  const expression = `void document.body.setAttribute('data-fence', '${value}')`;
+  await side.send('Runtime.evaluate', { expression, contextId: await childContext(side) });
+  let events: Received[] = [];
+  const end = await until(
+    async () => {
+      events = (await side.events()).slice(from);
+      const at = events.findIndex(e => e.method === 'DOM.attributeModified' && e.params['value'] === value);
+      return at >= 0 && at;
+    },
+    value,
+    () => events.map(e => e.method)
+  );
+  return events.slice(0, end);
+}
+
 const attrs = async (side: MergedSide, nodeId: number) => {
   const reply = await side.send('DOM.getAttributes', { nodeId });
   return get(reply, 'attributes') ?? reply;
@@ -70,8 +99,7 @@ test("editing the sandboxed frame's nodes: its events on the page's session, as 
     await side.send('DOM.setAttributeValue', { nodeId: target, name: 'data-k', value: 'v' });
     await side.send('DOM.removeAttribute', { nodeId: target, name: 'data-k' });
     await side.send('DOM.setOuterHTML', { nodeId: target, outerHTML: '<p id="target">edited</p><i>x</i>' });
-    await wait(300);
-    const events = (await side.events()).slice(from).filter(e => e.method.startsWith('DOM.'));
+    const events = (await eventsBeforeFence(side, from)).filter(e => e.method.startsWith('DOM.'));
     const described = [];
     for (const e of events) {
       const id = get(e.params, 'nodeId') ?? get(get(e.params, 'node'), 'nodeId');
@@ -90,8 +118,7 @@ test("removeNode of a sandboxed frame's node: childNodeRemoved with its ids, as 
     const { body, target } = await nodes(side);
     const from = (await side.events()).length;
     await side.send('DOM.removeNode', { nodeId: target });
-    await wait(300);
-    const removed = (await side.events()).slice(from).filter(e => e.method === 'DOM.childNodeRemoved');
+    const removed = (await eventsBeforeFence(side, from)).filter(e => e.method === 'DOM.childNodeRemoved');
     await side.send('DOM.undo');
     return removed.map(e => ({
       parent: get(e.params, 'parentNodeId') === body,
@@ -139,8 +166,7 @@ test('DOM.disable then DOM.enable: the sandboxed frame still reports its edits, 
     const { target } = await nodes(side);
     const from = (await side.events()).length;
     await side.send('DOM.setAttributeValue', { nodeId: target, name: 'data-e', value: '1' });
-    await wait(300);
-    const events = (await side.events()).slice(from).filter(e => e.method === 'DOM.attributeModified');
+    const events = (await eventsBeforeFence(side, from)).filter(e => e.method === 'DOM.attributeModified');
     await side.send('DOM.removeAttribute', { nodeId: target, name: 'data-e' });
     return events.map(e => get(e.params, 'nodeId') === target);
   });

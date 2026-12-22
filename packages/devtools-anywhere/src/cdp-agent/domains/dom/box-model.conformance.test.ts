@@ -284,8 +284,9 @@ test('a 45° inline element in a scrolled scroller is estimated without scrollin
     // client rectangles rather than measured, and not compared with Chrome's.
     assert.ok(oq.quads.length > 0, id);
   }
-  await new Promise(r => setTimeout(r, 100));
-  const after = await t.page.evaluate(() => {
+  const after = await t.page.evaluate(async () => {
+    // A scroll event goes out in the frame after the scroll.
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     const s = document.getElementById('m45-scroller');
     const events: unknown = Reflect.get(window, '__m45Events');
     return [s?.scrollLeft, s?.scrollTop, typeof events === 'function' ? events() : -1];

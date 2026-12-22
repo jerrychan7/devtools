@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import type { Env } from '../../../../test-support/conformance.ts';
 import { launchOopif } from '../../../../test-support/oopif/oopif.ts';
 import { chromeSide, get, oursSide, type Side } from '../../../../test-support/oopif/oopif-sides.ts';
+import { until } from '../../../../test-support/settled.ts';
 
 let env: Env | undefined;
 
@@ -19,14 +20,11 @@ setUpAndTearDown(
 );
 
 /**
- * Waits a while in both pages, for scrolls to land and the parent to hear its iframe: by timers,
- * as Chrome draws no frames for a cross-origin iframe out of view, whose animation frames wait.
+ * The parent's page laid out and drawn as it was just made. The iframe's own is laid out by the command: Chrome
+ * draws no frames for a cross-origin iframe out of view, whose animation frames wait.
  */
-async function settled(side: Side) {
-  const wait = 'new Promise(r => setTimeout(r, 200))';
-  await side.run(wait, true);
-  await side.run(wait);
-}
+const drawn = (side: Side) =>
+  side.run('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))');
 
 /**
  * The iframe below the parent's fold and its #target below its own: where each page is scrolled
@@ -41,14 +39,15 @@ async function scroll(side: Side, rect?: object) {
     "document.getElementById('target').style.marginTop = '1000px'; document.body.style.height = '2000px'; scrollTo(0, 0)",
     true
   );
-  await settled(side);
+  await drawn(side);
   const doc = get(await side.send('DOM.getDocument', {}, side.child), 'root');
   const nodeId = get(
     await side.send('DOM.querySelector', { nodeId: get(doc, 'nodeId'), selector: '#target' }, side.child),
     'nodeId'
   );
   const reply = await side.send('DOM.scrollIntoViewIfNeeded', { nodeId, ...(rect ? { rect } : {}) }, side.child);
-  await settled(side);
+  // The iframe is scrolled by the reply; the parent, once asked by the iframe's process or agent, in one scroll.
+  await until(async () => Number(await side.run('scrollY')) > 0, "the parent's scroll");
   const frame = JSON.parse(
     String(await side.run("JSON.stringify(document.getElementById('child').getBoundingClientRect())"))
   );
