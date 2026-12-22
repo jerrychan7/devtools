@@ -17,7 +17,11 @@ let other: { url: string; close(): void } | undefined;
 
 setUpAndTearDown(
   async () => {
-    env = await launch();
+    // When the machine is short of memory, Chrome drops the pages of its back/forward cache
+    // (CacheLimitPrunedOnCriticalMemoryPressure), and keeps none until the pressure ends. Without this feature
+    // it does not react to it (Chrome 159, back_forward_cache_impl.cc). Memory.setPressureNotificationsSuppressed
+    // is not enough: it holds the level there was, critical too.
+    env = await launch(['--disable-features=BFCachePerformanceManagerPolicy']);
     remote = await startRemoteServer({ port: 0, host: '127.0.0.1', token: false });
     other = await startServer(0);
   },
@@ -188,25 +192,28 @@ test('restored from the back/forward cache, the page does not see the copy eithe
     await page.evaluate(k => sessionStorage.setItem(k, JSON.stringify({ timeZone: 'Asia/Tokyo' })), KEY);
     await page.reload();
     const first = await page.evaluate(() => (window as unknown as { __first: { timeZone: string } }).__first.timeZone);
-    await page.evaluate(() => {
-      addEventListener('pageshow', e =>
-        Reflect.set(window, '__restored', [e.persisted, sessionStorage.getItem('devtools-anywhere:emulation')])
+    // Chrome says why when it does not use the cache.
+    const session = await page.createCDPSession();
+    await session.send('Page.enable');
+    const notUsed: string[] = [];
+    session.on('Page.backForwardCacheNotUsed', e =>
+      notUsed.push(...e.notRestoredExplanations.map(r => `${r.type}: ${r.reason}`))
+    );
+    // Only the window that comes back from the cache still has it.
+    await page.evaluate(k => {
+      const shown = new Promise(resolve =>
+        addEventListener('pageshow', e => resolve([e.persisted, sessionStorage.getItem(k)]))
       );
-    });
-    // Away and back, until the browser restores it from the cache (a busy browser may evict it).
-    let restored: unknown;
-    for (let i = 0; i < 3; i++) {
-      await page.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/fixture.html?away' + i);
-      await page.goBack();
-      restored = await page.evaluate(() => Reflect.get(window, '__restored'));
-      if (Array.isArray(restored) && restored[0] === true) break;
-      if (!restored)
-        await page.evaluate(() => {
-          addEventListener('pageshow', e =>
-            Reflect.set(window, '__restored', [e.persisted, sessionStorage.getItem('devtools-anywhere:emulation')])
-          );
-        });
-    }
+      Reflect.set(window, '__restored', shown);
+    }, KEY);
+    await page.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/fixture.html?away');
+    await page.goBack();
+    assert.ok(
+      await page.evaluate(() => '__restored' in window),
+      `not restored from the back/forward cache: ${notUsed.join(', ') || 'Chrome gave no reason'}`
+    );
+    const restored = await page.evaluate(() => Reflect.get(window, '__restored') as Promise<unknown>);
+    await session.detach();
     const seen = await seesKey(page);
     // A new document again (not from the cache): its first script still gets it.
     await page.goto(url + '&again');
