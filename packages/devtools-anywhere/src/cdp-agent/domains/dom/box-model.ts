@@ -2,6 +2,7 @@
 // viewport, through its transforms, CSS zoom and the iframes holding it, as Chrome reports them.
 import type { Protocol } from 'devtools-protocol';
 import { documentOf, isElement, isHtmlElement, isSvg, isText, styleOf } from '../../core/realm';
+import { inkedLineBoxes } from './text-ink';
 import {
   type Box,
   type Quad,
@@ -266,7 +267,7 @@ function textQuads(text: Text, united = false): Quad[] {
  * A text node's line boxes as {@link textQuads} finds them: in the coordinates of the box they are
  * laid out in, with `m` mapping those to its document's viewport, when that box is transformed.
  */
-function textBoxes(text: Text): { boxes: Box[]; m: DOMMatrix | null } {
+function textBoxes(text: Text, ink = false): { boxes: Box[]; m: DOMMatrix | null } {
   const range = documentOf(text).createRange();
   range.selectNodeContents(text);
   const rects = Array.from(range.getClientRects());
@@ -274,17 +275,21 @@ function textBoxes(text: Text): { boxes: Box[]; m: DOMMatrix | null } {
   let box = flatParent(text);
   while (box && (isInlineBox(box) || styleOf(box).display === 'contents')) box = flatParent(box);
   const layout = rects.length && box ? transformedLayout(box, box.getBoundingClientRect()) : null;
-  const local = layout && box && (unmapRects(layout.m, rects) ?? untransformedBoxes(box, () => range.getClientRects()));
-  return layout && local ? { boxes: local, m: layout.m } : { boxes: rects, m: null };
+  const unmapped = layout ? unmapRects(layout.m, rects) : null;
+  const local = layout && box && (unmapped ?? untransformedBoxes(box, () => range.getClientRects()));
+  if (!layout || !local) return { boxes: ink ? inkedLineBoxes(text, rects, r => r) : rects, m: null };
+  // The ink is measured where client rects map back to the layout (not under 3D transforms).
+  const m = layout.m;
+  return { boxes: ink && unmapped ? inkedLineBoxes(text, local, r => unmapRects(m, r)) : local, m };
 }
 
 /**
  * Where the overlay draws a text node's highlight (Blink's VisualOverflowRect of its LayoutText,
- * measured to be the union of its line boxes): that union in the top viewport as the iframes show
- * it, and its untransformed size; null for text with no line box.
+ * measured to be the union of its line boxes and their ink, text-ink.ts): that union in the top
+ * viewport as the iframes show it, and its untransformed size; null for text with no line box.
  */
 export function textHighlightBox(text: Text): { quad: Quad; width: number; height: number } | null {
-  const { boxes, m } = textBoxes(text);
+  const { boxes, m } = textBoxes(text, true);
   if (!boxes.length) return null;
   const united = unite(boxes);
   const q = m ? mapQuad(m, united) : quad(united);
