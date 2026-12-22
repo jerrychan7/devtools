@@ -16,6 +16,14 @@ export interface Env {
 }
 
 /**
+ * When the machine is short of memory, Chrome drops the pages of its back/forward cache
+ * (CacheLimitPrunedOnCriticalMemoryPressure), and keeps none until the pressure ends. Without this feature it does
+ * not react to it (Chrome 159, back_forward_cache_impl.cc). Memory.setPressureNotificationsSuppressed is not enough:
+ * it holds the level there was, critical too.
+ */
+const KEEP_BFCACHE = '--disable-features=BFCachePerformanceManagerPolicy';
+
+/**
  * `args` are extra Chrome flags, e.g. to turn on an experimental feature. `defaultViewport: null`
  * leaves pages the window's size and the screen's scale factor, rather than Puppeteer's 800 × 600
  * at 1.
@@ -31,7 +39,8 @@ export async function launch(
     browser = await puppeteer.launch({
       executablePath: CHROME,
       headless: true,
-      args,
+      // A new array: Puppeteer takes the features out of the one it is given.
+      args: [...args, KEEP_BFCACHE],
       protocolTimeout: 30_000,
       ...options,
     });

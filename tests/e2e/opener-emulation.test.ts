@@ -17,11 +17,7 @@ let other: { url: string; close(): void } | undefined;
 
 setUpAndTearDown(
   async () => {
-    // When the machine is short of memory, Chrome drops the pages of its back/forward cache
-    // (CacheLimitPrunedOnCriticalMemoryPressure), and keeps none until the pressure ends. Without this feature
-    // it does not react to it (Chrome 159, back_forward_cache_impl.cc). Memory.setPressureNotificationsSuppressed
-    // is not enough: it holds the level there was, critical too.
-    env = await launch(['--disable-features=BFCachePerformanceManagerPolicy']);
+    env = await launch();
     remote = await startRemoteServer({ port: 0, host: '127.0.0.1', token: false });
     other = await startServer(0);
   },
