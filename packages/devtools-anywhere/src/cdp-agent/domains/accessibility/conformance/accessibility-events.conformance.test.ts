@@ -61,7 +61,8 @@ async function fence() {
   await settled(t, { sides: [t.ours] });
   const { root } = await watcher.send('DOM.getDocument', { depth: 0 });
   const { nodeId } = await watcher.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#w' });
-  await watcher.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+  // Not getPartialAXTree, whose nodes nodesUpdated does not report.
+  await watcher.send('Accessibility.getAXNodeAndAncestors', { nodeId });
   await t.page.evaluate(async () => {
     const { session } = Reflect.get(window, '__fence') as { session: typeof window.__session };
     const call = (method: string, params: object) => session.call(method, params) as Promise<unknown>;
@@ -70,7 +71,7 @@ async function fence() {
       nodeId: root.nodeId,
       selector: '#w',
     })) as Protocol.DOM.QuerySelectorResponse;
-    await call('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+    await call('Accessibility.getAXNodeAndAncestors', { nodeId });
   });
   const name = `fence${++fences}`;
   await t.page.evaluate(name => document.getElementById('w')?.setAttribute('aria-label', name), name);
