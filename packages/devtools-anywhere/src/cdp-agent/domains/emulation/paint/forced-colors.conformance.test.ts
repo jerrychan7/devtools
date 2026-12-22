@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Frame } from 'puppeteer-core';
 import type { Env, Side, TestPage } from '../../../../../test-support/conformance.ts';
+import { frames } from '../../../../../test-support/waits.ts';
 import { agreement, decodePng, mismatches, type Box, type Pixels } from '../../../../../test-support/png-pixels.ts';
 
 /** Per channel, how far a pixel may be from Chrome's and still count as the same (antialiasing, dithering). */
@@ -148,7 +149,11 @@ for (const scheme of ['light', 'dark'] as const)
         // The browser's scheme is set, whatever the system's: Chrome's palette follows it, so each test runs
         // under the light palette and the dark one.
         env = await launch([`--blink-settings=preferredColorScheme=${scheme === 'dark' ? 0 : 1}`]);
-        t = await openPage(env, ['DOM.attributeModified', 'DOM.attributeRemoved']);
+        // `__MO`: the browser's own constructor, taken in each frame before the probe hooks it. Its observers see the
+        // marks, as those a page made before the probe ran do.
+        t = await openPage(env, ['DOM.attributeModified', 'DOM.attributeRemoved'], page =>
+          page.evaluateOnNewDocument(() => Reflect.set(window, '__MO', window.MutationObserver))
+        );
         // Taller than the page and the elements the tests add below it, so that every element compared lies inside the
         // screenshot: png-pixels.ts throws on a box that does not.
         await t.page.setViewport({ width: 800, height: 1000 });
@@ -441,7 +446,7 @@ for (const scheme of ['light', 'dark'] as const)
     /** Chrome writes nothing the page sees, so the page adds nothing. */
     const UNSEEN: Observed = { added: 0, inFrames: 0, gradients: 0 };
 
-    test('a page that adds an element for each attribute change it sees does not loop with the marks', async ctx => {
+    test('a page that sees the marks and adds an element for each does not loop with them', async ctx => {
       /** The page's observer adds a gradient to #loop for each attribute record there, up to `LIMIT` of them. */
       const LIMIT = 200;
       const loop = async (side: Side) => {
@@ -450,7 +455,7 @@ for (const scheme of ['light', 'dark'] as const)
           box.id = 'loop';
           document.body.append(box);
           const times: number[] = [];
-          const observer = new MutationObserver(records => {
+          const observer = new (Reflect.get(window, '__MO') as typeof MutationObserver)(records => {
             for (let i = 0; i < records.length && times.length < limit; i++) {
               times.push(performance.now());
               box.insertAdjacentHTML('beforeend', '<i style="background: linear-gradient(red, blue)">i</i>');
@@ -470,12 +475,12 @@ for (const scheme of ['light', 'dark'] as const)
       };
       const chrome = await loop(t.chrome);
       const ours = await loop(t.ours);
-      // Our marks are attributes, which this page answers: the scan waits longer each time, so the page adds a few
-      // elements in two seconds, not all it would.
+      // Our marks are attributes, which this page answers: after 64 answers the scan waits longer each time, so the
+      // page adds a few more in two seconds, not all it would.
       ctx.diagnostic(`answers in the observer's callback: ${ours.added} in two seconds`);
       assert.deepEqual(chrome, UNSEEN);
       assert.equal(ours.gradients, 0);
-      assert.ok(ours.inFrames >= 1 && ours.added <= 12, `the page added ${JSON.stringify(ours)}`);
+      assert.ok(ours.inFrames >= 1 && ours.added <= 80, `the page added ${JSON.stringify(ours)}`);
     });
 
     test('an element slotted into a shadow tree keeps the colors of the element its slot is in', async () => {
@@ -513,8 +518,8 @@ for (const scheme of ['light', 'dark'] as const)
     type Answer = 'microtask' | 'frame' | 'message' | 'postTask' | number;
 
     /**
-     * A page whose observer answers each attribute record of #loop with one more gradient there, `how`, up to 500 of
-     * them.
+     * A page whose observer, one that sees the marks, answers each attribute record of #loop with one more gradient
+     * there, `how`, up to 500 of them.
      */
     async function answers(side: Side, how: Answer): Promise<Observed> {
       await t.page.evaluate(how => {
@@ -529,7 +534,7 @@ for (const scheme of ['light', 'dark'] as const)
         const channel = new MessageChannel();
         channel.port1.onmessage = add;
         const scheduler = Reflect.get(window, 'scheduler') as { postTask(task: () => void): Promise<void> };
-        const observer = new MutationObserver(records => {
+        const observer = new (Reflect.get(window, '__MO') as typeof MutationObserver)(records => {
           for (let i = 0; i < records.length; i++) {
             if (how === 'microtask') queueMicrotask(add);
             else if (how === 'frame') requestAnimationFrame(add);
@@ -551,38 +556,38 @@ for (const scheme of ['light', 'dark'] as const)
       }
     }
 
-    test('a page that answers the marks in a microtask or a task of no delay is backed off', async ctx => {
+    /**
+     * The most answers from a microtask, a task or a frame in two seconds: about 71, and more where a slow machine
+     * runs two frames before a task, which starts the count again. A scan that did not wait would let the page add 500.
+     */
+    const MOST_ANSWERS = 200;
+
+    test('a page that sees the marks and answers them within a frame is backed off', async ctx => {
       const names = {
         microtask: 'a microtask',
         0: 'a timer of no delay',
         message: 'a message',
         postTask: 'postTask()',
+        frame: 'a frame callback',
       };
-      for (const how of ['microtask', 0, 'message', 'postTask'] as const) {
-        // Ours marks, which this page answers in the turn of the mark: the scan waits longer each time.
+      for (const how of ['microtask', 0, 'message', 'postTask', 'frame'] as const) {
+        // Ours marks, which this page answers: after 64 answers the scan waits longer each time.
         assert.deepEqual(await answers(t.chrome, how), UNSEEN);
         const ours = await answers(t.ours, how);
         ctx.diagnostic(`answers from ${names[how]}: ${ours.added} in two seconds`);
         assert.equal(ours.gradients, 0);
-        assert.ok(ours.inFrames >= 1 && ours.added <= 12, `the page added ${JSON.stringify(ours)}`);
+        assert.ok(ours.inFrames >= 1 && ours.added <= MOST_ANSWERS, `the page added ${JSON.stringify(ours)}`);
       }
     });
 
-    test('a page that answers the marks from a later frame or timer goes on at its own pace', async ctx => {
-      // docs/limitations.md says so: an answer from a later task of the page's is not told from an addition of its
-      // own, so it is marked at once, which the page answers again, about once a frame or once a timer.
-      for (const [how, most] of [
-        ['frame', 260],
-        [50, 45],
-      ] as const) {
-        assert.deepEqual(await answers(t.chrome, how), UNSEEN);
-        const ours = await answers(t.ours, how);
-        ctx.diagnostic(
-          `answers from ${how === 'frame' ? 'a frame callback' : `a ${how} ms timer`}: ${ours.added} in two seconds`
-        );
-        assert.equal(ours.gradients, 0);
-        assert.ok(ours.inFrames > 12 && ours.added <= most, `the page added ${JSON.stringify(ours)}`);
-      }
+    test('a page that sees the marks and answers them from a later timer goes on at its own pace', async ctx => {
+      // docs/limitations.md says so: two frames without a mark end an exchange, so that each answer is marked at once,
+      // which the page answers again, about once a timer.
+      assert.deepEqual(await answers(t.chrome, 50), UNSEEN);
+      const ours = await answers(t.ours, 50);
+      ctx.diagnostic(`answers from a 50 ms timer: ${ours.added} in two seconds`);
+      assert.equal(ours.gradients, 0);
+      assert.ok(ours.inFrames > 12 && ours.added <= 45, `the page added ${JSON.stringify(ours)}`);
     });
 
     /** How a page adds gradients of its own: each step is run in turn, in one document. */
@@ -603,7 +608,8 @@ for (const scheme of ['light', 'dark'] as const)
           const box = document.createElement('div');
           box.id = 'bulk';
           document.body.append(box);
-          // The frame each element was added in, and the frames it waited: the marks are seen as they are written.
+          // The frame each element was added in, and the frames it waited: the marks are seen as they are written, by
+          // the browser's own constructor.
           let now = 0;
           let counting = true;
           const tick = () => {
@@ -613,7 +619,7 @@ for (const scheme of ['light', 'dark'] as const)
           requestAnimationFrame(tick);
           const born = new Map<Node, { at: number; step: number }>();
           const longest = steps.map(() => 0);
-          const marks = new MutationObserver(records => {
+          const marks = new (Reflect.get(window, '__MO') as typeof MutationObserver)(records => {
             for (const { target } of records) {
               const was = born.get(target);
               if (!was) continue;
@@ -703,10 +709,9 @@ for (const scheme of ['light', 'dark'] as const)
     });
 
     /**
-     * Starts a page in `frame` whose observer answers each mark in #held with one more gradient, in the turn of the
-     * mark, up to 500: the scan of that document is held for longer and longer. Waits for `times` answers, each of
-     * which doubles the wait, and with `last` ends them there, in the turn of the last one, whose wait then runs.
-     * Gives what stops the page and counts, once the last answer is marked: what is added to the document while that
+     * Starts a page in `frame` whose observer, one that sees the marks, answers each in #held with one more gradient at
+     * once, up to 500: after 64 answers the scan of that document is held, for longer and longer. Waits for `times`
+     * answers, and with `last` ends them there, with the last one, whose wait then runs. Gives what stops the page and counts, once the last answer is marked: what is added to the document while that
      * one is held is held with it, the additions of whatever is measured there next too.
      */
     const answering = async (frame: Frame, times: number, last = false): Promise<() => Promise<number>> => {
@@ -717,7 +722,7 @@ for (const scheme of ['light', 'dark'] as const)
           document.body.append(box);
           let added = 0;
           return new Promise<void>((resolve, reject) => {
-            const observer = new MutationObserver(() => {
+            const observer = new (Reflect.get(window, '__MO') as typeof MutationObserver)(() => {
               if (added++ < 500) box.insertAdjacentHTML('beforeend', html);
               if (added !== times) return;
               if (last) observer.disconnect();
@@ -758,20 +763,22 @@ for (const scheme of ['light', 'dark'] as const)
           [inner(), t.page.mainFrame(), 'the page, while the iframe answers'],
           [t.page.mainFrame(), inner(), 'the iframe, while the page answers'],
         ] as const) {
-          // The answers have doubled the wait a few times by then: the last one's is 16 frames.
-          const stop = await answering(answerer, 4);
+          // The 65th answer is held for a frame, and each after it for twice as many: the last one's is 16 frames.
+          const stop = await answering(answerer, 69);
           const steps: Step[] = ['microtasks', 'frames-100', 'frames-1'];
-          const frames = await waited(other, steps);
+          const most = await waited(other, steps);
           const added = await stop();
-          ctx.diagnostic(`${name}: ${steps.map((step, i) => `${step} ${frames[i]}`).join(', ')}; ${added} answers`);
+          ctx.diagnostic(`${name}: ${steps.map((step, i) => `${step} ${most[i]}`).join(', ')}; ${added} answers`);
           for (const [i, step] of steps.entries())
-            assert.ok((frames[i] ?? Infinity) <= MOST, `${name}: ${step} waited ${frames[i]} frames`);
-          assert.ok(added >= 1 && added <= 14, `the answering document added ${added} elements`);
+            assert.ok((most[i] ?? Infinity) <= MOST, `${name}: ${step} waited ${most[i]} frames`);
+          assert.ok(added >= 69 && added <= 80, `the answering document added ${added} elements`);
         }
         // A wait still running when forced colors end is not the next run's: the page answers, which holds the scan
-        // for frames, and forced colors are set again before those have passed. It answers no more after the sixth
+        // for frames, and forced colors are set again before those have passed. It answers no more after the 71st
         // time, whose wait is the longest, 64 frames.
-        const stop = await answering(t.page.mainFrame(), 6, true);
+        // The page answered in the round before: a few frames without a mark start the count again.
+        await frames(t.page, 4);
+        const stop = await answering(t.page.mainFrame(), 71, true);
         await t.ours.send('Emulation.setEmulatedMedia', CLEAR);
         await t.ours.send('Emulation.setEmulatedMedia', FORCED);
         const [again] = await waited(t.page.mainFrame(), ['microtasks']);

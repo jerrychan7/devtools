@@ -144,6 +144,7 @@ export function installProbe(): Probe {
       hookShadowRoots(probe.shadowRoots, shadowRootListeners, win);
       hookAnimations(animationListeners, win);
       hookMedia(win, media);
+      hookObservers(probe, win);
     },
     shadowRoots: new WeakMap(),
     onShadowRoot(listener) {
@@ -193,6 +194,7 @@ export function installProbe(): Probe {
   // the wrapper is given the converted ones (media.ts).
   hookMedia(w, media);
   hookModelContext(probe.tools);
+  hookObservers(probe, w);
 
   let seq = 0;
   const sink: NetworkSink = {
@@ -408,6 +410,42 @@ function hookAnimations(listeners: Set<(animation: Animation) => void>, w: Windo
   });
   Object.defineProperty(animProto, 'constructor', { value: proxy });
   w.Animation = proxy;
+}
+
+// ---- mutation observers ----
+
+/** Has the agent take the records of its own writes out of those the page's observers get (Probe.onRecords). */
+function hookObservers(probe: Probe, w: Window & typeof globalThis) {
+  const ctor = w.MutationObserver;
+  const proto = ctor.prototype;
+  const RealmProxy = w.Proxy;
+  const value = hide(w, ctor, {
+    construct(target, args, newTarget) {
+      const [callback, ...rest] = args;
+      // Of the window's own realm, as the browser reports the callback's errors to that window.
+      if (typeof callback === 'function')
+        args = [
+          new RealmProxy(callback, {
+            apply(f, self, given) {
+              probe.onRecords?.(given[0]);
+              if (given[0].length) Reflect.apply(f, self, given);
+            },
+          }),
+          ...rest,
+        ];
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+  for (const name of ['MutationObserver', 'WebKitMutationObserver'])
+    if (Reflect.get(w, name) === ctor) Reflect.set(w, name, value);
+  Object.defineProperty(proto, 'constructor', { value });
+  proto.takeRecords = hide(w, proto.takeRecords, {
+    apply(f, self, args) {
+      const records = Reflect.apply(f, self, args);
+      probe.onRecords?.(records);
+      return records;
+    },
+  });
 }
 
 // ---- WebMCP ----

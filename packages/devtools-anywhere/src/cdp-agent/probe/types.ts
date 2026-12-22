@@ -331,6 +331,12 @@ export interface Probe extends CopyHolder {
    * media.ts). Hooked with the probe, in every window it hooks. Undefined from an older probe.
    */
   media?: { set(rewrite: ((text: string) => string) | null): void } | undefined;
+  /**
+   * Takes the records of the agent's own writes out of `records`, in place, before a mutation observer of the page's
+   * gets them (its callback, which is not called when none are left, or `takeRecords()`); set by the agent. Asked in
+   * every window the probe hooks. An older probe does not ask it.
+   */
+  onRecords?: ((records: MutationRecord[]) => void) | undefined;
   /** Event listeners currently registered with addEventListener, per target. */
   listeners: WeakMap<EventTarget, ListenerRecord[]>;
   /** URLs of devtools-anywhere's own resources (bundle, frontend), left out of the Network panel. */

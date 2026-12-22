@@ -2,9 +2,9 @@
  * The turn of the page's script that the agent's writes into the page are made in, and the frames a write waits
  * for. A page may answer a write of the agent's with a change of its own in the same turn (a mutation observer
  * that puts back what it had, or adds something for each change it sees), which the agent's observer would answer
- * in turn, for ever: the emulation's rewrites of attributes (domains/emulation/rewrite/rewrite.ts) and its scans of new
- * elements (domains/emulation/inject/inject.ts) tell such answers by the turn, and wait for frames before they write
- * again.
+ * in turn, for ever: the emulation's rewrites of attributes (domains/emulation/rewrite/rewrite.ts) tell such answers by
+ * the turn, and wait for frames before they write again. The marks its scans write (domains/emulation/inject/inject.ts)
+ * are kept from the page's observers instead, and need no turn.
  *
  * The frames, timers and clock are the probe's (windowOf), not the page's: a page may replace them (a fake clock,
  * say), and the agent's own frames and timers must not be the page's to see or to run.
@@ -28,7 +28,7 @@ const turnIsOpen = (): boolean => turnOpen && windowOf().now() - turnBegan < TUR
 export const queue = (fn: () => void): void => void Reflect.apply(windowOf().microtask, globalThis, [fn]);
 
 /** Calls `fn` in a task of its own, as soon as one runs: a timer of no delay, as the probe took it (natives). */
-export const task = (fn: () => void): void => void Reflect.apply(windowOf().timeout, globalThis, [fn, 0]);
+const task = (fn: () => void): void => void Reflect.apply(windowOf().timeout, globalThis, [fn, 0]);
 
 /** Closes the turn `no`, if that is still the open one: a timer of an earlier turn does not close a later one. */
 const closeTurn = (no: number) => {

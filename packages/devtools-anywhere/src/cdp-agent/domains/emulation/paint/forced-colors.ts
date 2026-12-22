@@ -1,6 +1,6 @@
 import { computedStyle, nativeCall } from '../../../core/natives';
 import { FORCED_COLORS_ATTRIBUTE, OWN_ATTRIBUTE } from '../../../core/nodes/nodes';
-import { quietMutations } from '../../../core/nodes/own-mutations';
+import { quietMutations, willMark } from '../../../core/nodes/own-mutations';
 import { isShadowRoot } from '../../../core/realm';
 import { splitMediaQueries } from '../rewrite/css-tokens';
 import { injectOwnStyle, scanElements, type Visit } from '../inject/inject';
@@ -209,13 +209,14 @@ function track(el: Element): void {
 
 /**
  * Sets the mark of `el` to `value` (tokens separated by spaces), or takes it away with null. The write is
- * the agent's: no DOM event of the client reports it. Returns whether it wrote: the page's own observers see
- * a write.
+ * the agent's: no DOM event of the client reports it, and the page's observers get no record of it (dropMarks).
+ * Returns whether it wrote.
  */
 function mark(el: Element, value: string | null): boolean {
   const before = nativeCall<string | null>(el, 'getAttribute', FORCED_COLORS_ATTRIBUTE);
   if (value !== null) track(el);
   if (before === value) return false;
+  willMark();
   quietMutations(
     () => {
       if (value === null) nativeCall(el, 'removeAttribute', FORCED_COLORS_ATTRIBUTE);
@@ -230,7 +231,7 @@ function mark(el: Element, value: string | null): boolean {
  * Marks `el` with what forced colors does to it. Marks it already has are taken away first: a clone of a
  * marked element carries them, and the palette's rules for them would change what is read (a gradient the
  * `no-image` mark hides reads as none). The page's values are read after that. Returns whether a mark was
- * written or taken away, which the scan paces its next visits by (inject.ts).
+ * written or taken away, which the scan counts (inject.ts).
  */
 const visit: Visit = el => {
   const cleared = mark(el, null);
