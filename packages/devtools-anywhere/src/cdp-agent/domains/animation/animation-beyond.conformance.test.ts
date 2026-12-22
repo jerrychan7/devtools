@@ -273,12 +273,69 @@ describe('Animation, beyond getAnimations()', () => {
     });
     // Chrome sends an update 50ms after a change, with the changes made meanwhile in it: one for
     // both, or, when setTiming came later than that, one for each. Either way the first has the
-    // page's change.
+    // page's change. Ours does the same with the changes of one frame: the test below puts them in
+    // one.
     const last = { moved: true, duration: 20000 };
-    assert.deepEqual(chrome, chrome.length === 1 ? [last] : [{ moved: true, duration: 10000 }, last]);
-    // Ours reports the page's change alone, before the panel's. The two may fall in different frames
-    // here, so this passes without the fix too: the test below puts them in one frame.
-    assert.deepEqual(ours, [{ moved: true, duration: 10000 }]);
+    for (const [name, updates] of Object.entries({ chrome, ours }))
+      assert.deepEqual(updates, updates.length === 1 ? [last] : [{ moved: true, duration: 10000 }, last], name);
+  });
+
+  test("the panel's new timing is reported with an update once the animation runs, as in Chrome", async () => {
+    const [chrome, ours] = await onEachSide(async (t, side) => {
+      await t.page.evaluate(() => {
+        const add = (id: string, duration: number) => {
+          const animation = document.body
+            .appendChild(document.createElement('div'))
+            .animate({ opacity: [0, 1] }, duration);
+          animation.id = id;
+          Reflect.set(window, `__${id}`, animation);
+        };
+        add('runs', 100000);
+        add('ended', 100);
+      });
+      const starts = await until(async () => {
+        const list = await side.events('Animation.animationStarted');
+        return list.length >= 2 ? list : undefined;
+      }, 'the starts');
+      const idOf = (name: string) => starts.find(e => e.animation.name === name)?.animation.id ?? '';
+      await t.page.evaluate(() => (Reflect.get(window, '__ended') as Animation).finished.then(() => undefined));
+      await fence(t, side);
+      await side.clear();
+      /** The timing in each update that follows `act`: a fence comes after them all. */
+      const updates = async (act: () => Promise<unknown>) => {
+        await act();
+        await fence(t, side);
+        const list = (await side.events('Animation.animationUpdated'))
+          .filter(e => !e.animation.name.startsWith('fence'))
+          .map(({ animation: a }) => [a.name, a.playState, a.source?.duration, a.source?.delay]);
+        await side.clear();
+        return list;
+      };
+      const time = (name: string, duration: number, delay: number) =>
+        side.send('Animation.setTiming', { animationId: idOf(name), duration, delay });
+      const pause = (paused: boolean) =>
+        side.send('Animation.setPaused', { animations: [idOf('runs')], paused }).then(() =>
+          // The pause or the play is taken by a later frame.
+          t.page.evaluate(() => (Reflect.get(window, '__runs') as Animation).ready.then(() => undefined))
+        );
+      return {
+        running: await updates(() => time('runs', 200000, 10)),
+        same: await updates(() => time('runs', 200000, 10)),
+        finished: await updates(() => time('ended', 50, 0)),
+        pause: await updates(() => pause(true)),
+        paused: await updates(() => time('runs', 300000, 0)),
+        played: await updates(() => pause(false)),
+      };
+    });
+    assert.deepEqual(chrome, {
+      running: [['runs', 'running', 200000, 10]],
+      same: [],
+      finished: [['ended', 'finished', 50, 0]],
+      pause: [],
+      paused: [],
+      played: [['runs', 'running', 300000, 0]],
+    });
+    assert.deepEqual(ours, chrome);
   });
 
   test("the page's change to a start time in the panel's frame is reported (ours, one frame)", async () => {
@@ -296,13 +353,18 @@ describe('Animation, beyond getAnimations()', () => {
         const started = window.__ours.find(e => e.method === 'Animation.animationStarted');
         const id = String(Object(Object(started?.params).animation).id);
         window.__ours.length = 0;
-        animation.startTime = Number(animation.startTime) - 1000;
+        const moved = Number(animation.startTime) - 1000;
+        animation.startTime = moved;
         await window.__session.call('Animation.setTiming', { animationId: id, duration: 20000, delay: 0 });
         await frame();
         await frame();
-        return window.__ours.filter(e => e.method === 'Animation.animationUpdated').length;
+        return window.__ours
+          .filter(e => e.method === 'Animation.animationUpdated')
+          .map(e => Object(Object(e.params).animation))
+          .map(a => ({ moved: Math.abs(a.startTime - moved) < 1, duration: a.source.duration }));
       });
-      assert.equal(updates, 1);
+      // One update for both changes, as Chrome's of those less than 50ms apart.
+      assert.deepEqual(updates, [{ moved: true, duration: 20000 }]);
     } finally {
       await t.page.close();
     }
