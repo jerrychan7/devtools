@@ -3,6 +3,7 @@
 //   node packages/devtools-anywhere/test-support/dump.ts run "<code>"       run code, show console/exception events
 //   node packages/devtools-anywhere/test-support/dump.ts props "<expr>"     getProperties(ownProperties) of expr
 import { launch, openPage } from './conformance.ts';
+import { drawn } from '../../../tests/support/browser.ts';
 
 const [mode, code] = process.argv.slice(2);
 if (code === undefined)
@@ -25,7 +26,9 @@ try {
     show('ours', await t.ours.send('Runtime.getProperties', { objectId: o.result.objectId, ownProperties: true }));
   } else {
     await t.page.evaluate(mode === 'log' ? `console.log(${code})` : code);
-    await new Promise(r => setTimeout(r, 300));
+    // What the code left to a task or a frame has run, and both sides' events of it have come.
+    await drawn(t.page);
+    for (const side of [t.chrome, t.ours]) await side.send('Runtime.evaluate', { expression: '0' });
     for (const m of ['Runtime.consoleAPICalled', 'Runtime.exceptionThrown'] as const) {
       show('chrome ' + m, await t.chrome.events(m));
       show('ours ' + m, await t.ours.events(m));
