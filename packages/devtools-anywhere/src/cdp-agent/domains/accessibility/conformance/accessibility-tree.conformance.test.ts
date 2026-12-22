@@ -85,44 +85,45 @@ for (const [file, setups] of files)
     for (const group of readCases(new URL(`cases/${file}.html`, import.meta.url))) {
       const key = `${file}: ${group.name}`;
       test(group.name, { todo: todo.get(key) ?? LISTED_TODO.get(key) }, async () => {
-        await setBody(t, group.html);
-        const setup = setups[group.name];
-        if (setup) await t.page.evaluate(setup);
-        const [ours, chrome] = await Promise.all([fullTree(t.ours), fullTree(t.chrome)]);
-        const report = process.env['AX_TREE_REPORT'];
-        if (report) {
-          const diff = treeDiff(ours, chrome);
-          if (diff.length)
-            appendFileSync(
-              report,
-              JSON.stringify({
-                group: key,
-                diff: diff.map(d => ({
-                  side: d.side,
-                  kind: treeDiffKind(d.line),
-                  line: d.line.text,
-                  parent: d.line.ancestors.at(-1),
-                })),
-                ours: ours.map(l => l.text),
-                chrome: chrome.map(l => l.text),
-              }) + '\n'
-            );
-        }
-        assert.deepEqual(
-          ours.map(l => l.text),
-          chrome.map(l => l.text)
-        );
-        // Then the nodes as getFullAXTree lists them, in Chrome's order, with the pseudo-elements
-        // whose backend ids list markers and generated content carry. In the same test: setting a
-        // group's body again changes how Chrome breaks aria-owns cycles.
-        // Asked again while they differ: Chrome may still be settling a node (a summary's generic
-        // was seen to turn ignored between two calls on a busy runner), while ours does not change.
-        for (let attempt = 1; ; attempt++) {
+        // Chrome may lay out a closed details' content at some point after the body is set, with
+        // nothing asked of it: its content slot then turns from ignored to a generic, and stays
+        // one. Ours keeps the slot as Chrome has it before (a details closed from the start, as
+        // pages load it), so a comparison Chrome's tree changed under is made again on a new body.
+        for (let round = 1; ; round++) {
+          await setBody(t, group.html);
+          const setup = setups[group.name];
+          if (setup) await t.page.evaluate(setup);
+          const [ours, chrome] = await Promise.all([fullTree(t.ours), fullTree(t.chrome)]);
+          // Then the nodes as getFullAXTree lists them, in Chrome's order, with the pseudo-elements
+          // whose backend ids list markers and generated content carry. In the same test: setting
+          // a group's body again changes how Chrome breaks aria-owns cycles.
           const [listedOurs, listedChrome] = await Promise.all([listedTree(t.ours, true), listedTree(t.chrome, false)]);
-          if (attempt < 3 && JSON.stringify(listedOurs) !== JSON.stringify(listedChrome)) {
-            await new Promise(r => setTimeout(r, 200));
-            continue;
+          const texts = (lines: { text: string }[]) => JSON.stringify(lines.map(l => l.text));
+          const differ = texts(ours) !== texts(chrome) || JSON.stringify(listedOurs) !== JSON.stringify(listedChrome);
+          if (differ && round < 3 && texts(await fullTree(t.chrome)) !== texts(chrome)) continue;
+          const report = process.env['AX_TREE_REPORT'];
+          if (report) {
+            const diff = treeDiff(ours, chrome);
+            if (diff.length)
+              appendFileSync(
+                report,
+                JSON.stringify({
+                  group: key,
+                  diff: diff.map(d => ({
+                    side: d.side,
+                    kind: treeDiffKind(d.line),
+                    line: d.line.text,
+                    parent: d.line.ancestors.at(-1),
+                  })),
+                  ours: ours.map(l => l.text),
+                  chrome: chrome.map(l => l.text),
+                }) + '\n'
+              );
           }
+          assert.deepEqual(
+            ours.map(l => l.text),
+            chrome.map(l => l.text)
+          );
           assert.deepEqual(listedOurs, listedChrome, 'listed order and pseudo-element ids');
           break;
         }
