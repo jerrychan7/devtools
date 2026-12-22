@@ -789,28 +789,10 @@ test("a second cross-origin embed is linked too: the first one's window is known
 });
 
 test('two cross-origin embeds put in together are neither linked; left with one, it links unprompted', async () => {
-  assert.ok(env);
-  const page = await env.browser.newPage();
+  const page = await embedParent();
   try {
-    const childUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html', '127.0.0.1'));
-    childUrl.searchParams.set('parentOrigins', originOf('localhost'));
-    const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
-    parentUrl.searchParams.set('frameOrigins', originOf('127.0.0.1'));
-    parentUrl.searchParams.set('owner', 'embed');
-    await page.goto(parentUrl.href);
-    await page.waitForFunction(() => 'DevtoolsAnywhere' in window);
-    await recordLinks(page);
-    await page.evaluate(url => {
-      for (const id of ['a', 'b']) {
-        const embed = document.createElement('embed');
-        embed.id = id;
-        embed.src = url;
-        embed.style.cssText = 'width: 400px; height: 300px';
-        document.body.append(embed);
-      }
-    }, childUrl.href);
-    await page.waitForFunction(() => window.length === 2, { timeout: 5000, polling: 50 });
-    await allHandshaken(page, 2);
+    await addEmbeds(page, ['a', 'b'], linkableChild());
+    await helloesHeard(page, 2);
     assert.deepEqual(await links(page), [], "either window may be either embed's");
     // One removed: the other is now the only one, and the parent pings its window again.
     await page.evaluate(() => document.getElementById('a')?.remove());
@@ -822,37 +804,13 @@ test('two cross-origin embeds put in together are neither linked; left with one,
 });
 
 /**
- * Waits until each of the page's `count` child frames has the bundle, and has made the handshake
- * it may make. Not the frames within them: a child page's own DevTools panel is one, which comes
- * at some later moment and never has the bundle. Fails saying which frame, and what it was at.
+ * Waits until `count` child windows of a page of embedParent's have said hello, which the parent has
+ * then answered or not: its bundle hears each first, and links in that very task. Heard in the page, as
+ * Puppeteer cannot be relied on for several cross-origin frames put in together: one attached while
+ * another's session is being set up keeps the parent's session, and evaluating in it never returns.
  */
-async function allHandshaken(page: Page, count: number): Promise<void> {
-  const children = () => page.frames().filter(f => f.parentFrame() === page.mainFrame());
-  const step = async (what: string, done: Promise<unknown>) => {
-    try {
-      await done;
-    } catch (cause) {
-      const frames = page
-        .frames()
-        .map(f => `${f.parentFrame() === page.mainFrame() ? 'child ' : ''}${f.url() || '(no URL)'}`);
-      throw new Error(`waiting for ${what}: ${String(cause)}; frames: ${frames.join(', ')}`, { cause });
-    }
-  };
-  await step(
-    `${count} child frames`,
-    page.waitForFrame(() => children().length >= count, { timeout: 5000 })
-  );
-  const frames = children();
-  assert.equal(frames.length, count, 'child frames');
-  for (const [i, frame] of frames.entries()) {
-    const name = `child frame ${i + 1} of ${count}`;
-    await step(
-      `the bundle in ${name}`,
-      frame.waitForFunction(() => 'DevtoolsAnywhere' in window, { timeout: 5000, polling: 50 })
-    );
-    await step(`the message round trips of ${name}`, handshaken(page, frame));
-  }
-}
+const helloesHeard = (page: Page, count: number) =>
+  page.waitForFunction(count => window.__helloFrom?.size === count, { timeout: 5000, polling: 50 }, count);
 
 /**
  * Waits until a look at the untold windows that a change made before this brings is over. It comes
@@ -861,7 +819,10 @@ async function allHandshaken(page: Page, count: number): Promise<void> {
  */
 const looked = (page: Page) => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 800)));
 
-/** Opens the parent page trusting 127.0.0.1, with an `<embed id="child">` showing nothing. */
+/**
+ * Opens the parent page trusting 127.0.0.1, with an `<embed id="child">` showing nothing. It records its
+ * links, and the windows that say hello from then on in `__helloFrom`.
+ */
 async function embedParent(): Promise<Page> {
   assert.ok(env);
   const page = await env.browser.newPage();
@@ -871,6 +832,12 @@ async function embedParent(): Promise<Page> {
   await page.goto(parentUrl.href);
   await page.waitForFunction(() => 'DevtoolsAnywhere' in window);
   await recordLinks(page);
+  await page.evaluate(() => {
+    const from = (window.__helloFrom = new Set());
+    addEventListener('message', e => {
+      if (e.data?.type === 'devtools-anywhere:frame-hello') from.add(e.source);
+    });
+  });
   return page;
 }
 
@@ -1001,8 +968,7 @@ test('untold embed windows are looked at again only once relevant changes settle
   try {
     // Together: the first, alone for a moment, could link, and the second then be told apart.
     await addEmbeds(page, ['a', 'b'], linkableChild());
-    await page.waitForFunction(() => window.length === 2, { timeout: 5000, polling: 50 });
-    await allHandshaken(page, 2);
+    await helloesHeard(page, 2);
     // The look their being put in brought is over.
     await looked(page);
     assert.deepEqual(await links(page), []);

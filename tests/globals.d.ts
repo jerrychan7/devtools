@@ -100,6 +100,8 @@ declare global {
     __links?: { frameId: string; closed: boolean }[];
     /** Whether the page answers the echo messages of frame-links.test.ts. */
     __echoes?: boolean;
+    /** The windows whose hello the page of frame-links.test.ts has heard. */
+    __helloFrom?: Set<MessageEventSource | null>;
     /** The layouts asked of embeds (getClientRects) since a test started counting. */
     __rects?: number;
     /** A flatten client of the page's agent: its events, and its commands' replies (oopif.conformance.test.ts). */
