@@ -27,8 +27,11 @@ export async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Pr
  * Commands the frontend always has under way, however long it is left: no sign that it has work to
  * finish.
  * - CSS.takeComputedStyleUpdates is answered only once the page changes, and then sent again.
+ * - Accessibility.getPartialAXTree is sent again on each answer, every frame, from the time the
+ *   Accessibility pane is first shown and even once it is hidden (upstream's AccessibilitySidebarView
+ *   takes the new AccessibilityNode each answer makes for a change). Chrome 159's DevTools does too.
  */
-const ENDLESS = ['CSS.takeComputedStyleUpdates'];
+const ENDLESS = ['CSS.takeComputedStyleUpdates', 'Accessibility.getPartialAXTree'];
 
 /**
  * Records, in the frontend's frame, the commands it posts its embedder and those not answered yet:
