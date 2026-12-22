@@ -304,6 +304,11 @@ test('the tool ends with mode none, Overlay.disable and another mode, as in Chro
     (side: Side) => side.send('Overlay.setInspectMode', { mode: 'searchForNode', highlightConfig: CONFIG }),
   ])
     await both(async side => {
+      // A click first, outside the tool: on Linux, Chrome 159 drops the page's release of a drag
+      // made after Overlay.disable and enable when the drag before it was the last mouse input
+      // (measured; a click between them keeps it). Not what is compared here.
+      await mouse(side, 'mousePressed', [10, 390], 1);
+      await mouse(side, 'mouseReleased', [10, 390], 0);
       await start(side);
       await end(side);
       const r = await drag(side, [50, 60], [[250, 160]]);
