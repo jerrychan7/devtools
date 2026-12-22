@@ -167,7 +167,8 @@ for (const [name, open] of [
       // One client's Runtime.enable is its own.
       await a.send('Runtime.enable', {}, sa);
       await waitFor(async () => ((await contexts(a, sa)) > 0 ? true : undefined));
-      await new Promise(r => setTimeout(r, 300));
+      // The iframe has reported its context by now: one for b would come on its session before this reply.
+      assert.match(await documentUrl(b, sb), /frame-link-child/);
       assert.equal(await contexts(b, sb), 0);
       await b.send('Runtime.enable', {}, sb);
       await waitFor(async () => ((await contexts(b, sb)) > 0 ? true : undefined));
