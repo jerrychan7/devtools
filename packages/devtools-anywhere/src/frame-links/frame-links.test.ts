@@ -810,7 +810,7 @@ test('two cross-origin embeds put in together are neither linked; left with one,
       }
     }, childUrl.href);
     await page.waitForFunction(() => window.length === 2, { timeout: 5000, polling: 50 });
-    await allHandshaken(page);
+    await allHandshaken(page, 2);
     assert.deepEqual(await links(page), [], "either window may be either embed's");
     // One removed: the other is now the only one, and the parent pings its window again.
     await page.evaluate(() => document.getElementById('a')?.remove());
@@ -821,11 +821,36 @@ test('two cross-origin embeds put in together are neither linked; left with one,
   }
 });
 
-/** Waits until each frame of the page has the bundle, and has made the handshake it may make. */
-async function allHandshaken(page: Page): Promise<void> {
-  for (const frame of page.frames().filter(f => f !== page.mainFrame())) {
-    await frame.waitForFunction(() => 'DevtoolsAnywhere' in window, { timeout: 5000 });
-    await handshaken(page, frame);
+/**
+ * Waits until each of the page's `count` child frames has the bundle, and has made the handshake
+ * it may make. Not the frames within them: a child page's own DevTools panel is one, which comes
+ * at some later moment and never has the bundle. Fails saying which frame, and what it was at.
+ */
+async function allHandshaken(page: Page, count: number): Promise<void> {
+  const children = () => page.frames().filter(f => f.parentFrame() === page.mainFrame());
+  const step = async (what: string, done: Promise<unknown>) => {
+    try {
+      await done;
+    } catch (cause) {
+      const frames = page
+        .frames()
+        .map(f => `${f.parentFrame() === page.mainFrame() ? 'child ' : ''}${f.url() || '(no URL)'}`);
+      throw new Error(`waiting for ${what}: ${String(cause)}; frames: ${frames.join(', ')}`, { cause });
+    }
+  };
+  await step(
+    `${count} child frames`,
+    page.waitForFrame(() => children().length >= count, { timeout: 5000 })
+  );
+  const frames = children();
+  assert.equal(frames.length, count, 'child frames');
+  for (const [i, frame] of frames.entries()) {
+    const name = `child frame ${i + 1} of ${count}`;
+    await step(
+      `the bundle in ${name}`,
+      frame.waitForFunction(() => 'DevtoolsAnywhere' in window, { timeout: 5000, polling: 50 })
+    );
+    await step(`the message round trips of ${name}`, handshaken(page, frame));
   }
 }
 
@@ -963,7 +988,7 @@ test('untold embed windows are looked at again only once relevant changes settle
     // Together: the first, alone for a moment, could link, and the second then be told apart.
     await addEmbeds(page, ['a', 'b'], linkableChild());
     await page.waitForFunction(() => window.length === 2, { timeout: 5000, polling: 50 });
-    await allHandshaken(page);
+    await allHandshaken(page, 2);
     // The look their being put in brought is over.
     await looked(page);
     assert.deepEqual(await links(page), []);
