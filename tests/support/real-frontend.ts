@@ -11,14 +11,29 @@ import type { Env } from './browser.ts';
 export const built = existsSync(new URL('../../packages/devtools-frontend/dist/anywhere_app.html', import.meta.url));
 export const skip = built ? false : 'run `pnpm --filter @devtools-anywhere/devtools-frontend build:frontend` first';
 
+/**
+ * Calls `get` until it gives something truthy, which is returned. An error it throws counts as not
+ * yet. Timing out reports `get` itself, what it last gave and the last error it threw.
+ */
 export async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Promise<NonNullable<T>> {
   const start = Date.now();
+  let error: unknown;
   for (;;) {
-    const value = await Promise.resolve()
-      .then(get)
-      .catch(() => null);
-    if (value) return value;
-    if (Date.now() - start > timeout) throw new Error('timed out');
+    let last: string;
+    try {
+      const value = await get();
+      if (value) return value;
+      last = `last gave ${JSON.stringify(value) ?? 'undefined'}`;
+    } catch (e) {
+      error = e;
+      last = 'last threw';
+    }
+    if (Date.now() - start > timeout) {
+      const waited = get.toString().replace(/\s+/g, ' ').slice(0, 300);
+      const thrown =
+        error === undefined ? '' : `; last error: ${error instanceof Error ? error.message : String(error)}`;
+      throw new Error(`timed out after ${timeout} ms waiting for ${waited}; ${last}${thrown}`, { cause: error });
+    }
     await new Promise(r => setTimeout(r, 100));
   }
 }
