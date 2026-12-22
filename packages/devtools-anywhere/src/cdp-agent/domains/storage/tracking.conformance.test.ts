@@ -27,8 +27,6 @@ const EVENTS = [
 
 /** The caches {@link fence} writes to: there from the start, so that a write changes no list. */
 const FENCES = ['fence-a', 'fence-b'];
-/** The one {@link snapshotsBegun} writes to, there from the start too. */
-const BEGUN = 'fence-begun';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -40,18 +38,14 @@ setUpAndTearDown(
     t = await openPage(env, [...EVENTS]);
     storageKey = new URL(env.baseUrl).origin + '/';
     // A bucket exists already: tracking reports it at once.
-    await t.page.evaluate(
-      async names => {
-        for (const name of ['existing', ...names]) await caches.open(name);
-      },
-      [...FENCES, BEGUN]
-    );
+    await t.page.evaluate(async names => {
+      for (const name of ['existing', ...names]) await caches.open(name);
+    }, FENCES);
     for (const side of [t.ours, t.chrome]) {
       await side.send('Storage.trackIndexedDBForStorageKey', { storageKey });
       await side.send('Storage.trackCacheStorageForStorageKey', { storageKey });
       await side.send('Storage.setStorageBucketTracking', { storageKey, enable: true });
     }
-    await snapshotsBegun(t.page, contents(t.ours));
   },
   () => env?.close()
 );
@@ -103,21 +97,6 @@ async function fence({ page = t.page, readers = [contents(t.ours), contents(t.ch
   }
 }
 
-/**
- * Writes elsewhere until `reader`, a client of ours, is told of one: a write made before the first
- * snapshot that reads the caches' contents, taken some time after tracking them began, is not told.
- */
-const snapshotsBegun = (page: Page, reader: Reader) =>
-  until(
-    async () => {
-      await writeFence(page, BEGUN, true);
-      return reader();
-    },
-    names => names.includes(BEGUN),
-    'a write told by the snapshots',
-    20_000
-  );
-
 /** Another client on each side of `page`, tracking Cache Storage only: what each is told of. */
 async function otherClients(page: Page): Promise<{ ours: Reader; chrome: Reader; close(): Promise<void> }> {
   const cdp = await page.createCDPSession();
@@ -135,7 +114,6 @@ async function otherClients(page: Page): Promise<{ ours: Reader; chrome: Reader;
     Reflect.set(window, '__other', { session, names });
   }, storageKey);
   const ours: Reader = () => page.evaluate(() => Reflect.get(window, '__other').names);
-  await snapshotsBegun(page, ours);
   return {
     ours,
     chrome: async () => [...told],
@@ -149,7 +127,7 @@ async function otherClients(page: Page): Promise<{ ours: Reader; chrome: Reader;
 /** Whether an event is of a {@link fence}: its cache's, or Chrome announcing the default bucket again. */
 const ofFence = ({ params }: { params: unknown }) => {
   const { cacheName, bucketInfo }: { cacheName?: string; bucketInfo?: { bucket: { name?: string } } } = Object(params);
-  return [...FENCES, BEGUN].includes(cacheName ?? '') || (!!bucketInfo && bucketInfo.bucket.name === undefined);
+  return FENCES.includes(cacheName ?? '') || (!!bucketInfo && bucketInfo.bucket.name === undefined);
 };
 
 /** The first event on each side that announces the named bucket `name`. */
@@ -599,6 +577,51 @@ test('a client that goes gets no more events', async () => {
   }
 });
 
+test('writes elsewhere are reported as soon as Cache Storage is tracked', async () => {
+  // A page of its own, whose sessions track nothing yet.
+  const own = await openPage(env as Env, [...EVENTS]);
+  const sides = [own.ours, own.chrome];
+  const both = async (
+    method: 'Storage.trackCacheStorageForStorageKey' | 'Storage.untrackCacheStorageForStorageKey'
+  ) => {
+    for (const side of sides) await side.send(method, { storageKey });
+  };
+  const [before, after] = FENCES as [string, string];
+  /** Writes once elsewhere, right after the command's answer, and waits for its event on both sides. */
+  const told = async (what: string) => {
+    await writeFence(own.page, after, true);
+    await until(
+      () => Promise.all(sides.map(side => contents(side)())),
+      now => now.every(names => names.includes(after)),
+      `the write after ${what}`
+    );
+    // What was written before the command is no change.
+    assert.deepEqual(
+      (await contents(own.ours)()).filter(name => name !== after),
+      []
+    );
+    for (const side of sides) await side.clear();
+  };
+  try {
+    // The snapshots begin without the caches' contents.
+    for (const side of sides) await side.send('Storage.trackIndexedDBForStorageKey', { storageKey });
+    await writeFence(own.page, before, false);
+    await both('Storage.trackCacheStorageForStorageKey');
+    await told('tracking');
+    // Stopped and begun again, with a snapshot in between (without the contents) or none.
+    for (const focus of [true, false]) {
+      await both('Storage.untrackCacheStorageForStorageKey');
+      await writeFence(own.page, before, focus);
+      await both('Storage.trackCacheStorageForStorageKey');
+      await told(`tracking again, ${focus ? 'with' : 'without'} a snapshot in between`);
+    }
+  } finally {
+    await own.page.close();
+    await fence();
+    await clear();
+  }
+});
+
 test('a bucket made by another tab is reported', async () => {
   await clear();
   await inOtherTab(async () => {
@@ -625,6 +648,5 @@ test('untracking stops the events', async () => {
   assert.deepEqual(await t.chrome.events('Storage.cacheStorageContentUpdated'), []);
   await others.close();
   for (const side of [t.ours, t.chrome]) await side.send('Storage.trackCacheStorageForStorageKey', { storageKey });
-  await snapshotsBegun(t.page, contents(t.ours));
   await cleanUp(() => caches.delete('existing'), 'Storage.cacheStorageListUpdated');
 });

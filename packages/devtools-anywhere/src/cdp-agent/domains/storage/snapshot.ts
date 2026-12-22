@@ -82,28 +82,32 @@ const isEmpty = (bucket: BucketSnapshot | undefined) => !bucket || (!bucket.data
 /**
  * The changes from `before` to `after`, in the order Chrome sends their events: a bucket's
  * creation before its lists, a cache's list before its content, a bucket's deletion after its lists.
- * The default bucket is created by its first database or cache.
+ * The default bucket is created by its first database or cache. The caches are compared with those
+ * of `cachesBefore`, a snapshot with their contents, and not at all without it.
  */
-export function diff(before: Snapshot, after: Snapshot): Change[] {
+export function diff(before: Snapshot, after: Snapshot, cachesBefore: Snapshot | undefined): Change[] {
   const changes: Change[] = [];
   const empty: BucketSnapshot = { databases: new Map(), caches: new Map() };
   for (const [bucket, now] of after) {
     const was = before.get(bucket);
     if (bucket ? !was : isEmpty(was) && !isEmpty(now)) changes.push({ kind: 'bucketCreated', bucket });
     const old = was ?? empty;
-    if (!sameKeys(old.caches, now.caches, () => true)) changes.push({ kind: 'cacheList', bucket });
-    for (const [cacheName, urls] of now.caches) {
-      // Contents not read on either side are not compared; a new cache's are, against none.
-      const oldUrls = old.caches.has(cacheName) ? old.caches.get(cacheName) : new Set<string>();
-      if (urls && oldUrls && !sameSet(oldUrls, urls)) changes.push({ kind: 'cacheContent', bucket, cacheName });
+    if (cachesBefore) {
+      const oldCaches = (cachesBefore.get(bucket) ?? empty).caches;
+      if (!sameKeys(oldCaches, now.caches, () => true)) changes.push({ kind: 'cacheList', bucket });
+      for (const [cacheName, urls] of now.caches) {
+        // A new cache's contents are compared with none.
+        if (urls && !sameSet(oldCaches.get(cacheName) ?? new Set(), urls))
+          changes.push({ kind: 'cacheContent', bucket, cacheName });
+      }
     }
     if (!sameKeys(old.databases, now.databases, (x, y) => x === y)) changes.push({ kind: 'idbList', bucket });
   }
   for (const bucket of before.keys()) {
     if (after.has(bucket)) continue;
     // Chrome tells both lists, empty or not.
-    changes.push({ kind: 'cacheList', bucket }, { kind: 'idbList', bucket });
-    changes.push({ kind: 'bucketDeleted', bucket });
+    if (cachesBefore) changes.push({ kind: 'cacheList', bucket });
+    changes.push({ kind: 'idbList', bucket }, { kind: 'bucketDeleted', bucket });
   }
   return changes;
 }
