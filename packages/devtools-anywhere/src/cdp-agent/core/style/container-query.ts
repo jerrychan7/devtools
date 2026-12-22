@@ -1,4 +1,4 @@
-import { documentOf, isShadowRoot, realmOf, styleOf } from '../realm';
+import { documentOf, isHtml, isShadowRoot, realmOf, styleOf } from '../realm';
 import { splitTopLevel } from './selectors';
 
 /**
@@ -113,6 +113,107 @@ function findContainer(start: Element | null, name: string, features: Set<string
   return null;
 }
 
+/**
+ * The container an @container rule of `name` and `query` is answered by, searched from `start` (the
+ * parent of an element, as for {@link containerMatches}), as Blink's FindContainerForElement.
+ */
+export const queriedContainer = (start: Element | null, name: string, query: string) =>
+  findContainer(start, name, queriedFeatures(query));
+
+/** An @container rule as the CSS domain reports it: its name, if any, and its condition. */
+export interface ContainerQueryText {
+  name?: string | undefined;
+  text: string;
+}
+
+/** Gives elements' matching @container rules (the CSS domain's), in the order asked. */
+export type ContainerQueries = (els: Element[]) => ContainerQueryText[][];
+
+/**
+ * A test of whether elements have a style in Blink (a ComputedStyle, which
+ * ContainerQueriedByElement asks for): those in the flat tree, outside a `display: none` subtree
+ * (the element's own included). A light child of a shadow host is in the flat tree only when
+ * assigned to a slot, and then under that slot; a slot's fallback content only while nothing is
+ * assigned to it (measured in Chrome 159). The children of a closed shadow root's host are taken
+ * as under the host, as their slot cannot be read. Answers are kept for the test's lifetime.
+ */
+export function styledTest(): (el: Element) => boolean {
+  const known = new Map<Element, boolean>();
+  const styled = (el: Element): boolean => {
+    const kept = known.get(el);
+    if (kept !== undefined) return kept;
+    const parent = el.parentElement;
+    let flatParent: Element | null | false;
+    if (parent?.shadowRoot) flatParent = el.assignedSlot ?? false;
+    else if (isHtml(parent, 'slot') && isShadowRoot(parent.getRootNode()))
+      flatParent = parent.assignedNodes().length ? false : parent;
+    else flatParent = parentOf(el);
+    const result = flatParent !== false && (!flatParent || styled(flatParent)) && styleOf(el).display !== 'none';
+    known.set(el, result);
+    return result;
+  };
+  return styled;
+}
+
+/** Whether `el`, with its matching @container rules, queries `container`. */
+export function queriesContainer(container: Element, el: Element, rules: ContainerQueryText[] | undefined): boolean {
+  const start = el.assignedSlot ?? parentOf(el);
+  return (rules ?? []).some(q => queriedContainer(start, q.name ?? '', q.text) === container);
+}
+
+/**
+ * The descendants of `container` that query it, in tree order, as Blink's
+ * GetContainerQueryingDescendants: elements of its light tree (not of shadow trees in it), with a
+ * matching rule inside an @container answered by it. Rules whose condition does not hold do not
+ * match, nor do pseudo-elements' rules; elements with no style ({@link styledTest}) have none.
+ * `queries` gives elements' matching @container rules (the CSS domain's).
+ */
+export function queryingDescendants(container: Element, queries: ContainerQueries | undefined): Element[] {
+  if (!queries) return [];
+  const els = Array.from(container.querySelectorAll('*')).filter(styledTest());
+  const rules = queries(els);
+  return els.filter((el, i) => queriesContainer(container, el, rules[i]));
+}
+
+/** What `DOM.getContainerForNode` asks a container to be, as Chrome's ContainerSelector holds it. */
+export interface ContainerSelector {
+  name?: string | undefined;
+  physicalAxes?: string | undefined;
+  logicalAxes?: string | undefined;
+  queriesScrollState?: boolean | undefined;
+  queriesAnchored?: boolean | undefined;
+}
+
+/**
+ * The container Chrome finds for `el` given a selector: the nearest one up the flat tree, the
+ * element itself left out, that has the name (if any) and is a container of each kind asked.
+ * Physical axes are taken in the container's own writing mode. With nothing asked, any element
+ * is one (every element is a style container): the parent. Axis values the protocol does not
+ * know count as none, as in Chrome.
+ */
+export function containerFor(el: Element, selector: ContainerSelector): Element | null {
+  const physical = selector.physicalAxes ?? '';
+  const logical = selector.logicalAxes ?? '';
+  const wantsH = physical === 'Horizontal' || physical === 'Both';
+  const wantsV = physical === 'Vertical' || physical === 'Both';
+  const wantsInline = logical === 'Inline' || logical === 'Both';
+  const wantsBlock = logical === 'Block' || logical === 'Both';
+  for (let c = el.assignedSlot ?? parentOf(el); c; c = c.assignedSlot ?? parentOf(c)) {
+    const style = styleOf(c);
+    if (selector.name && !style.containerName.split(/\s+/).includes(selector.name)) continue;
+    const types = style.containerType.split(/\s+/);
+    const inline = types.includes('inline-size') || types.includes('size');
+    const block = types.includes('size');
+    const horizontal = style.writingMode.startsWith('horizontal');
+    if ((wantsH && !(horizontal ? inline : block)) || (wantsV && !(horizontal ? block : inline))) continue;
+    if ((wantsInline && !inline) || (wantsBlock && !block)) continue;
+    if (selector.queriesScrollState && !types.includes('scroll-state')) continue;
+    if (selector.queriesAnchored && !types.includes('anchored')) continue;
+    return c;
+  }
+  return null;
+}
+
 interface Box {
   el: Element;
   style: CSSStyleDeclaration;
@@ -187,7 +288,13 @@ function ratio(value: string): number | null {
 const compare = (x: number, op: string, y: number): boolean =>
   op === '<' ? x < y : op === '<=' ? x <= y : op === '>' ? x > y : op === '>=' ? x >= y : Math.abs(x - y) < 1e-6;
 
-const FLIP: Record<string, string> = { '<': '>', '<=': '>=', '>': '<', '>=': '<=', '=': '=' };
+const FLIP: Record<string, string> = {
+  '<': '>',
+  '<=': '>=',
+  '>': '<',
+  '>=': '<=',
+  '=': '=',
+};
 
 /** One size feature: `width`, `min-width: 10px`, `width > 10px`, `10px < width < 20px`. */
 function feature(text: string, box: Box | null): Kleene {

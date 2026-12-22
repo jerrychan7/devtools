@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>worker fixture</title>
+    <script>
+      // The probe as the first script, but for Chrome's side (`?chrome`), which inspects the page as it is.
+      if (!location.search.includes('chrome')) document.write('<script src="../dist/probe.iife.js"><\/script>');
+    </script>
+    <script>
+      // The page's worker, started before the agent loads.
+      window.worker = new Worker('assets/worker-test.js', { name: 'test' });
+      /** Asks the worker to run `task`; resolves with its answer. */
+      window.ask = (task, target = window.worker) =>
+        new Promise(resolve => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = event => resolve(event.data);
+          target.postMessage(task, [channel.port2]);
+        });
+    </script>
+  </head>
+  <body></body>
+</html>

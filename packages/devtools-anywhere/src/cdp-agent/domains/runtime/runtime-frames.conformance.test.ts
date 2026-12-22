@@ -6,8 +6,8 @@ import type { Protocol } from 'devtools-protocol';
 import { diffSubset, launch, openPage, waitForBoth, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 
-const CHILD = '/packages/devtools-anywhere/test-support/frame-child.html';
-const OTHER = '/packages/devtools-anywhere/test-support/frame-other.html';
+const CHILD = '/packages/devtools-anywhere/test-support/frames/frame-child.html';
+const OTHER = '/packages/devtools-anywhere/test-support/frames/frame-other.html';
 
 let env: Env | undefined;
 let t: TestPage;

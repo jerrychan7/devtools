@@ -13,7 +13,7 @@ setUpAndTearDown(
   async () => {
     env = await launch();
     page = await env.browser.newPage();
-    await page.goto(env.baseUrl + '/tests/e2e/pages/shell-page.html?first');
+    await page.goto(env.baseUrl + '/tests/e2e/pages/shell/shell-page.html?first');
   },
   () => env?.close()
 );
@@ -90,7 +90,7 @@ test('navigation inside the page updates the address bar', async () => {
   await page.evaluate(() => {
     const pageWindow = document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow;
     if (!pageWindow) throw new Error('no page frame');
-    pageWindow.location.href = '/tests/e2e/pages/shell-page.html?second';
+    pageWindow.location.href = '/tests/e2e/pages/shell/shell-page.html?second';
   });
   // The address bar can update before the new page's output arrives, so wait for both.
   await waitFor(s => s.url.endsWith('?second') && earlyLogs(s).length >= 3);

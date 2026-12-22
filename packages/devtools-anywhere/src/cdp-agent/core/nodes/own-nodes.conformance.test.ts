@@ -12,7 +12,7 @@ let t: TestPage;
 setUpAndTearDown(
   async () => {
     env = await launch();
-    t = await openPage(env, ['CSS.styleSheetAdded']);
+    t = await openPage(env, ['CSS.styleSheetAdded'], undefined, { testBundle: true });
     // The page sets devtools-anywhere's attribute on its own elements: that must not hide them.
     await t.page.evaluate(() => {
       const div = document.createElement('div');
@@ -96,10 +96,14 @@ test('our own overlay stays hidden', async () => {
     highlightConfig: { contentColor: { r: 1, g: 2, b: 3 } },
     nodeId: body.nodeId,
   });
-  assert.equal(await t.page.evaluate(() => document.querySelectorAll('[data-devtools-anywhere="overlay"]').length), 1);
+  // The highlight's drawing layer, there once drawn (inspector-overlay.js loads first).
+  const layers = () =>
+    t.page.evaluate(() => document.querySelectorAll('[data-devtools-anywhere="overlay-highlight-drawing"]').length);
+  for (let i = 0; i < 100 && !(await layers()); i++) await new Promise(r => setTimeout(r, 50));
+  assert.equal(await layers(), 1);
   const { root: after } = await t.ours.send('DOM.getDocument', { depth: -1 });
   assert.equal(
-    find(after, n => attr(n, 'data-devtools-anywhere') === 'overlay'),
+    find(after, n => attr(n, 'data-devtools-anywhere') === 'overlay-highlight-drawing'),
     null
   );
   await t.ours.send('Overlay.hideHighlight');

@@ -2,8 +2,8 @@
 //
 //   node playground/server.ts [port]
 //
-// Any request accepts `?delay=<ms>`. `/api/echo` returns the request as JSON, and
-// `/ws/echo` is a WebSocket endpoint that sends every message back.
+// Any request accepts `?delay=<ms>`. `/api/echo` returns the request as JSON (with its headers
+// given `?headers`), and `/ws/echo` is a WebSocket endpoint that sends every message back.
 import http from 'node:http';
 import crypto from 'node:crypto';
 import type { Duplex } from 'node:stream';
@@ -24,6 +24,7 @@ const types: Record<string, string> = {
   '.png': 'image/png',
   '.avif': 'image/avif',
   '.wasm': 'application/wasm',
+  '.pdf': 'application/pdf',
 };
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -134,7 +135,9 @@ export function startServer(port = 0): Promise<PlaygroundServer> {
         return;
       }
       res.writeHead(200, { 'content-type': 'application/json', 'x-echo': '1' });
-      res.end(JSON.stringify({ method: req.method, query: Object.fromEntries(url.searchParams), body }));
+      const echoed = { method: req.method, query: Object.fromEntries(url.searchParams), body };
+      // `?headers`: the request's headers too, as the server got them.
+      res.end(JSON.stringify(url.searchParams.has('headers') ? { ...echoed, headers: req.headers } : echoed));
       return;
     }
 
@@ -159,7 +162,8 @@ export function startServer(port = 0): Promise<PlaygroundServer> {
       const data = await fs.readFile(target);
       res.writeHead(200, {
         'content-type': types[path.extname(target)] || 'application/octet-stream',
-        'cache-control': 'no-store',
+        // ?cacheable lets the HTTP cache keep it, for readers of cached copies.
+        'cache-control': url.searchParams.has('cacheable') ? 'max-age=3600' : 'no-store',
         // Lets devtools-anywhere-service-worker.js control the whole site from its dist directory.
         ...(target.endsWith('-service-worker.js') ? { 'service-worker-allowed': '/' } : {}),
         // Style sheets are readable from other origins (the tests load them cross-origin).

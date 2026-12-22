@@ -93,7 +93,7 @@ export function frontendHelpers(get: () => Frame) {
 }
 
 /**
- * Launches Chrome, opens tests/e2e/pages/real-frontend.html with the frontend embedded, and waits
+ * Launches Chrome, opens tests/e2e/pages/inspect/real-frontend.html with the frontend embedded, and waits
  * until the frontend can show a view. Uncaught errors in the frontend go to `errors`.
  */
 export async function openRealFrontend(errors: string[]): Promise<{ env: Env; page: Page; frontend: Frame }> {
@@ -104,7 +104,7 @@ export async function openRealFrontend(errors: string[]): Promise<{ env: Env; pa
     page.on('pageerror', error => errors.push(error instanceof Error ? error.message : String(error)));
     // Tall enough for the Network panel to render its rows below the overview.
     await page.setViewport({ width: 1000, height: 1600 });
-    await page.goto(env.baseUrl + '/tests/e2e/pages/real-frontend.html');
+    await page.goto(env.baseUrl + '/tests/e2e/pages/inspect/real-frontend.html');
     const frontend = await waitFor(() =>
       page.frames().find(f => new URL(f.url()).pathname.endsWith('/anywhere_app.html'))
     );

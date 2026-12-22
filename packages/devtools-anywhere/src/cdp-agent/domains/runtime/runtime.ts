@@ -1,5 +1,6 @@
 import type { Protocol } from 'devtools-protocol';
-import { registerViolations } from './violations';
+import { registerInterventions } from './interventions';
+import { cachedSource, registerViolations } from './violations';
 import type { Context } from '../../core/context';
 import type { Frame } from '../../core/frames/frames';
 import { returnOutsideFunction } from '../../core/lexer-queries';
@@ -264,11 +265,18 @@ mergedFrames.registerRoutes('Runtime', {
     'Runtime.removeBinding',
   ],
 });
-mergedFrames.registerRoutes('Log', { fanOut: ['Log.clear'] });
+// A merged frame's agent sends its own Log entries (interventions) once enabled there too.
+mergedFrames.registerRoutes('Log', { fanOut: ['Log.enable', 'Log.disable', 'Log.clear'] });
 
 export function registerRuntime({ session, objects, nodes, probe, frames, worlds }: Context) {
   const topFrame = frames.top;
-  registerViolations(session, topFrame.window);
+  // Read from the HTTP cache only, with the probe's unhooked fetch: not shown on Network.
+  registerViolations(
+    session,
+    topFrame.window,
+    cachedSource((url, init) => probe.fetch(url, init), topFrame.window)
+  );
+  registerInterventions(session, frames);
   /** Per document: a navigated frame's new document is a new realm, with bindings of its own. */
   const scopes = new WeakMap<Document, Scope>();
   function scopeOf(frame: Frame): Scope {

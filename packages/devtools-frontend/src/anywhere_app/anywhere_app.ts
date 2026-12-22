@@ -33,9 +33,11 @@ import '../../ui/legacy/components/source_frame/source_frame-meta.js';
 import * as Common from '../../core/common/common.js';
 import * as Host from '../../core/host/host.js';
 import * as i18n from '../../core/i18n/i18n.js';
+import * as Platform from '../../core/platform/platform.js';
 import * as Root from '../../core/root/root.js';
 import * as SDK from '../../core/sdk/sdk.js';
 import type * as Sources from '../../panels/sources/sources.js';
+import * as Protocol from '../../generated/protocol.js';
 import * as UI from '../../ui/legacy/legacy.js';
 
 import {
@@ -177,6 +179,39 @@ const dock = param('dock');
 if (!remote && param('shell') === '1') {
   Root.Runtime.Runtime.setQueryParamForTesting('can_emulate_device', 'true');
 }
+// The area screenshot (the Command menu's "Capture area screenshot"): Chrome's DevTools always has
+// device mode's view, which takes the overlay's request and saves the area's screenshot
+// (DeviceModeView.screenshotRequestedFromOverlay, DeviceModeModel.captureAreaScreenshot). Out of
+// shell mode, upstream's simple app has neither, and no device emulation to take the screenshot
+// through: it is taken here as there, without the device.
+else {
+  // Once DevTools has its target manager, which it makes anew while it starts.
+  Common.Runnable.registerEarlyInitializationRunnable(() => ({
+    async run() {
+      SDK.TargetManager.TargetManager.instance().addModelListener(
+          SDK.OverlayModel.OverlayModel, SDK.OverlayModel.Events.SCREENSHOT_REQUESTED, ({data: clip}) => {
+            void saveAreaScreenshot(clip);
+          });
+    },
+  }));
+}
+async function saveAreaScreenshot(clip: Protocol.Page.Viewport): Promise<void> {
+  const target = SDK.TargetManager.TargetManager.instance().primaryPageTarget();
+  const screenshot = await target?.model(SDK.ScreenCaptureModel.ScreenCaptureModel)
+                         ?.captureScreenshot(
+                             Protocol.Page.CaptureScreenshotRequestFormat.Png, 100,
+                             SDK.ScreenCaptureModel.ScreenshotMode.FROM_CLIP, clip);
+  if (!screenshot) {
+    return;
+  }
+  const url = target?.inspectedURL();
+  const fileName = url ? Platform.StringUtilities.trimURL(Platform.StringUtilities.removeURLFragment(url)) : '';
+  // Copied too, as Chrome does, without device mode's notice of how that went, whose snackbar the
+  // entrypoint cannot use.
+  void Platform.HostRuntime.HOST_RUNTIME.copyScreenshot({base64Png: screenshot, fileName}).catch(() => {});
+  await Platform.HostRuntime.HOST_RUNTIME.saveScreenshot({base64Png: screenshot, fileName});
+}
+
 // Undocked, upstream's AdvancedApp opens device mode's page in a window (Chrome shows it in the
 // tab, under DevTools' window), which hands it its document through window.opener. The shell
 // shows the page in an iframe instead, a sibling of this frontend's (same origin): once loaded,

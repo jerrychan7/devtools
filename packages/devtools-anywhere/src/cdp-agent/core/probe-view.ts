@@ -266,6 +266,7 @@ export function viewProbe(probe: Probe): ProbeView {
   };
   return {
     version: probe.version,
+    mask: probe.mask,
     get logs() {
       return probe.logs.map(log);
     },
@@ -293,6 +294,7 @@ export function viewProbe(probe: Probe): ProbeView {
     fetch: probe.fetch,
     hookNetwork: probe.hookNetwork,
     tools: probe.tools,
+    workers: probe.workers,
     bodyLimits(totalSize, resourceSize) {
       maxTotal = totalSize;
       maxResource = resourceSize;

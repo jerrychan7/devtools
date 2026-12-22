@@ -23,9 +23,19 @@ function newId() {
   return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 }
 
+/**
+ * Whether this document is the first of a tab another page opened with an opener (window.open()): its
+ * sessionStorage is a copy of the opener's, whose target id is the opener's, while Chrome makes it a
+ * target of its own.
+ */
+function openedTab(): boolean {
+  const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+  return window.opener !== null && history.length === 1 && navigation?.type === 'navigate';
+}
+
 function targetId(fresh = false) {
   try {
-    const id = (!fresh && sessionStorage.getItem(ID_KEY)) || newId();
+    const id = (!fresh && !openedTab() && sessionStorage.getItem(ID_KEY)) || newId();
     sessionStorage.setItem(ID_KEY, id);
     return id;
   } catch {

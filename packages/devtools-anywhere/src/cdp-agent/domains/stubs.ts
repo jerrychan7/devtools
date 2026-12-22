@@ -2,6 +2,7 @@ import type { Protocol } from 'devtools-protocol';
 import type { ProtocolMapping } from 'devtools-protocol/types/protocol-mapping';
 import { mergedFrames } from '../core/frames/merged-frames';
 import { CdpError, type CdpSession } from '../core/session';
+import { bool } from './overlay/params';
 
 type Command = keyof ProtocolMapping.Commands;
 type DomainOf<C> = C extends `${infer D}.${string}` ? D : never;
@@ -17,12 +18,6 @@ type CommandsByDomain = { [D in DomainOf<Command>]?: MethodOf<Command, D>[] };
  */
 const NOOPS = {
   Inspector: ['enable'],
-  // The page has no browser log entries, so clearing them is done.
-  Log: ['enable', 'clear'],
-  Overlay: [
-    // The page never pauses in a debugger, so there is no message to show.
-    'setPausedInDebuggerMessage',
-  ],
 } satisfies CommandsByDomain;
 
 /** No-ops the frontend sends that this devtools-protocol version does not declare. */
@@ -63,6 +58,13 @@ const UNSUPPORTED: Record<string, Record<string, string>> = {
   Target: { setRemoteLocations: 'the browser discovers remote targets' },
 };
 
+/** Overlay switches the compositor draws: their boolean parameter, and why the page cannot. */
+const BROWSER_DRAWN: Record<string, [string, string]> = {
+  setShowPaintRects: ['result', 'repaints are seen by the browser only'],
+  setShowDebugBorders: ['show', 'compositing layers are made by the browser'],
+  setShowAdHighlights: ['show', 'ad frames are tagged by the browser'],
+};
+
 // What emulation applies to the page's documents applies to its merged sandboxed iframes' too, as
 // in Chrome, where they are in the page's target: their agents get it as well. The device metrics
 // are the page's alone (its viewport), as the shell's size is.
@@ -87,11 +89,33 @@ export function registerStubs(session: CdpSession) {
       )
     );
   }
+  // The Rendering panel's switches whose drawing only the browser can make. As in Chrome, they
+  // answer before Overlay.enable too; switching one off is what the page shows already.
+  session.register(
+    'Overlay',
+    Object.fromEntries(
+      Object.entries(BROWSER_DRAWN).map(([method, [name, why]]) => [
+        method,
+        (params: object) => {
+          if (bool(params, name)) throw new CdpError(`Not supported in the page: ${why}`);
+        },
+      ])
+    )
+  );
   session.register('Emulation', {
     // Not emulating is what the page does already; a page using DevTools in it loses focus to it,
     // and its :focus styles go, which nothing in the page can undo.
     setFocusEmulationEnabled: ({ enabled }: Protocol.Emulation.SetFocusEmulationEnabledRequest) => {
       if (enabled) throw new CdpError('Not supported in the page: focus is given by the browser');
+    },
+    // The page's scripts cannot be paused (its timers, its listeners), nor kept from running when it
+    // loads. Not disabling them is what the page does already.
+    setScriptExecutionDisabled: ({ value }: Protocol.Emulation.SetScriptExecutionDisabledRequest) => {
+      if (value) throw new CdpError('Not supported in the page: scripts are run by the browser');
+    },
+    // Scripts cannot be made slower: nothing in the page interrupts them. A rate of 1 or less is none.
+    setCPUThrottlingRate: ({ rate }: Protocol.Emulation.SetCPUThrottlingRateRequest) => {
+      if (rate > 1) throw new CdpError('Not supported in the page: the CPU is throttled by the browser');
     },
   });
 }

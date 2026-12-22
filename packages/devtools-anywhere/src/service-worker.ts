@@ -23,6 +23,12 @@
 // the page that requested them; the probe adds them to its records. Cross-origin, ranged and
 // non-GET requests pass through untouched, so the page's behavior does not change.
 //
+// It applies DevTools' network conditions (blocked URLs, offline, extra headers, the cache disabled) to the
+// requests of the shell's page and its workers, which the probe's fetch() and XHR hooks do not see: the agent posts
+// them (cdp-agent/domains/network/sw-conditions.ts). A request DevTools blocks or has offline fails as in Chrome,
+// and the page is told how; headers go only where the request's mode lets a worker add them. Requests served from
+// the memory cache never reach the worker.
+//
 // A page's own scripts cannot be paused, so in the same-origin scripts it passes through, each
 // `debugger` statement is replaced by a statement of the same length calling a function the probe defines,
 // which logs a warning with the stack instead. Lines and columns stay as they were. The Sources
@@ -46,11 +52,22 @@ declare const DEVTOOLS_ANYWHERE_REWRITE_BUILD: string;
 // The lexer alone (through the rewrite): the agent's entry points would bring DOM code into the worker.
 import { RewriteCache, cacheStore } from './debugger-rewrite/cache';
 import { rewriteDebugger } from './debugger-rewrite/rewrite';
-import { RESPONSE_DETAILS, type ResponseDetails } from './cdp-agent/probe/messages';
+import {
+  CLIENT_TAB,
+  NETWORK_CONDITIONS,
+  RESPONSE_DETAILS,
+  type NetworkConditions,
+  type ResponseDetails,
+} from './cdp-agent/probe/messages';
+import { blocks, offlineFor } from './cdp-agent/probe/sw-conditions';
+import type { WorkerPolicy } from './cdp-agent/probe/worker-policy';
+import type { ProbeScriptAttributes } from './probe-script';
 import { REWRITE_CACHE, SHELL_HANDSHAKE, SHELL_QUERY } from './shell-messages';
 
 const params = new URL(self.location.href).searchParams;
 const probe = params.get('probe');
+/** The probe's URL, resolved: DevTools' conditions leave it alone. */
+const probeHref = probe && new URL(probe, self.location.href).href;
 const SNIFF_LIMIT = 64 * 1024;
 /** Text re-searched before each new chunk, so a tag split across chunks is still found. */
 const SNIFF_OVERLAP = 1024;
@@ -74,29 +91,76 @@ const probed = new Map<string, Set<string>>();
 const rewriteStore = cacheStore(self.location.href);
 const rewrites = new RewriteCache({ store: rewriteStore, build: DEVTOOLS_ANYWHERE_REWRITE_BUILD });
 
-/** Client ids of shell documents that made the handshake (loaded lazily from the cache). */
-let shells: Promise<Set<string>> | undefined;
+/** Shell documents that made the handshake, by client id, with their tab (loaded lazily from the cache). */
+let shells: Promise<Map<string, string>> | undefined;
 const loadShells = () =>
   (shells ??= caches
     .open(SHELL_CACHE)
-    .then(cache => cache.keys())
-    .then(keys => new Set(keys.map(key => decodeURIComponent(key.url.slice(key.url.lastIndexOf('/') + 1)))))
-    .catch(() => new Set<string>()));
+    .then(async cache => {
+      const out = new Map<string, string>();
+      for (const key of await cache.keys())
+        out.set(
+          decodeURIComponent(key.url.slice(key.url.lastIndexOf('/') + 1)),
+          (await (await cache.match(key))?.text()) ?? ''
+        );
+      return out;
+    })
+    .catch(() => new Map<string, string>()));
 
-/** True while a shell that made the handshake is still open as a top-level window. */
-async function shellOpen(): Promise<boolean> {
+/** The tabs of the shells that made the handshake and are still open as top-level windows. */
+async function openTabs(): Promise<Set<string>> {
   const ids = await loadShells();
-  let open = false;
-  for (const id of ids) {
+  const tabs = new Set<string>();
+  for (const [id, tab] of ids) {
     const client = await self.clients.get(id);
-    if (client && client.frameType === 'top-level') open = true;
+    if (client && client.frameType === 'top-level') tabs.add(tab);
     else if (!client) {
       ids.delete(id);
       void caches.open(SHELL_CACHE).then(cache => cache.delete(shellKey(id)));
     }
   }
-  return open;
+  return tabs;
 }
+
+/** True while a shell that made the handshake is still open as a top-level window. */
+const shellOpen = async () => (await openTabs()).size > 0;
+
+/**
+ * The tab of each document under shell mode, by client id (CLIENT_TAB): a request's conditions are those of the
+ * tab of the document that made it. Kept in the Cache API, as the worker may be restarted at any time while the
+ * documents stay; those gone are dropped as it is written.
+ */
+const clientTabs = new Map<string, string>();
+const clientTabsKey = new URL('/__devtools-anywhere-client-tabs', self.location.href).href;
+const clientTabsLoaded = caches
+  .open(SHELL_CACHE)
+  .then(cache => cache.match(clientTabsKey))
+  .then(response => response?.json() as Promise<[string, string][]> | undefined)
+  .catch(() => undefined)
+  .then(stored => {
+    // Those told since the worker started are newer.
+    for (const [id, tab] of Array.isArray(stored) ? stored : []) if (!clientTabs.has(id)) clientTabs.set(id, tab);
+  });
+
+/** Notes the tab of a document, and keeps the documents' tabs. */
+async function rememberTab(id: string, tab: string) {
+  clientTabs.set(id, tab);
+  await clientTabsLoaded;
+  const alive = new Set((await self.clients.matchAll({ includeUncontrolled: true })).map(c => c.id));
+  for (const known of clientTabs.keys()) if (!alive.has(known)) clientTabs.delete(known);
+  const cache = await caches.open(SHELL_CACHE);
+  await cache.put(clientTabsKey, new Response(JSON.stringify([...clientTabs])));
+}
+
+/** No conditions, for `tab`. */
+const none = (tab: string): NetworkConditions => ({
+  type: NETWORK_CONDITIONS,
+  sessions: [],
+  headers: {},
+  cacheDisabled: false,
+  own: [],
+  tab,
+});
 
 self.addEventListener('message', event => {
   const source = event.source;
@@ -106,15 +170,87 @@ self.addEventListener('message', event => {
     event.waitUntil(shellOpen().then(open => port.postMessage(open)));
     return;
   }
-  if (!(source instanceof Client) || event.data?.type !== SHELL_HANDSHAKE) return;
+  if (!(source instanceof Client)) return;
+  const tab = String(event.data?.tab ?? '');
+  if (event.data?.type === CLIENT_TAB) {
+    event.waitUntil(rememberTab(source.id, tab));
+    return;
+  }
+  if (event.data?.type === NETWORK_CONDITIONS) {
+    event.waitUntil(storeConditions({ ...(event.data as NetworkConditions), tab }));
+    return;
+  }
+  if (event.data?.type !== SHELL_HANDSHAKE) return;
   event.waitUntil(
     loadShells().then(async ids => {
-      ids.add(source.id);
+      // A new shell is a new DevTools, which sends its own conditions: those of the tab's shell before are
+      // dropped. A shell makes the handshake twice as it starts (before and after registering the worker), by
+      // which time its DevTools may have sent them: only the first drops them. One back from the back/forward
+      // cache keeps its DevTools and theirs (its id may have been dropped meanwhile: a cached client is not found).
+      const known = ids.has(source.id);
+      ids.set(source.id, tab);
       const cache = await caches.open(SHELL_CACHE);
-      await cache.put(shellKey(source.id), new Response(''));
+      await Promise.all([
+        rememberTab(source.id, tab),
+        cache.put(shellKey(source.id), new Response(tab)),
+        known || event.data.restored || storeConditions(none(tab)),
+      ]);
     })
   );
 });
+
+/**
+ * What DevTools changes about the requests of each tab's page (cdp-agent/domains/network/sw-conditions.ts), as its
+ * agent last posted it: kept in the Cache API, as the worker may be restarted at any time, and kept while the page
+ * reloads, until its new agent posts them again. `current` is what is known synchronously, to decide in the fetch
+ * event whether to answer a request at all; undefined until loaded.
+ */
+let current: Map<string, NetworkConditions> | undefined;
+const conditionsKey = new URL('/__devtools-anywhere-conditions', self.location.href).href;
+const conditionsLoaded = caches
+  .open(SHELL_CACHE)
+  .then(cache => cache.match(conditionsKey))
+  .then(response => response?.json() as Promise<[string, NetworkConditions][]> | undefined)
+  .catch(() => undefined)
+  .then(stored => (current ??= new Map(Array.isArray(stored) ? stored : [])));
+
+/** Whether the conditions change anything. */
+const active = (c: NetworkConditions | null | undefined): c is NetworkConditions =>
+  !!c &&
+  (c.cacheDisabled ||
+    Object.keys(c.headers).length > 0 ||
+    c.sessions.some(s => s.patterns.length || s.wildcards.length || s.offline !== false));
+
+async function storeConditions(conditions: NetworkConditions) {
+  const all = (current ??= new Map());
+  const tab = conditions.tab;
+  if (active(conditions)) all.set(tab, conditions);
+  else all.delete(tab);
+  const cache = await caches.open(SHELL_CACHE);
+  if (all.size) await cache.put(conditionsKey, new Response(JSON.stringify([...all])));
+  else await cache.delete(conditionsKey);
+}
+
+/**
+ * The tab a request is made in: that of its document (for a navigation, the document the frame has before it, if
+ * any); else that of the documents at its referrer (a new iframe's parent, for its first navigation), when they are
+ * all of one tab; else that of the only shell open.
+ */
+async function tabOf(event: FetchEvent, tabs: Set<string>): Promise<string | undefined> {
+  await clientTabsLoaded;
+  const known = clientTabs.get(event.clientId);
+  if (known !== undefined) return known;
+  const referrer = event.request.referrer;
+  if (referrer) {
+    const found = new Set<string>();
+    for (const c of await self.clients.matchAll({ type: 'window' })) {
+      const tab = c.url === referrer ? clientTabs.get(c.id) : undefined;
+      if (tab !== undefined) found.add(tab);
+    }
+    if (found.size === 1) return [...found][0];
+  }
+  return tabs.size === 1 ? [...tabs][0] : undefined;
+}
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', event =>
@@ -128,28 +264,133 @@ self.addEventListener('activate', event =>
   )
 );
 
+/** Same-origin subresources whose details are reported (see `report`). */
+const reported = (request: Request) =>
+  DESTINATIONS.has(request.destination) &&
+  request.method === 'GET' &&
+  !request.headers.has('range') &&
+  new URL(request.url).origin === self.location.origin;
+
 self.addEventListener('fetch', event => {
   const request = event.request;
   if (!probe) return;
-  if (request.mode === 'navigate') {
-    // Only iframe navigations: top-level pages pass through untouched.
-    if (request.destination !== 'iframe') return;
-    event.respondWith(
-      shellOpen().then(open => (open ? inject(request, probe, event.resultingClientId) : fetch(request)))
-    );
-  } else if (
-    DESTINATIONS.has(request.destination) &&
-    request.method === 'GET' &&
-    !request.headers.has('range') &&
-    new URL(request.url).origin === self.location.origin
-  ) {
-    event.respondWith(
-      Promise.all([shellOpen(), self.clients.get(event.clientId)]).then(([open, client]) =>
-        open && client?.frameType !== 'top-level' ? report(event, client?.type === 'window') : fetch(request)
-      )
-    );
-  }
+  const navigation = request.mode === 'navigate';
+  // Only iframe navigations: top-level pages pass through untouched.
+  if (navigation && request.destination !== 'iframe') return;
+  // Other requests only while DevTools changes requests (or before that is known): passed through otherwise.
+  if (!navigation && !reported(request) && current && !current.size) return;
+  event.respondWith(handle(event, probe));
 });
+
+/**
+ * Answers a request the shell's page (or a worker of it) makes: as DevTools' conditions have it (failed, or
+ * with headers added and the HTTP cache bypassed), the page given the probe, the subresource reported.
+ */
+async function handle(event: FetchEvent, probeUrl: string): Promise<Response> {
+  const request = event.request;
+  const navigation = request.mode === 'navigate';
+  const [tabs, client] = await Promise.all([
+    openTabs(),
+    navigation ? undefined : self.clients.get(event.clientId),
+    conditionsLoaded,
+  ]);
+  // A navigation's clientId is the frame's document before it, if any: it is checked against the shells alone.
+  if (!tabs.size || client?.frameType === 'top-level') return fetch(request);
+  const tab = await tabOf(event, tabs);
+  const found = tab === undefined || !tabs.has(tab) ? undefined : current?.get(tab);
+  const conditions = active(found) ? found : undefined;
+  if (conditions) {
+    const failure = failureOf(conditions, request, client);
+    if (failure) {
+      const details = {
+        type: RESPONSE_DETAILS,
+        url: request.url,
+        requestHeaders: headersToObject(request.headers),
+        status: 0,
+        statusText: '',
+        responseHeaders: {},
+        ...failure,
+      } satisfies ResponseDetails;
+      // Resource Timing has an entry for a failed subresource of a window (status 0), not for a worker's script:
+      // the page's record of it is failed in turn (probe/network.ts), which holds such entries for the message.
+      if (client?.type === 'window' && !navigation && !WORKER_SCRIPTS.has(request.destination))
+        client.postMessage(details);
+      // A failed iframe navigation has an entry in its parent's document, which made the request (its referrer)
+      // when the parent navigates it: the tab's documents at that URL are told.
+      if (navigation) {
+        const own = event.clientId ? await self.clients.get(event.clientId) : undefined;
+        // The frame's document before it (its client: measured on Chrome 159), when it navigated itself: there is
+        // no entry for the request in its parent then, and that document records it as its frame's (probe/network.ts).
+        if (own && own.url === request.referrer) own.postMessage({ ...details, navigation: true });
+        else
+          for (const c of await self.clients.matchAll({ type: 'window' }))
+            if (c.url === request.referrer && c.frameType !== 'top-level' && clientTabs.get(c.id) === tab)
+              c.postMessage(details);
+      }
+      return Response.error();
+    }
+  }
+  const changed = conditions ? withConditions(request, conditions) : request;
+  if (navigation) return inject(changed, probeUrl, event.resultingClientId);
+  if (reported(request)) return report(event, changed, client?.type === 'window');
+  return fetch(changed);
+}
+
+const WORKER_SCRIPTS = new Set(['worker', 'sharedworker']);
+
+/**
+ * How Chrome fails a request DevTools blocks (Network.setBlockedURLs) or has offline, if the worker is the one to
+ * fail it. Requests without a destination (fetch(), XHR, beacons, EventSource) are the page's hooks' and the
+ * worker agent's to fail and report, before they go out (probe/network.ts, cdp-agent/worker/): what reaches the
+ * worker is what they let through. Blocking holds for a page's subresources, not for navigations, workers'
+ * scripts or what workers load; offline for all of them.
+ */
+function failureOf(
+  conditions: NetworkConditions,
+  request: Request,
+  client: Client | undefined
+): Pick<ResponseDetails, 'errorText' | 'blockedReason'> | undefined {
+  if (request.destination === '') return undefined;
+  const url = request.url;
+  const own = url.split('#')[0];
+  if (own === probeHref || conditions.own?.some(u => u.split('#')[0] === own)) return undefined;
+  const blockable =
+    request.mode !== 'navigate' && !WORKER_SCRIPTS.has(request.destination) && client?.type === 'window';
+  if (
+    blockable &&
+    conditions.sessions.some(s =>
+      blocks(
+        s.patterns,
+        s.wildcards.map(source => new RegExp(source)),
+        url
+      )
+    )
+  )
+    return { errorText: '', blockedReason: 'inspector' };
+  if (conditions.sessions.some(s => offlineFor(s.offline, url))) return { errorText: 'net::ERR_INTERNET_DISCONNECTED' };
+  return undefined;
+}
+
+/**
+ * The request with DevTools' extra headers and the HTTP cache bypassed, as far as a worker can: headers only on
+ * same-origin requests whose mode lets them through (not no-cors ones: style sheets, scripts and images of
+ * markup), and only GET and HEAD requests, which have no body to carry over. A navigation's request rebuilt is a
+ * same-origin one, so a cross-origin navigation is left as it is.
+ */
+function withConditions(request: Request, conditions: NetworkConditions): Request {
+  const sameOrigin = new URL(request.url).origin === self.location.origin;
+  if ((request.method !== 'GET' && request.method !== 'HEAD') || (request.mode === 'navigate' && !sameOrigin))
+    return request;
+  const init: RequestInit = {};
+  const entries = Object.entries(conditions.headers);
+  if (entries.length && sameOrigin && request.mode !== 'no-cors') {
+    const headers = new Headers(request.headers);
+    for (const [name, value] of entries) headers.set(name, value);
+    init.headers = headers;
+  }
+  if (conditions.cacheDisabled && request.cache !== 'only-if-cached') init.cache = 'reload';
+  return Object.keys(init).length ? new Request(request, init) : request;
+}
 
 const headersToObject = (headers: Headers) => Object.fromEntries(headers.entries());
 
@@ -158,8 +399,7 @@ const headersToObject = (headers: Headers) => Object.fromEntries(headers.entries
  * (kept alive by `waitUntil`): the message still arrives before the request's Resource Timing
  * entry, which only exists once the page has read the response.
  */
-async function report(event: FetchEvent, fromWindow: boolean): Promise<Response> {
-  const request = event.request;
+async function report(event: FetchEvent, request: Request, fromWindow: boolean): Promise<Response> {
   const original = await fetch(request);
   const integrityUrls = probed.get(event.clientId);
   const response =
@@ -214,7 +454,19 @@ async function inject(request: Request, probeUrl: string, clientId: string): Pro
     }
     markupTail = markup.slice(-SNIFF_OVERLAP);
   };
-  const tag = new TextEncoder().encode(`<script src="${probeUrl.replace(/"/g, '&quot;')}"></script>`);
+  // The policies of the page's response, which the page cannot read: the probe decides with them
+  // where its dedicated workers may start with the worker agent (cdp-agent/probe/workers.ts).
+  const policy = JSON.stringify({
+    csp: ['content-security-policy', 'content-security-policy-report-only'].flatMap(
+      name => response.headers.get(name) ?? []
+    ),
+    coep: response.headers.get('cross-origin-embedder-policy'),
+  } satisfies WorkerPolicy);
+  const attribute = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  const policyName: keyof ProbeScriptAttributes = 'data-worker-policy';
+  const tag = new TextEncoder().encode(
+    `<script src="${attribute(probeUrl)}" ${policyName}="${attribute(policy)}"></script>`
+  );
   // Searched as single-byte text, so string offsets are byte offsets: the page's bytes pass
   // through as they are, whatever its encoding (any ASCII-compatible charset finds <head>).
   const latin1 = new TextDecoder('latin1');

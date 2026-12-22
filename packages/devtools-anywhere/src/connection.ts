@@ -100,15 +100,17 @@ function link(
 
 /**
  * Returns a function to call with each message of a frontend, which calls `onNew` before the first
- * message of a new instance of it, told by its command ids starting again.
+ * message of a new instance of it, told by its command ids starting again from 1.
  */
 function instanceTracker(onNew: () => void): (message: string) => void {
-  /** The highest command id the frontend sent: a new instance numbers its commands from 1 again. */
-  let lastId = 0;
+  /** Whether the frontend sent a command already: a new instance numbers its commands from 1 again. */
+  let sent = false;
   return message => {
     const id = Number(/^\{"id":(\d+)/.exec(message)?.[1] ?? Number.NaN);
-    if (id <= lastId) onNew();
-    if (id > 0) lastId = id;
+    // Only a 1 again: as in Chrome, a command whose id is lower than an earlier one's, such as
+    // a client numbering its own commands apart from the frontend's, does not end the session.
+    if (id === 1 && sent) onNew();
+    if (id > 0) sent = true;
   };
 }
 

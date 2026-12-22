@@ -124,6 +124,19 @@ test('describeNode of the iframe has its contentDocument, as in Chrome', async (
   assert.deepEqual(ours, chrome);
 });
 
+test("getContainerForNode answers for the sandboxed frame's nodes, as in Chrome", async () => {
+  const { chrome, ours } = await each(async side => {
+    const root = get(await side.send('DOM.getDocument', { depth: -1, pierce: true }), 'root');
+    const html = children(get(find(root, isIframe), 'contentDocument')).find(n => get(n, 'nodeName') === 'HTML');
+    const body = children(html).find(n => get(n, 'nodeName') === 'BODY');
+    const element = children(body).find(n => get(n, 'nodeType') === 1);
+    // With nothing asked, any element is a container: the parent, the frame's body.
+    const found = get(await side.send('DOM.getContainerForNode', { nodeId: get(element, 'nodeId') }), 'nodeId');
+    return get(get(await side.send('DOM.describeNode', { nodeId: found }), 'node'), 'nodeName');
+  });
+  assert.deepEqual(ours, chrome);
+});
+
 test("performSearch finds the sandboxed frame's nodes, as in Chrome", async () => {
   const { chrome, ours } = await each(async side => {
     await side.send('DOM.getDocument', { depth: 0 });
@@ -199,4 +212,33 @@ test('a reloaded sandboxed frame: its iframe removed and inserted with the new d
   });
   assert.deepEqual(ours, chrome);
   assert.deepEqual(chrome, { removed: true, sameFrame: true, url: true });
+});
+
+test("getBoxModel and getContentQuads of a zoomed sandboxed frame's node are Chrome's", async () => {
+  // The iframe zoomed 2: Chrome maps the node's boxes to the screen, then divides by the frame's
+  // zoom, as for a same-process iframe (box-model-zoom.conformance.test.ts).
+  assert.ok(env);
+  const read = async (side: MergedSide) => {
+    try {
+      const root = get(await side.send('DOM.getDocument', { depth: -1, pierce: true }), 'root');
+      const target = find(get(find(root, isIframe), 'contentDocument'), n => get(n, 'nodeName') === 'P');
+      const nodeId = get(target, 'nodeId');
+      const model = get(await side.send('DOM.getBoxModel', { nodeId }), 'model');
+      const round = (q: unknown) => (Array.isArray(q) ? q.map(v => Math.round(Number(v))) : q);
+      return {
+        boxes: ['content', 'padding', 'border', 'margin'].map(k => round(get(model, k))),
+        size: [get(model, 'width'), get(model, 'height')],
+        quads: round(get(get(await side.send('DOM.getContentQuads', { nodeId }), 'quads'), '0')),
+      };
+    } finally {
+      await side.close();
+    }
+  };
+  const chrome = await read(await chromeSide(env, { zoom: '2' }));
+  const ours = await read(await oursSide(env, { zoom: '2' }));
+  assert.deepEqual(ours, chrome);
+  // Divided: the content box as wide as the node's unzoomed width, not twice it as shown.
+  const [content] = chrome.boxes;
+  assert.ok(Array.isArray(content));
+  assert.equal(Number(content[2]) - Number(content[0]), Math.round(Number(chrome.size[0])));
 });

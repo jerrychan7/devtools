@@ -69,7 +69,7 @@ async function removeOnceLoaded(selector: string) {
 }
 
 test('the measure: without the probe, a removed element is collected, and a kept one is not', async () => {
-  await page.goto(env?.baseUrl + '/tests/e2e/pages/no-probe.html');
+  await page.goto(env?.baseUrl + '/tests/e2e/pages/probe/no-probe.html');
   await page.evaluate(() => {
     const make = () => {
       const el = document.createElement('div');
@@ -90,13 +90,13 @@ test('the measure: without the probe, a removed element is collected, and a kept
 });
 
 test('an element the page placed is collected once removed', async () => {
-  await page.goto(env?.baseUrl + '/tests/e2e/pages/custom-element.html');
+  await page.goto(env?.baseUrl + '/tests/e2e/pages/inspect/custom-element.html');
   await removeOnceLoaded('#placed');
   assert.deepEqual(await alive(3000), [false, false, false], 'element, panel, frontend iframe');
 });
 
 test('the global element is collected once removed', async () => {
-  await page.goto(env?.baseUrl + '/tests/e2e/pages/zero-config.html');
+  await page.goto(env?.baseUrl + '/tests/e2e/pages/probe/zero-config.html');
   await removeOnceLoaded('devtools-anywhere');
   assert.deepEqual(await alive(3000), [false, false, false], 'element, panel, frontend iframe');
 });
@@ -124,7 +124,7 @@ const waitGrip = (height: number) =>
   );
 
 test('the global element put back still follows the pointer and resizes by its grip', async () => {
-  await page.goto(env?.baseUrl + '/tests/e2e/pages/zero-config.html');
+  await page.goto(env?.baseUrl + '/tests/e2e/pages/probe/zero-config.html');
   await page.evaluate(() => {
     localStorage.setItem('devtools-anywhere:dock', 'bottom');
     return true;

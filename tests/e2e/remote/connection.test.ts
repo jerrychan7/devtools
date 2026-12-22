@@ -165,6 +165,17 @@ test("a reloaded frontend is a new session: the previous instance's objects are 
   assert.ok(answer && 'error' in answer, JSON.stringify(answer));
 });
 
+test('a command numbered below an earlier one, but not 1, stays in the same session', async () => {
+  // A client numbering its own commands apart from the frontend's, as the e2e tests' readers do.
+  await send({ id: 900, method: 'Runtime.evaluate', params: { expression: '({ c: 1 })' } });
+  const evaluated = (await waitFor(m => m.some(message => message.id === 900))).find(m => m.id === 900);
+  const objectId = (evaluated?.result as Protocol.Runtime.EvaluateResponse | undefined)?.result.objectId;
+  assert.ok(objectId);
+  await send({ id: 500, method: 'Runtime.getProperties', params: { objectId, ownProperties: true } });
+  const answer = (await waitFor(m => m.some(message => message.id === 500))).find(m => m.id === 500);
+  assert.ok(answer && 'result' in answer, JSON.stringify(answer));
+});
+
 test('a new frontend instance is told by its command ids starting again, not by the load event', async () => {
   // The frame's load comes after a new instance's first commands: no load here at all.
   await send({ id: 400, method: 'Runtime.evaluate', params: { expression: '({ b: 1 })' } });

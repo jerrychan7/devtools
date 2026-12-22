@@ -10,7 +10,8 @@
 // The page says hello with its loader id: a new loader id is a new page instance (a reload or a
 // navigation), which every frontend is told about, and every `enable` command each one sent so
 // far is re-sent to the new page, which then replays its own captured output, and so is each
-// one's device metrics override still on (Chrome keeps it across reloads). The same loader id
+// one's device metrics override still on and its other settings Chrome keeps across reloads
+// (KEPT: blocked URLs, extra headers, offline, the user agent, ...), those first. The same loader id
 // after pagehide is the same instance back from the back/forward cache: it gets the `enable`s
 // answered while it was away. The same loader id while the page is ready only flushes what was
 // queued (a dropped connection, a repeated hello).
@@ -41,6 +42,101 @@ const HELD_ENABLE = 'Debugger.enable';
 /** A session's device metrics override, which Chrome keeps across reloads: it is re-sent. */
 const SET_METRICS = 'Emulation.setDeviceMetricsOverride';
 
+const isEmpty = (value: unknown) =>
+  value === undefined ||
+  value === null ||
+  value === '' ||
+  (Array.isArray(value) ? value.length === 0 : typeof value === 'object' && Object.keys(value).length === 0);
+const field = (params: unknown, name: string): unknown =>
+  typeof params === 'object' && params !== null ? Reflect.get(params, name) : undefined;
+
+/** Whether a command's (or a rule's) `offline` is true. */
+const offline = (params: unknown) => field(params, 'offline') === true;
+
+/** Network conditions' slots, which emulateNetworkConditions sets both of. */
+const REQUESTS = 'requests';
+const ON_LINE = 'onLine';
+
+/**
+ * The other settings of a session Chrome keeps across reloads (measured): each command's slots,
+ * where a later one replaces it (Network's and Emulation's user agent are one override), and for
+ * each whether its params turn the setting off, which is then not kept. Network conditions are
+ * two settings in Chrome: which requests fail as offline (emulateNetworkConditions and its rules,
+ * emulateNetworkConditionsByRule) and what navigator.onLine says (emulateNetworkConditions and
+ * overrideNetworkState). Kept too, with nothing of the page's to re-send: focus emulation, the auto
+ * dark mode, script execution disabled and CPU throttling (rejected here). The idle override is not kept.
+ */
+const KEPT = new Map<string, Record<string, (params: unknown) => boolean>>(
+  Object.entries({
+    'Network.setBlockedURLs': {
+      blocked: params => isEmpty(field(params, 'urls')) && isEmpty(field(params, 'urlPatterns')),
+    },
+    'Network.setExtraHTTPHeaders': { headers: params => isEmpty(field(params, 'headers')) },
+    'Network.setCacheDisabled': { cache: params => field(params, 'cacheDisabled') !== true },
+    'Network.emulateNetworkConditions': {
+      [REQUESTS]: params => !offline(params),
+      [ON_LINE]: params => !offline(params),
+    },
+    'Network.overrideNetworkState': { [ON_LINE]: params => !offline(params) },
+    // A rule's offline fails the requests matching it; a top-level offline, given, replaces
+    // every rule's (true or false).
+    'Network.emulateNetworkConditionsByRule': {
+      [REQUESTS]: params => {
+        const rules = field(params, 'matchedNetworkConditions');
+        const top = field(params, 'offline');
+        return !Array.isArray(rules) || !rules.some(rule => (top === undefined ? offline(rule) : top === true));
+      },
+    },
+    'Network.setUserAgentOverride': { userAgent: params => isEmpty(field(params, 'userAgent')) },
+    'Emulation.setUserAgentOverride': { userAgent: params => isEmpty(field(params, 'userAgent')) },
+    'Emulation.setEmulatedMedia': {
+      media: params => isEmpty(field(params, 'media')) && isEmpty(field(params, 'features')),
+    },
+    'Emulation.setEmulatedVisionDeficiency': { vision: params => field(params, 'type') === 'none' },
+    'Emulation.setSafeAreaInsetsOverride': { safeArea: params => isEmpty(field(params, 'insets')) },
+    'Emulation.setEmitTouchEventsForMouse': { emitTouch: params => field(params, 'enabled') !== true },
+    'Emulation.setTouchEmulationEnabled': { touch: params => field(params, 'enabled') !== true },
+    // Cleared by a command of its own.
+    'Emulation.setGeolocationOverride': { geolocation: () => false },
+    'Emulation.clearGeolocationOverride': { geolocation: () => true },
+    'Emulation.setTimezoneOverride': { timeZone: params => isEmpty(field(params, 'timezoneId')) },
+    'Emulation.setLocaleOverride': { locale: params => isEmpty(field(params, 'locale')) },
+    'Emulation.setDocumentCookieDisabled': { cookies: params => field(params, 'disabled') !== true },
+    'Emulation.setDefaultBackgroundColorOverride': { background: params => isEmpty(field(params, 'color')) },
+    'Network.enableReportingApi': { reporting: params => field(params, 'enable') !== true },
+  })
+);
+
+/**
+ * Whether Chrome ignores a time zone, keeping the one before (measured on 159): not an IANA id it
+ * knows, such as an offset, or one written in other letter case. The page ignores it too.
+ */
+function unknownTimeZone(params: unknown): boolean {
+  const id = field(params, 'timezoneId');
+  if (typeof id !== 'string' || id === '') return false;
+  if (/^[+-]/.test(id)) return true;
+  try {
+    const resolved = new Intl.DateTimeFormat('en-US', { timeZone: id }).resolvedOptions().timeZone;
+    return resolved !== id && resolved.toLowerCase() === id.toLowerCase();
+  } catch {
+    return true;
+  }
+}
+
+/** Commands of KEPT that Chrome ignores with these params: their slot keeps what it had. */
+const IGNORED: Record<string, (params: unknown) => boolean> = {
+  'Emulation.setTimezoneOverride': unknownTimeZone,
+};
+
+/** The command turning off each slot that a command of two slots sets, which sets that slot alone. */
+const SLOT_OFF: Record<string, { method: string; params: unknown }> = {
+  [REQUESTS]: { method: 'Network.emulateNetworkConditionsByRule', params: { matchedNetworkConditions: [] } },
+  [ON_LINE]: {
+    method: 'Network.overrideNetworkState',
+    params: { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+  },
+};
+
 /** A DevTools frontend, as far as the relay is concerned. */
 export interface Client {
   send(message: string): void;
@@ -67,6 +163,10 @@ export interface Session {
   metrics?: unknown;
   /** The params of its Emulation.setDeviceMetricsOverride commands the page has not answered, by id. */
   readonly setting: Map<string | number, unknown>;
+  /** Its other settings the page took (KEPT), on and not changed since, by slot, in the order set: re-sent too. */
+  readonly kept: Map<string, { method: string; params: unknown }>;
+  /** Its KEPT commands the page has not answered, by id. */
+  readonly keeping: Map<string | number, { method: string; params: unknown }>;
 }
 
 /** The page's main frame, for the `Page.frameNavigated` a new instance is reported with. */
@@ -132,6 +232,8 @@ export abstract class RelayCore {
       held: new Set(),
       children: new Map(),
       setting: new Map(),
+      kept: new Map(),
+      keeping: new Map(),
     };
     this.sessions.set(session.id, session);
     return session;
@@ -145,6 +247,8 @@ export abstract class RelayCore {
     session.children.clear();
     session.metrics = undefined;
     session.setting.clear();
+    session.kept.clear();
+    session.keeping.clear();
   }
 
   /** A message from a frontend: CDP, as Chrome takes it. */
@@ -178,6 +282,8 @@ export abstract class RelayCore {
     session.pending.set(id, child ? `${child} ${method}` : method);
     // Kept once the page takes it: one it rejects is not re-sent either.
     if (!child && method === SET_METRICS) session.setting.set(id, params ?? {});
+    if (!child && KEPT.has(method) && !IGNORED[method]?.(params))
+      session.keeping.set(id, { method, params: params ?? {} });
     this.send(session, data);
   }
 
@@ -191,6 +297,17 @@ export abstract class RelayCore {
       if (session.setting.has(id)) {
         if (message?.result !== undefined) session.metrics = session.setting.get(id);
         session.setting.delete(id);
+      }
+      const kept = session.keeping.get(id);
+      if (kept) {
+        session.keeping.delete(id);
+        if (message?.result !== undefined) {
+          for (const [slot, off] of Object.entries(KEPT.get(kept.method) ?? {})) {
+            // The latest last: replayed in the order set.
+            session.kept.delete(slot);
+            if (!off(kept.params)) session.kept.set(slot, kept);
+          }
+        }
       }
     }
     session.client.send(body);
@@ -266,6 +383,7 @@ export abstract class RelayCore {
   private drop({ session, data }: Queued) {
     const id = session && parse(data)?.id;
     if (session && isId(id)) session.setting.delete(id);
+    if (session && isId(id)) session.keeping.delete(id);
     if (session && isId(id) && session.pending.delete(id)) {
       session.client.send(JSON.stringify({ id, error: DROPPED_ERROR }));
     }
@@ -295,6 +413,7 @@ export abstract class RelayCore {
       for (const [id, method] of session.pending) this.abandon(session, id, method);
       session.pending.clear();
       session.setting.clear();
+      session.keeping.clear();
     }
     // The relay's own messages (detach) are still for the page: only the sessions' ones go.
     this.queue = this.queue.filter(queued => !queued.session);
@@ -303,6 +422,24 @@ export abstract class RelayCore {
 
   private command(session: Session, method: string, params: unknown) {
     this.send(session, JSON.stringify({ id: RELAY_ID_PREFIX + ++this.seq, method, params }));
+  }
+
+  /**
+   * Sends a new page instance the session's kept settings, in the order set, each once (one may
+   * hold two slots). One also setting a slot whose setting was turned off since (an
+   * emulateNetworkConditions offline, navigator.onLine set online again) is followed by that off.
+   */
+  private replayKept(session: Session) {
+    const sent = new Set<{ method: string; params: unknown }>();
+    for (const kept of session.kept.values()) {
+      if (sent.has(kept)) continue;
+      sent.add(kept);
+      this.command(session, kept.method, kept.params);
+    }
+    for (const [slot, off] of Object.entries(SLOT_OFF)) {
+      if (session.kept.has(slot)) continue;
+      if ([...sent].some(kept => slot in (KEPT.get(kept.method) ?? {}))) this.command(session, off.method, off.params);
+    }
   }
 
   /** Sends the instance back from the back/forward cache the `enable`s answered while it was away. */
@@ -369,6 +506,8 @@ export abstract class RelayCore {
           },
         })
       );
+    // The settings first: Chrome's new document has them from its start.
+    this.replayKept(session);
     const held = this.sendHeld(session);
     for (const [method, params] of enabled) {
       if (held && method === HELD_ENABLE) continue;

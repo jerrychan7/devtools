@@ -17,7 +17,7 @@ let t: TestPage;
 setUpAndTearDown(
   async () => {
     env = await launch();
-    t = await openPage(env, []);
+    t = await openPage(env, [], undefined, { testBundle: true });
     await t.page.evaluate(() => {
       document.body.insertAdjacentHTML(
         'beforeend',
@@ -313,13 +313,15 @@ test('CSS.setStyleTexts keeps disabled and invalid declarations', async () => {
 });
 
 test('Overlay.highlightNode follows its element when the page scrolls', async () => {
-  const boxes = () =>
-    t.page.evaluate(() =>
-      Array.from(document.querySelectorAll('[data-devtools-anywhere="overlay"] > div'), d => {
-        const r = d.getBoundingClientRect();
-        return [r.left, r.top, r.width, r.height];
-      }).slice(0, 4)
-    );
+  // The quads of the highlight's drawHighlight call, margin first (Blink lists content first), as rects.
+  const boxes = async () =>
+    (
+      await t.page.evaluate(() => {
+        const call = window.__devtoolsAnywhereTest.overlay.drawnCalls().find(c => c[0] === 'drawHighlight');
+        const paths = (call?.[1] as { paths?: { path: unknown[] }[] } | undefined)?.paths ?? [];
+        return paths.map(p => p.path.filter((v): v is number => typeof v === 'number')).reverse();
+      })
+    ).map(q => rect(q));
   const rect = (q: number[]) => {
     const [left = 0, top = 0, , , right = 0, bottom = 0] = q;
     return [left, top, right - left, bottom - top];
@@ -332,8 +334,13 @@ test('Overlay.highlightNode follows its element when the page scrolls', async ()
   });
   const { root } = await t.ours.send('DOM.getDocument', { depth: 0 });
   const { nodeId } = await t.ours.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.box' });
+  await t.ours.send('Overlay.enable');
   await t.ours.send('Overlay.highlightNode', { nodeId, highlightConfig: {} });
+  // Drawn once inspector-overlay.js has loaded.
+  for (let i = 0; i < 100 && !(await boxes()).length; i++)
+    await t.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   const before = await boxes();
+  assert.equal(before.length, 4);
   // Scroll, then wait for the frame that redraws.
   await t.page.evaluate(
     () =>

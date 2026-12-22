@@ -17,7 +17,7 @@ setUpAndTearDown(
   () => env?.close()
 );
 
-const url = () => `${env?.baseUrl}/tests/e2e/pages/custom-element.html`;
+const url = () => `${env?.baseUrl}/tests/e2e/pages/inspect/custom-element.html`;
 
 /** The frontend of the element `selector` (in `frame`), once it has loaded and connected. */
 async function frontendOf(selector: string, frame: Page | Frame = page): Promise<Frame> {
@@ -237,7 +237,7 @@ test("in the shell, a page the Service Worker gives the probe loads it with the 
   assert.ok(shell);
   try {
     await shell.goto(
-      `${env?.baseUrl}/tests/e2e/pages/remote-page.html?local&noRemote&panel&serviceWorker&placed-injected`
+      `${env?.baseUrl}/tests/e2e/pages/inspect/remote-page.html?local&noRemote&panel&serviceWorker&placed-injected`
     );
     await shell.waitForFunction(() => document.querySelector('devtools-anywhere[data-shell]')?.isConnected);
     await shell.waitForFunction(() => !!navigator.serviceWorker.controller);
@@ -254,7 +254,7 @@ test("in the shell, a page the Service Worker gives the probe loads it with the 
     const frame = await handle.asElement()?.contentFrame();
     assert.ok(frame);
     await frame.evaluate(() => {
-      location.href = '/tests/e2e/pages/no-probe-placed.html';
+      location.href = '/tests/e2e/pages/probe/no-probe-placed.html';
     });
     const framed = await shell.waitForFrame(f => f.url().includes('no-probe-placed.html'));
     await framed.waitForFunction(() => !!Reflect.get(window, 'DevtoolsAnywhere'));

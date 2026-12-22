@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>worker policy fixture</title>
+    <script>
+      // `?csp=<policy>` puts the policy in a <meta>; the probe comes first, but for Chrome's side
+      // (`?chrome`). `?fallback` gives the probe a bundle where there is none, so that the worker
+      // agent's script is missing and every worker falls back to the browser's.
+      {
+        const query = new URLSearchParams(location.search);
+        const policy = query.get('csp');
+        const bundle = query.has('fallback') ? ' data-bundle="../no-bundle/devtools-anywhere.iife.js"' : '';
+        const probe = query.has('chrome') ? '' : `<script src="../dist/probe.iife.js"${bundle}><\/script>`;
+        const meta = policy ? `<meta http-equiv="Content-Security-Policy" content="${policy}">` : '';
+        document.write(probe + meta);
+      }
+    </script>
+    <script>
+      window.violations = [];
+      document.addEventListener('securitypolicyviolation', e =>
+        violations.push(`${e.violatedDirective} ${e.blockedURI.replace(location.origin, '')}`)
+      );
+      /**
+       * Starts a worker of `make` and posts it 'ping': resolves with what the page saw of it, its
+       * error events and messages, once `count` came (or with 'timed out' after 5 s, which the tests
+       * fail on).
+       */
+      window.run = (make, count = 1) =>
+        new Promise(resolve => {
+          const seen = [];
+          let worker;
+          try {
+            worker = make();
+          } catch (e) {
+            return resolve([`threw ${e.name}: ${e.message}`]);
+          }
+          const add = entry => {
+            seen.push(entry);
+            if (seen.length === count) resolve(seen);
+          };
+          worker.onerror = e =>
+            add(
+              e instanceof ErrorEvent
+                ? `${e.constructor.name} ${e.message} ${e.filename.replace(location.origin, '')}:${e.lineno}:${e.colno}`
+                : `${e.constructor.name}`
+            );
+          worker.onmessage = e => add(`message ${e.data}`);
+          worker.postMessage('ping');
+          setTimeout(() => resolve([...seen, 'timed out']), 5000);
+        });
+    </script>
+  </head>
+  <body></body>
+</html>

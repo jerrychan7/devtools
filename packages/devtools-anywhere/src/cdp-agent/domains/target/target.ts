@@ -11,6 +11,7 @@ import {
 import type { Context } from '../../core/context';
 import { isFrameOwner, sourceAttribute } from '../../core/realm';
 import { CdpError } from '../../core/session';
+import { workerTargets } from './workers';
 
 /**
  * The Target domain: the page's cross-origin iframes as child targets of type `iframe`
@@ -114,7 +115,10 @@ interface Attached {
 }
 
 /** Registers the Target domain on `ctx.session`, for the links in `targets`. */
-export function registerTarget(ctx: Pick<Context, 'session' | 'frames'>, targets: ChildTargets = childTargets) {
+export function registerTarget(
+  ctx: Pick<Context, 'session' | 'frames'> & { probe?: Pick<Context['probe'], 'workers'> },
+  targets: ChildTargets = childTargets
+) {
   const { session } = ctx;
   let autoAttach = false;
   let discover = false;
@@ -404,8 +408,16 @@ export function registerTarget(ctx: Pick<Context, 'session' | 'frames'>, targets
     }
     if (announced.delete(link.frameId)) session.emit('Target.targetDestroyed', { targetId: link.frameId });
   });
+  // The page's dedicated workers (workers.ts).
+  const workers = workerTargets(
+    session,
+    ctx.probe?.workers,
+    () => ({ targetId: ownInfo().targetId, frameId: ctx.frames.top.id }),
+    newSessionId
+  );
   session.onReset(() => {
     // The client is gone: no one to tell.
+    workers.reset();
     autoAttach = false;
     discover = false;
     announced.clear();
@@ -421,6 +433,7 @@ export function registerTarget(ctx: Pick<Context, 'session' | 'frames'>, targets
         throw new CdpError('Not supported in the page: only flatten sessions are supported');
       }
       autoAttach = params.autoAttach === true;
+      workers.setAutoAttach(autoAttach, params.waitForDebuggerOnStart === true);
       if (autoAttach) for (const link of targets.children()) void attach(link);
       // Like Chrome, turning it off detaches the targets it attached.
       else for (const entry of attached.values()) detach(entry, true);
@@ -430,6 +443,7 @@ export function registerTarget(ctx: Pick<Context, 'session' | 'frames'>, targets
       const was = discover;
       discover = params.discover === true;
       if (!discover) announced.clear();
+      workers.setDiscover(discover);
       if (!discover || was) return;
       // Like Chrome, every target there is, this page's own included.
       session.emit('Target.targetCreated', { targetInfo: ownInfo() } satisfies Protocol.Target.TargetCreatedEvent);
@@ -438,13 +452,15 @@ export function registerTarget(ctx: Pick<Context, 'session' | 'frames'>, targets
 
     async getTargets(): Promise<Protocol.Target.GetTargetsResponse> {
       const children = await Promise.all([...targets.children()].map(infoOf));
-      return { targetInfos: [ownInfo(), ...children] };
+      return { targetInfos: [ownInfo(), ...children, ...workers.infos()] };
     },
 
     async getTargetInfo(params: Protocol.Target.GetTargetInfoRequest): Promise<Protocol.Target.GetTargetInfoResponse> {
       const own = ownInfo();
       if (params.targetId === undefined || params.targetId === own.targetId) return { targetInfo: own };
       const link = [...targets.children()].find(child => child.frameId === params.targetId);
+      const worker = link ? undefined : workers.info(params.targetId);
+      if (worker) return { targetInfo: worker };
       if (!link) throw new CdpError('No target with given id found', -32602);
       return { targetInfo: await infoOf(link) };
     },
@@ -453,6 +469,7 @@ export function registerTarget(ctx: Pick<Context, 'session' | 'frames'>, targets
       const entry = [...attached.values()].find(
         ({ sessionId, link }) => sessionId === params.sessionId || link.frameId === params.targetId
       );
+      if (!entry && workers.detach(params)) return;
       if (!entry) throw new CdpError('No session with given id', -32602);
       detach(entry, true);
     },

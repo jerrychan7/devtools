@@ -1,0 +1,404 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
+import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { decodePng, type Pixels } from '../../../../test-support/png-pixels.ts';
+
+let env: Env | undefined;
+let t: TestPage;
+
+setUpAndTearDown(
+  async () => {
+    env = await launch();
+    t = await openPage(env, []);
+    await t.chrome.send('DOM.enable');
+  },
+  () => env?.close()
+);
+
+/**
+ * Our side, its errors with their data appended as Puppeteer appends Chrome's (what failed to
+ * deserialize), which a call through page.evaluate loses.
+ */
+const oursWithData = (): Side => ({
+  send: ((method: string, params?: object) =>
+    t.page.evaluate(
+      (m, p) =>
+        window.__session.call(m, p).catch((e: { message: string; data?: string }) => {
+          throw new Error(e.data === undefined ? e.message : `${e.message} ${e.data}`);
+        }),
+      method,
+      params ?? {}
+    )) as Side['send'],
+  events: () => Promise.resolve([]),
+  clear: () => Promise.resolve(),
+});
+
+/** What a command answers: its result, or its error without Chrome's CBOR offset. */
+async function answer(run: () => Promise<unknown>): Promise<unknown> {
+  try {
+    return { result: await run() };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return {
+      error: message
+        .replace(/^.*?\): /, '')
+        .replace(/^Error: /, '')
+        .replace(/ at position \d+$/, ''),
+    };
+  }
+}
+
+// The Rendering panel's switches (OverlayModel#wireAgentToSettings): paint flashing, layout shift
+// regions, ad highlights, layer borders, frame rendering stats and scrolling performance issues.
+const COMMANDS = [
+  ['Overlay.setShowPaintRects', 'result'],
+  ['Overlay.setShowLayoutShiftRegions', 'result'],
+  ['Overlay.setShowAdHighlights', 'show'],
+  ['Overlay.setShowDebugBorders', 'show'],
+  ['Overlay.setShowFPSCounter', 'show'],
+  ['Overlay.setShowScrollBottleneckRects', 'show'],
+] as const;
+
+async function answers(side: Side) {
+  const call = side.send as (method: string, params: object) => Promise<unknown>;
+  const send = (method: string, params: object) => answer(() => call(method, params));
+  const out: Record<string, unknown> = {};
+  for (const [method, key] of COMMANDS) {
+    out[`${method} off, disabled`] = await send(method, { [key]: false });
+    out[`${method} no param`] = await send(method, {});
+    out[`${method} not a boolean`] = await send(method, { [key]: 1 });
+    out[`${method} null`] = await send(method, { [key]: null });
+  }
+  await side.send('Overlay.enable');
+  for (const [method, key] of COMMANDS) {
+    out[`${method} on`] = await send(method, { [key]: true });
+    out[`${method} off`] = await send(method, { [key]: false });
+  }
+  await side.send('Overlay.disable');
+  return out;
+}
+
+// Their drawing is the compositor's, which the page cannot make: switched on, they fail.
+const BROWSER_DRAWN: Record<string, string> = {
+  'Overlay.setShowPaintRects': 'repaints are seen by the browser only',
+  'Overlay.setShowDebugBorders': 'compositing layers are made by the browser',
+  'Overlay.setShowAdHighlights': 'ad frames are tagged by the browser',
+};
+
+test('the Rendering panel commands answer as in Chrome, those the page cannot draw failing when on', async () => {
+  const chrome = await answers(t.chrome);
+  // Chrome takes each switch before Overlay.enable too, and checks its boolean.
+  for (const [method, key] of COMMANDS) {
+    assert.deepEqual(chrome[`${method} off, disabled`], { result: {} });
+    assert.deepEqual(chrome[`${method} on`], { result: {} });
+    assert.deepEqual(chrome[`${method} no param`], {
+      error: `Invalid parameters Failed to deserialize params.${key} - BINDINGS: mandatory field missing`,
+    });
+  }
+  const expected = { ...chrome };
+  for (const [method, why] of Object.entries(BROWSER_DRAWN))
+    expected[`${method} on`] = { error: `Not supported in the page: ${why}` };
+  assert.deepEqual(await answers(oursWithData()), expected);
+});
+
+const shot = async (): Promise<Pixels> => decodePng(new Uint8Array(await t.page.screenshot({ type: 'png' })));
+const pixel = (p: Pixels, [x = 0, y = 0]: number[]) => {
+  const at = (y * p.width + x) * 4;
+  return [...p.data.subarray(at, at + 3)];
+};
+
+/** A grey box 100x50 at the top left of `doc`, under an empty div that grows by 40px to shift it. */
+const BOX = '<div id=gap></div><div id=box style="width:100px;height:50px;background:#ccc"></div>';
+
+/**
+ * Shifts the box down (in the top document, or in an iframe 200px to the right), then screenshots
+ * the points given, three times in a row and once the flash is over (Chrome fades it over 50 frames).
+ */
+async function shift(side: Side, inFrame: boolean, points: number[][]) {
+  await t.page.evaluate(
+    (box, inFrame) => {
+      document.body.style.cssText = 'margin:0;background:white';
+      if (!inFrame) {
+        document.body.innerHTML = box;
+        return;
+      }
+      document.body.innerHTML =
+        '<iframe style="position:absolute;left:200px;top:0;border:0;width:200px;height:150px"></iframe>';
+      const frame = document.querySelector('iframe') as HTMLIFrameElement;
+      const loaded = new Promise(r => frame.addEventListener('load', r, { once: true }));
+      frame.srcdoc = `<body style="margin:0;background:white">${box}`;
+      return loaded;
+    },
+    BOX,
+    inFrame
+  );
+  await new Promise(r => setTimeout(r, 300));
+  await side.send('Overlay.setShowLayoutShiftRegions', { result: true });
+  await t.page.evaluate(inFrame => {
+    const doc = inFrame ? (document.querySelector('iframe')?.contentDocument ?? document) : document;
+    (doc.getElementById('gap') as HTMLElement).style.height = '40px';
+  }, inFrame);
+  const shots: number[][][] = [];
+  for (let i = 0; i < 3; i++) {
+    const p = await shot();
+    shots.push(points.map(point => pixel(p, point)));
+  }
+  await new Promise(r => setTimeout(r, 2000));
+  const p = await shot();
+  shots.push(points.map(point => pixel(p, point)));
+  await side.send('Overlay.setShowLayoutShiftRegions', { result: false });
+  return shots;
+}
+
+/** Whether two shots' pixels are within `tolerance` of each other in every channel. */
+const close = (a: number[][][], b: number[][][], tolerance: number) =>
+  a.every((shot, i) => shot.every((px, j) => px.every((c, k) => Math.abs(c - (b[i]?.[j]?.[k] ?? -999)) <= tolerance)));
+
+for (const inFrame of [false, true])
+  test(`layout shift regions flash blue where the layout shifted, as in Chrome${inFrame ? ", not an iframe's" : ''}`, async () => {
+    const dx = inFrame ? 200 : 0;
+    // In the old rect only, in the new rect (the box now), and beside both.
+    const points = [
+      [dx + 50, 10],
+      [dx + 50, 80],
+      [dx + 150, 10],
+    ];
+    const chrome = await shift(t.chrome, inFrame, points);
+    // Gone after: the box is in its new place only.
+    const after = [
+      [255, 255, 255],
+      [204, 204, 204],
+      [255, 255, 255],
+    ];
+    assert.deepEqual(chrome[3], after);
+    if (inFrame) {
+      // Chrome does not show an iframe's shifts.
+      assert.deepEqual(chrome, [after, after, after, after]);
+    } else {
+      // Chrome's blue, alpha 60/255 at first (a frame or so of fading later when screenshot), over
+      // white and the grey box; none beside.
+      assert.ok(
+        close(
+          [chrome[0] ?? []],
+          [
+            [
+              [198, 198, 255],
+              [158, 158, 215],
+              [255, 255, 255],
+            ],
+          ],
+          8
+        ),
+        JSON.stringify(chrome)
+      );
+    }
+    const ours = await shift(t.ours, inFrame, points);
+    // The fade is counted in frames, which our screenshots and Chrome's catch some frames apart: the
+    // first flash alike, then fading (never bluer), then gone.
+    assert.ok(close([ours[0] ?? []], [chrome[0] ?? []], 8), JSON.stringify({ ours, chrome }));
+    for (let i = 1; i < 3; i++)
+      assert.ok(close([ours[i] ?? []], [chrome[i] ?? []], 30), JSON.stringify({ ours, chrome }));
+    const red = (shots: number[][][]) => shots.map(shot => shot[0]?.[0] ?? 0);
+    for (let i = 1; i < 4; i++) assert.ok((red(ours)[i] ?? 0) >= (red(ours)[i - 1] ?? 0), JSON.stringify(ours));
+    assert.deepEqual(ours[3], after);
+  });
+
+test('Overlay.disable turns the layout shift regions off, as in Chrome', async () => {
+  const run = async (side: Side, disable: boolean) => {
+    await t.page.evaluate(box => {
+      document.body.style.cssText = 'margin:0;background:white';
+      document.body.innerHTML = box;
+    }, BOX);
+    await new Promise(r => setTimeout(r, 300));
+    await side.send('Overlay.enable');
+    await side.send('Overlay.setShowLayoutShiftRegions', { result: true });
+    if (disable) await side.send('Overlay.disable');
+    // Shifted, and given the frames the shift takes to be reported and drawn.
+    await t.page.evaluate(async () => {
+      (document.getElementById('gap') as HTMLElement).style.height = '40px';
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await new Promise(r => setTimeout(r, 50));
+    });
+    const p = await shot();
+    await side.send('Overlay.setShowLayoutShiftRegions', { result: false });
+    if (!disable) await side.send('Overlay.disable');
+    return [pixel(p, [50, 10]), pixel(p, [50, 80])];
+  };
+  // Without the disable, the same steps catch the flash: the shot is not too early to see one.
+  const blue = ([r = 0, , b = 0]: number[]) => b - r > 20;
+  assert.ok((await run(t.chrome, false)).every(blue));
+  assert.ok((await run(t.ours, false)).every(blue));
+  const chrome = await run(t.chrome, true);
+  assert.deepEqual(chrome, [
+    [255, 255, 255],
+    [204, 204, 204],
+  ]);
+  assert.deepEqual(await run(t.ours, true), chrome);
+});
+
+test('the frame rate meter shows in the top left corner over the page, as in Chrome', async () => {
+  // Inside the frame rate section (its background, left of the text), and right of it.
+  const points = [
+    [2, 30],
+    [100, 30],
+    [300, 30],
+  ];
+  const run = async (side: Side) => {
+    await t.page.evaluate(() => {
+      document.body.style.cssText = 'margin:0;background:white';
+      document.body.innerHTML = '';
+    });
+    await side.send('Overlay.setShowFPSCounter', { show: true });
+    await new Promise(r => setTimeout(r, 500));
+    const on = await shot();
+    await side.send('Overlay.setShowFPSCounter', { show: false });
+    await new Promise(r => setTimeout(r, 100));
+    const off = await shot();
+    return [points.map(point => pixel(on, point)), points.map(point => pixel(off, point))];
+  };
+  const chrome = await run(t.chrome);
+  // Chrome's HUD background, black at 217/255, over white; nothing once off.
+  assert.deepEqual(chrome, [
+    [
+      [38, 38, 38],
+      [38, 38, 38],
+      [255, 255, 255],
+    ],
+    [
+      [255, 255, 255],
+      [255, 255, 255],
+      [255, 255, 255],
+    ],
+  ]);
+  const ours = await run(t.ours);
+  assert.ok(close(ours, chrome, 2), JSON.stringify({ ours, chrome }));
+});
+
+test('Overlay.disable turns the frame rate meter off, as in Chrome', async () => {
+  const run = async (side: Side) => {
+    await t.page.evaluate(() => {
+      document.body.style.cssText = 'margin:0;background:white';
+      document.body.innerHTML = '';
+    });
+    await side.send('Overlay.enable');
+    await side.send('Overlay.setShowFPSCounter', { show: true });
+    await new Promise(r => setTimeout(r, 300));
+    const on = pixel(await shot(), [2, 30]);
+    await side.send('Overlay.disable');
+    await new Promise(r => setTimeout(r, 100));
+    const off = pixel(await shot(), [2, 30]);
+    await side.send('Overlay.setShowFPSCounter', { show: false });
+    return [on, off];
+  };
+  const chrome = await run(t.chrome);
+  assert.deepEqual(chrome, [
+    [38, 38, 38],
+    [255, 255, 255],
+  ]);
+  assert.ok(close([await run(t.ours)], [chrome], 2));
+});
+
+/**
+ * Boxes 150x100 with: a blocking wheel listener (and a child outside it), a passive one, a
+ * blocking touchstart listener, and touch-action pan-y.
+ */
+const LISTENERS = `<style>div.b{position:absolute;width:150px;height:100px;top:20px}</style>
+<div class=b id=wa style="left:20px"><div style="position:absolute;left:100px;top:80px;width:100px;height:60px"></div></div>
+<div class=b id=wp style="left:240px"></div>
+<div class=b id=ta style="left:440px"></div>
+<div class=b id=pan style="left:640px;touch-action:pan-y"></div>`;
+
+// Inside each box below its label, three labels, two strokes, the child outside the first box,
+// and beside the boxes.
+const BOTTLENECK_POINTS = [
+  [140, 80],
+  [280, 80],
+  [480, 80],
+  [680, 80],
+  [140, 21],
+  [540, 21],
+  [740, 21],
+  [170, 70],
+  [440, 70],
+  [180, 150],
+  [400, 200],
+];
+
+async function bottlenecks(side: Side) {
+  await t.page.evaluate(html => {
+    document.body.style.cssText = 'margin:0;background:white';
+    document.body.innerHTML = html;
+    const nop = () => {};
+    document.getElementById('wa')?.addEventListener('wheel', nop, { passive: false });
+    document.getElementById('wp')?.addEventListener('wheel', nop, { passive: true });
+    document.getElementById('ta')?.addEventListener('touchstart', nop);
+    // The document's are passive unless said otherwise: no region.
+    document.addEventListener('wheel', nop);
+  }, LISTENERS);
+  await side.send('Overlay.setShowScrollBottleneckRects', { show: true });
+  await new Promise(r => setTimeout(r, 300));
+  const on = await shot();
+  await side.send('Overlay.setShowScrollBottleneckRects', { show: false });
+  await new Promise(r => setTimeout(r, 100));
+  const off = await shot();
+  return [BOTTLENECK_POINTS.map(point => pixel(on, point)), BOTTLENECK_POINTS.map(point => pixel(off, point))];
+}
+
+test('scrolling performance issues show blocking touch and wheel listeners and touch-action, as in Chrome', async () => {
+  const chrome = await bottlenecks(t.chrome);
+  const white = [255, 255, 255];
+  // Green and yellow fills at 30/255 over white, the labels and strokes opaque; nothing for the
+  // passive listener and beside; all gone when off.
+  assert.ok(
+    close(
+      [chrome[0] ?? []],
+      [
+        [
+          [247, 250, 232],
+          white,
+          [253, 252, 232],
+          [253, 252, 232],
+          [189, 209, 57],
+          [239, 229, 60],
+          [239, 229, 60],
+          [189, 209, 57],
+          [239, 229, 60],
+          [247, 250, 232],
+          white,
+        ],
+      ],
+      3
+    ),
+    JSON.stringify(chrome)
+  );
+  assert.deepEqual(
+    chrome[1],
+    BOTTLENECK_POINTS.map(() => white)
+  );
+  const ours = await bottlenecks(t.ours);
+  assert.ok(close(ours, chrome, 3), JSON.stringify({ ours, chrome }));
+});
+
+test('Overlay.disable turns the scrolling performance issues off, as in Chrome', async () => {
+  const run = async (side: Side) => {
+    await t.page.evaluate(html => {
+      document.body.style.cssText = 'margin:0;background:white';
+      document.body.innerHTML = html;
+      document.getElementById('wa')?.addEventListener('wheel', () => {}, { passive: false });
+    }, LISTENERS);
+    await side.send('Overlay.enable');
+    await side.send('Overlay.setShowScrollBottleneckRects', { show: true });
+    await new Promise(r => setTimeout(r, 300));
+    const on = pixel(await shot(), [140, 80]);
+    await side.send('Overlay.disable');
+    await new Promise(r => setTimeout(r, 100));
+    const off = pixel(await shot(), [140, 80]);
+    await side.send('Overlay.setShowScrollBottleneckRects', { show: false });
+    return [on, off];
+  };
+  const chrome = await run(t.chrome);
+  assert.deepEqual(chrome[1], [255, 255, 255]);
+  assert.notDeepEqual(chrome[0], [255, 255, 255]);
+  assert.ok(close([await run(t.ours)], [chrome], 3), JSON.stringify(chrome));
+});

@@ -90,3 +90,16 @@ test('ours: with a rect, the part asked for is what the parent exposes, as in Ch
   const actual = await run(oursSide, side => scroll(side, rect));
   assert.deepEqual(actual, expected);
 });
+
+test('ours: DOM.scrollIntoViewIfNeeded in a cross-origin embed scrolls its parent too, as in Chrome', async () => {
+  const expected = await run(
+    e => chromeSide(e, { owner: 'embed' }),
+    side => scroll(side)
+  );
+  const actual = await run(
+    e => oursSide(e, { owner: 'embed' }),
+    side => scroll(side)
+  );
+  assert.deepEqual(actual, expected);
+  assert.equal(expected.visible, true);
+});

@@ -9,6 +9,7 @@ This package contains the third-party code below, with its copyright notices and
 | [es-module-lexer (ported code)](https://github.com/guybedford/es-module-lexer) | 3.0.4 | MIT | Guy Bedford | devtools-anywhere |
 | [snapDOM (@zumer/snapdom)](https://github.com/zumerlab/snapdom) | 3.3.5 | MIT | ZumerLab | devtools-anywhere |
 | [Chromium's default style sheet (html.css)](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.13/third_party/blink/renderer/core/html/resources/html.css) | Chrome 159.0.8154.13 | LGPL-2.0-or-later | Lars Knoll; Apple Inc. | devtools-anywhere |
+| [Chrome DevTools' overlay drawing code (devtools-frontend inspector_overlay)](https://chromium.googlesource.com/devtools/devtools-frontend/+/3d48567555b6795967c376050698efe2bf4f0f98/inspector_overlay/) | 3d48567555b6795967c376050698efe2bf4f0f98 | BSD-3-Clause | The Chromium Authors | devtools-anywhere |
 
 ### es-module-lexer (ported code)
 
@@ -555,4 +556,43 @@ necessary.  Here is a sample; alter the names:
   Moe Ghoul, President of Vice
 
 That's all there is to it!
+```
+
+### Chrome DevTools' overlay drawing code (devtools-frontend inspector_overlay)
+
+- Version: 3d48567555b6795967c376050698efe2bf4f0f98
+- License: BSD-3-Clause
+- Copyright: The Chromium Authors
+- Source: https://chromium.googlesource.com/devtools/devtools-frontend/+/3d48567555b6795967c376050698efe2bf4f0f98/inspector_overlay/
+- Included in: devtools-anywhere
+- Notes: Its build output, wrapped to run in an iframe of the page and with its `innerHTML = ''` made `replaceChildren()`, is dist/inspector-overlay.js, with this license as dist/inspector-overlay.LICENSE.txt; loaded on demand to draw the overlays.
+
+```text
+// Copyright 2014 The Chromium Authors
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are
+// met:
+//
+//    * Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//    * Redistributions in binary form must reproduce the above
+// copyright notice, this list of conditions and the following disclaimer
+// in the documentation and/or other materials provided with the
+// distribution.
+//    * Neither the name of Google Inc. nor the names of its
+// contributors may be used to endorse or promote products derived from
+// this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+// OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+// LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+// DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+// THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```

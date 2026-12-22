@@ -140,10 +140,24 @@ export class OopifPage {
     this.sessionId = sessionId;
   }
 
-  static async open(env: Env, url: string, { autoAttach = true } = {}): Promise<OopifPage> {
+  /** Opens `url` in a new tab, its viewport `viewport` if given (the browser's default if not). */
+  static async open(
+    env: Env,
+    url: string,
+    {
+      autoAttach = true,
+      viewport,
+    }: { autoAttach?: boolean; viewport?: { width: number; height: number } | undefined } = {}
+  ): Promise<OopifPage> {
     const cdp = await RawCdp.connect(env);
     const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    if (viewport)
+      await cdp.send(
+        'Emulation.setDeviceMetricsOverride',
+        { ...viewport, deviceScaleFactor: 1, mobile: false },
+        sessionId
+      );
     const page = new OopifPage(cdp, targetId, sessionId);
     await page.setUp(sessionId, autoAttach);
     await cdp.send('Page.navigate', { url }, sessionId);
@@ -285,7 +299,7 @@ export async function chromeSequence(
   act: (page: OopifPage) => Promise<void>,
   match: RegExp = LIFECYCLE_EVENTS
 ): Promise<{ setup: Step[]; steps: Step[] }> {
-  const page = await OopifPage.open(env, fixtureUrl(env, 'oopif-parent.html'));
+  const page = await OopifPage.open(env, fixtureUrl(env, 'oopif/oopif-parent.html'));
   try {
     await page.child(THIRD_HOST);
     await page.cdp.settle();
@@ -312,12 +326,12 @@ export const SCENARIOS = {
   },
   /** The parent points the iframe at a third site. */
   otherSite: (env: Env) => async (page: OopifPage) => {
-    const url = fixtureUrl(env, 'oopif-child.html?leaf', THIRD_HOST);
+    const url = fixtureUrl(env, 'oopif/oopif-child.html?leaf', THIRD_HOST);
     await evaluate(page, page.sessionId, `document.getElementById('child').src = ${JSON.stringify(url)}`);
   },
   /** The parent points the iframe at a page of its own origin: the frame is no longer a target. */
   parentOrigin: (env: Env) => async (page: OopifPage) => {
-    const url = fixtureUrl(env, 'frame-child.html');
+    const url = fixtureUrl(env, 'frames/frame-child.html');
     await evaluate(page, page.sessionId, `document.getElementById('child').src = ${JSON.stringify(url)}`);
   },
   /** The parent removes the iframe. */

@@ -148,13 +148,26 @@ export interface OpaqueHello {
 }
 
 /**
+ * Why an opaque origin's hello is not heeded at all, before anything is looked up for it: the
+ * event is not the browser's from an opaque origin, or the list does not name `sandboxed`.
+ */
+export function refuseOpaqueOrigin(
+  patterns: readonly OriginPattern[],
+  { isTrusted, origin }: Pick<OpaqueHello, 'isTrusted' | 'origin'>
+): string | undefined {
+  if (!isTrusted || origin !== 'null') return 'not an opaque origin';
+  if (!patterns.some(pattern => 'opaque' in pattern)) return 'sandboxed iframes are not trusted';
+  return undefined;
+}
+
+/**
  * Why a sandboxed iframe's hello is not welcomed, or undefined when it is: the list names
  * `sandboxed`, the event is the browser's, from the very window of one of this page's elements
  * that shows an opaque frame, whose document is the one that said hello.
  */
 export function refuseOpaqueHello(patterns: readonly OriginPattern[], hello: OpaqueHello): string | undefined {
-  if (!hello.isTrusted || hello.origin !== 'null') return 'not an opaque origin';
-  if (!patterns.some(pattern => 'opaque' in pattern)) return 'sandboxed iframes are not trusted';
+  const refused = refuseOpaqueOrigin(patterns, hello);
+  if (refused) return refused;
   if (hello.ownerWindow === undefined || hello.ownerWindow !== hello.source) return 'not a frame of this page';
   if (!hello.opaque) return 'not a sandboxed frame of this page';
   if (hello.loaderIdAtHello === undefined || hello.loaderIdAtHello !== hello.loaderIdNow) return 'another document';

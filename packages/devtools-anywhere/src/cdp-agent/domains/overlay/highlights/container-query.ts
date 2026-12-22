@@ -1,0 +1,206 @@
+// The container query overlay's data, as Blink gives it to Chrome's overlay (`containerQueryInfo`,
+// drawn by inspector_overlay's drawContainerQueryHighlight): BuildContainerQueryContainerInfo in
+// inspector_highlight.cc.
+import type { Protocol } from 'devtools-protocol';
+import { isSvgElement, styleOf } from '../../../core/realm';
+import { microtask } from '../../../core/natives';
+import {
+  queriesContainer,
+  queryingDescendants,
+  styledTest,
+  type ContainerQueries,
+} from '../../../core/style/container-query';
+import { boxModel } from '../../dom/dom';
+import { rgba, type PathCommands } from './common';
+import { changes, watchTree } from './page-changes';
+import { isTransparent } from './scroll-snap';
+
+/** Elements laid out as boxes even when `display: inline` (measured in Chrome 159). */
+const REPLACED = new Set(
+  ['img', 'video', 'audio', 'canvas', 'iframe', 'embed', 'object', 'input', 'select', 'textarea', 'button'].concat([
+    'progress',
+    'meter',
+  ])
+);
+
+/**
+ * Whether Blink lays the element out as a box (a LayoutBox), which is all it draws this overlay
+ * for: not when it is not rendered, nor for a non-replaced inline, nor for SVG's inner elements
+ * but `<foreignObject>` (measured in Chrome 159).
+ */
+export function hasBox(el: Element): boolean {
+  if (!el.getClientRects().length) return false;
+  if (isSvgElement(el))
+    return (
+      el.localName === 'foreignObject' || (el.localName === 'svg' && !(el.parentNode && isSvgElement(el.parentNode)))
+    );
+  return styleOf(el).display !== 'inline' || REPLACED.has(el.localName);
+}
+
+/** An element's content box in the top viewport, as a closed path (`LocalRectToAbsoluteQuad`). */
+function contentPath(el: Element): PathCommands {
+  const q = boxModel(el).content;
+  return [
+    'M',
+    q[0] ?? 0,
+    q[1] ?? 0,
+    'L',
+    q[2] ?? 0,
+    q[3] ?? 0,
+    'L',
+    q[4] ?? 0,
+    q[5] ?? 0,
+    'L',
+    q[6] ?? 0,
+    q[7] ?? 0,
+    'Z',
+  ];
+}
+
+/** How long after a container's list of querying descendants was found it is looked for again, in ms. */
+const KEEP_FOR = 1000;
+
+/** The time a frame's draw may spend looking for descendants again, across all containers, in ms. */
+const BUDGET = 4;
+
+/** A search for a container's querying descendants spread over frames. */
+interface Pass {
+  /** The container's descendants when it started, in tree order. */
+  els: Element[];
+  /** The first of {@link els} not looked at yet. */
+  next: number;
+  styled: (el: Element) => boolean;
+  /** The querying descendants found so far. */
+  found: Element[];
+  /** {@link changes} when it started: the page changed meanwhile when it grew since. */
+  changes: number;
+  /** The time it took so far, in ms. */
+  took: number;
+}
+
+/** Each container's querying descendants, when they were found, and the search for them under way. */
+const found = new WeakMap<
+  Element,
+  {
+    at: number;
+    /** The time the last search took, in ms. */
+    took: number;
+    seen: number;
+    changes: number;
+    descendants: Element[];
+    pass: Pass | null;
+  }
+>();
+
+/** Not drawn for this long (its overlay hidden a while), a container's list is found anew at once, in ms. */
+const UNSEEN = 200;
+
+/** Time spent on searches in this frame's draw, given back once it returns. */
+let spent = 0;
+/** Time one element takes, from the last chunk: sizes the next one. */
+let perElement = 0.05;
+
+function spend(ms: number) {
+  if (!spent) microtask(() => (spent = 0));
+  spent += ms || Number.MIN_VALUE;
+}
+
+/** Goes on with a search for {@link BUDGET} ms at most (and one chunk at least); true once it is done. */
+function advance(container: Element, pass: Pass, queries: ContainerQueries): boolean {
+  do {
+    const size = Math.max(16, Math.floor((BUDGET - spent) / perElement));
+    const start = performance.now();
+    // Those removed since the search started are left out; those added are found by the next.
+    const chunk = pass.els.slice(pass.next, pass.next + size).filter(d => container.contains(d) && pass.styled(d));
+    const rules = queries(chunk);
+    chunk.forEach((d, i) => queriesContainer(container, d, rules[i]) && pass.found.push(d));
+    const took = performance.now() - start;
+    perElement = Math.max(took / Math.min(size, pass.els.length - pass.next), 0.001);
+    pass.next += size;
+    pass.took += took;
+    spend(took);
+  } while (pass.next < pass.els.length && spent < BUDGET);
+  return pass.next >= pass.els.length;
+}
+
+/**
+ * The descendants querying a container. Finding them matches every descendant's rules, about 13 ms
+ * per thousand elements: the first time all at once, so that they are drawn from the first frame
+ * as in Chrome, then again once the page changed ({@link changes}), but no sooner after the last
+ * search than four times what it took (a large container on a page that changes on each frame is
+ * looked through a fifth of the time at most), and {@link KEEP_FOR} ms after they were found for
+ * what no event tells, in chunks taking at most {@link BUDGET} ms of each
+ * frame (as a body set as a container would otherwise take a long task each time), the list found
+ * before being drawn until the new one is complete. A small container's search ends in the frame it
+ * starts in, so it follows a change on the next frame as in Chrome. A search under way is not
+ * started over on a change: the next starts once it is complete, not to be put off for good by a
+ * page that changes on each frame. Their boxes are taken on each frame.
+ */
+function descendantsOf(el: Element, queries: ContainerQueries | undefined): Element[] {
+  const kept = found.get(el);
+  const now = performance.now();
+  const root = el.getRootNode();
+  if (root.nodeType === 9 || root.nodeType === 11) watchTree(root as Document | ShadowRoot);
+  const changed = changes();
+  // Shown again after a while: what was kept may be long out of date, and its search's elements gone.
+  if (!kept || !queries || now - kept.seen > UNSEEN) {
+    const descendants = queryingDescendants(el, queries);
+    const took = performance.now() - now;
+    found.set(el, { at: now + took, took, seen: now, changes: changed, descendants, pass: null });
+    return descendants;
+  }
+  kept.seen = now;
+  const since = now - kept.at;
+  if (!kept.pass && ((changed !== kept.changes && since >= kept.took * 4) || since >= KEEP_FOR)) {
+    const start = performance.now();
+    const els = Array.from(el.querySelectorAll('*'));
+    const took = performance.now() - start;
+    spend(took);
+    kept.pass = { els, next: 0, styled: styledTest(), found: [], changes: changed, took };
+  }
+  if (kept.pass && spent < BUDGET && advance(el, kept.pass, queries)) {
+    kept.descendants = kept.pass.found;
+    kept.changes = kept.pass.changes;
+    kept.took = kept.pass.took;
+    kept.pass = null;
+    kept.at = performance.now();
+  }
+  return kept.descendants.filter(d => el.contains(d));
+}
+
+/**
+ * A line style as Blink writes it into the config (AppendLineStyleConfig, inspector_highlight.cc:448):
+ * none when absent, without a color or Blink's transparent (rgba(0, 0, 0, 0); a transparent blue is
+ * kept), solid by default. The descendants are listed on the same condition (:2851).
+ */
+function lineStyle(style: Protocol.Overlay.LineStyle | undefined) {
+  if (!style?.color || isTransparent(style.color)) return undefined;
+  return { color: rgba(style.color), pattern: style.pattern ?? 'solid' };
+}
+
+/**
+ * The container's content box and, when the config gives the descendants a visible border, the
+ * content boxes of the descendants that query it; null for an element laid out as no box. Any
+ * element is drawn, container or not, as in Chrome.
+ */
+export function containerQueryHighlight(
+  el: Element,
+  config: Protocol.Overlay.ContainerQueryContainerHighlightConfig,
+  queries: ContainerQueries | undefined
+) {
+  if (!hasBox(el)) return null;
+  const containerBorder = lineStyle(config.containerBorder);
+  const descendantBorder = lineStyle(config.descendantBorder);
+  return {
+    containerBorder: contentPath(el),
+    ...(descendantBorder && {
+      queryingDescendants: descendantsOf(el, queries)
+        .filter(hasBox)
+        .map(d => ({ descendantBorder: contentPath(d) })),
+    }),
+    containerQueryContainerHighlightConfig: {
+      ...(containerBorder && { containerBorder }),
+      ...(descendantBorder && { descendantBorder }),
+    },
+  };
+}

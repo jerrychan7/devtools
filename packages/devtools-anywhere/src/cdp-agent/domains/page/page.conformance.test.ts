@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../test-support/conformance.ts';
 
-const CHILD = '/packages/devtools-anywhere/test-support/frame-child.html';
-const OTHER = '/packages/devtools-anywhere/test-support/frame-other.html';
+const CHILD = '/packages/devtools-anywhere/test-support/frames/frame-child.html';
+const OTHER = '/packages/devtools-anywhere/test-support/frames/frame-other.html';
 
 let env: Env | undefined;
 let t: TestPage;

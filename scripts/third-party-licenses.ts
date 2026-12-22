@@ -108,6 +108,24 @@ const userAgentCss: Component = {
     'loaded on demand for the Styles pane. It is the only file under this license: deleting both leaves ' +
     'out the user agent stylesheet rules and nothing else.',
 };
+const inspectorOverlayDir = path.join(
+  repo,
+  'packages/devtools-anywhere/src/cdp-agent/domains/overlay/inspector-overlay'
+);
+const inspectorOverlayRevision = read(path.join(inspectorOverlayDir, 'REVISION'));
+const inspectorOverlay: Component = {
+  name: "Chrome DevTools' overlay drawing code (devtools-frontend inspector_overlay)",
+  version: inspectorOverlayRevision,
+  license: 'BSD-3-Clause',
+  copyright: 'The Chromium Authors',
+  url: `https://chromium.googlesource.com/devtools/devtools-frontend/+/${inspectorOverlayRevision}/inspector_overlay/`,
+  text: read(path.join(inspectorOverlayDir, 'LICENSE')),
+  packages: ['devtools-anywhere'],
+  note:
+    "Its build output, wrapped to run in an iframe of the page and with its `innerHTML = ''` made " +
+    '`replaceChildren()`, is dist/inspector-overlay.js, with this license as dist/inspector-overlay.LICENSE.txt; ' +
+    'loaded on demand to draw the overlays.',
+};
 const devtools: Component = {
   name: 'Chrome DevTools frontend',
   version: read(path.join(repo, 'packages/devtools-frontend/REVISION')),
@@ -179,7 +197,7 @@ const frontendComponents = frontendLibraries.map(([dir, distPath, copyright]): C
   };
 });
 
-const all = [lexer, snapdom, userAgentCss, devtools, ...frontendComponents];
+const all = [lexer, snapdom, userAgentCss, inspectorOverlay, devtools, ...frontendComponents];
 
 const DEV_DEPENDENCIES = `| Dependency | License | Used for |
 | --- | --- | --- |
@@ -187,7 +205,7 @@ const DEV_DEPENDENCIES = `| Dependency | License | Used for |
 | esbuild | MIT | building the packages |
 | vite | MIT | the playground, developing and testing vite-plugin |
 | puppeteer-core (with @puppeteer/browsers, chromium-bidi, …) | Apache-2.0 | end-to-end tests |
-| acorn | MIT | tests |
+| acorn | MIT | tests; reading inspector_overlay when building devtools-anywhere |
 | devtools-protocol | BSD-3-Clause | CDP type definitions (types only, not in any build output) |
 | oxlint / oxfmt | MIT | linting and formatting |
 | husky / lint-staged | MIT | git hooks |

@@ -155,3 +155,138 @@ test('a device metrics override cleared before its answer is not sent to a new p
   relay.say('l2');
   assert.ok(!relay.delivered.some(body => body.includes('Emulation.setDeviceMetricsOverride')));
 });
+
+type Command = [string, object];
+const methods = (messages: string[]) =>
+  json(messages).map(message => [Reflect.get(Object(message), 'method'), Reflect.get(Object(message), 'params')]);
+
+test('a new page instance is sent, before the enables, the settings Chrome keeps across reloads, the latest of each', () => {
+  const relay = new PageRelay();
+  relay.say('l1');
+  let id = 0;
+  const take = (method: string, params: object, answer: object = { result: {} }) => {
+    relay.fromClient({ id: ++id, method, params });
+    relay.fromPage({ id, ...answer });
+  };
+  const conditions = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+  relay.fromClient({ id: ++id, method: 'Network.enable' });
+  take('Network.setBlockedURLs', { urls: ['*a*'] });
+  take('Network.setExtraHTTPHeaders', { headers: { 'x-a': '1' } });
+  take('Network.setCacheDisabled', { cacheDisabled: true });
+  take('Network.emulateNetworkConditions', { offline: true, ...conditions });
+  take('Network.setUserAgentOverride', { userAgent: 'N' });
+  // One override with Network's, as in Chrome: the latest holds.
+  take('Emulation.setUserAgentOverride', { userAgent: 'E' });
+  take('Emulation.setEmulatedMedia', { media: 'print' });
+  take('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
+  take('Network.enableReportingApi', { enable: true });
+  // Rejected: the one before stays.
+  take('Network.setBlockedURLs', { urls: 5 }, { error: { code: -32602, message: 'Invalid' } });
+  relay.delivered.length = 0;
+  relay.say('l2');
+  assert.deepEqual(methods(relay.delivered), [
+    ['Network.setBlockedURLs', { urls: ['*a*'] }],
+    ['Network.setExtraHTTPHeaders', { headers: { 'x-a': '1' } }],
+    ['Network.setCacheDisabled', { cacheDisabled: true }],
+    ['Network.emulateNetworkConditions', { offline: true, ...conditions }],
+    ['Emulation.setUserAgentOverride', { userAgent: 'E' }],
+    ['Emulation.setEmulatedMedia', { media: 'print' }],
+    ['Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' }],
+    ['Network.enableReportingApi', { enable: true }],
+    ['Network.enable', {}],
+  ]);
+  // Turned off, they are not sent again; one the page
+  // never took, sent while it was away, is not either.
+  take('Network.setBlockedURLs', { urls: [] });
+  take('Network.setExtraHTTPHeaders', { headers: {} });
+  take('Network.setCacheDisabled', { cacheDisabled: false });
+  take('Network.emulateNetworkConditions', { offline: false, ...conditions });
+  take('Network.setUserAgentOverride', { userAgent: '' });
+  take('Emulation.setEmulatedMedia', { media: '', features: [] });
+  take('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+  take('Network.enableReportingApi', { enable: false });
+  relay.hide();
+  relay.fromClient({ id: ++id, method: 'Network.setBlockedURLs', params: { urls: ['*b*'] } });
+  relay.delivered.length = 0;
+  relay.say('l3');
+  assert.deepEqual(methods(relay.delivered), [['Network.enable', {}]]);
+});
+
+test('network conditions are two settings, as in Chrome: failing requests, and navigator.onLine', () => {
+  const conditions = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+  const emulate = (offline: boolean): Command => ['Network.emulateNetworkConditions', { offline, ...conditions }];
+  const override = (offline: boolean): Command => ['Network.overrideNetworkState', { offline, ...conditions }];
+  const rules = (offline: boolean): Command => [
+    'Network.emulateNetworkConditionsByRule',
+    { matchedNetworkConditions: offline ? [{ urlPattern: '*://*:*/api/*', offline, ...conditions }] : [] },
+  ];
+  const topLevel = (offline: boolean, ruleOffline: boolean): Command => [
+    'Network.emulateNetworkConditionsByRule',
+    { offline, matchedNetworkConditions: [{ urlPattern: '*://*:*/api/*', offline: ruleOffline, ...conditions }] },
+  ];
+  const cases: [Command[], Command[]][] = [
+    // The rules stay when navigator.onLine is set online.
+    // A top-level offline, given, replaces every rule's own: false fails none, true fails those matching.
+    [[topLevel(false, true)], []],
+    [[topLevel(true, false)], [topLevel(true, false)]],
+    [[rules(true), override(false)], [rules(true)]],
+    // navigator.onLine stays offline when rules replace which requests fail.
+    [
+      [emulate(true), rules(true)],
+      [emulate(true), rules(true)],
+    ],
+    [
+      [emulate(true), rules(false)],
+      [emulate(true), rules(false)],
+    ],
+    [
+      [emulate(true), override(false)],
+      [emulate(true), override(false)],
+    ],
+    [[override(true), emulate(false)], []],
+    [
+      [override(true), rules(true)],
+      [override(true), rules(true)],
+    ],
+    [[rules(true), emulate(false)], []],
+    [
+      [rules(true), override(true)],
+      [rules(true), override(true)],
+    ],
+    [
+      [emulate(true), override(true)],
+      [emulate(true), override(true)],
+    ],
+  ];
+  for (const [taken, resent] of cases) {
+    const relay = new PageRelay();
+    relay.say('l1');
+    for (const [id, [method, params]] of taken.entries()) {
+      relay.fromClient({ id, method, params });
+      relay.fromPage({ id, result: {} });
+    }
+    relay.delivered.length = 0;
+    relay.say('l2');
+    assert.deepEqual(methods(relay.delivered), resent, JSON.stringify(taken));
+  }
+});
+
+test('a time zone Chrome ignores (unknown, an offset, other letter case) leaves the one kept', () => {
+  const relay = new PageRelay();
+  relay.say('l1');
+  let id = 0;
+  const take = (timezoneId: string) => {
+    relay.fromClient({ id: ++id, method: 'Emulation.setTimezoneOverride', params: { timezoneId } });
+    relay.fromPage({ id, result: {} });
+  };
+  take('Asia/Tokyo');
+  for (const ignored of ['Not/AZone', '+05:30', 'asia/tokyo']) take(ignored);
+  relay.delivered.length = 0;
+  relay.say('l2');
+  assert.deepEqual(methods(relay.delivered), [['Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' }]]);
+  take('Europe/Berlin');
+  take('');
+  relay.delivered.length = 0;
+  relay.say('l3');
+  assert.deepEqual(methods(relay.delivered), []);
+});

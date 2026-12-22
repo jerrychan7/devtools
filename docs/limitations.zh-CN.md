@@ -33,17 +33,19 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 | 截图 | 部分支持 | `Page.captureScreenshot` [由 snapDOM 绘制](#screenshots)，标注 `approximate: true` |
 | 设备模式 | 部分支持 | [仅外壳模式，只改尺寸](#device-mode) |
 | 全屏的页面 | 部分支持 | [有元素全屏时用不了 DevTools](#fullscreen-pages)；按 Esc 退出全屏即可 |
-| Rendering 面板的模拟 | 部分支持 | [「模拟页面处于焦点」、自动深色模式、双指缩放重置做不到](#rendering-emulation)，返回错误 |
+| 传感器与语言区域模拟 | 支持 | 地理位置、时区、语言区域、禁用 cookie、空闲状态、触摸和默认背景色，[通过包装页面的 API 实现](#page-api-emulation) |
+| Rendering 面板的模拟 | 部分支持 | [「模拟页面处于焦点」、自动深色模式、双指缩放重置、禁用 JavaScript、CPU 限速、绘制闪烁、图层边框、广告高亮做不到](#rendering-emulation)，返回错误；滚动性能问题只画监听器和 touch-action 区域 |
 | 模拟媒体特性 | 部分支持 | 媒体特性和媒体类型[通过改写页面的样式表、`<source>` 元素、图片的 `sizes` 和 `matchMedia()` 收到的查询实现](#emulated-media) |
 | 强制颜色 | 部分支持 | [系统调色板和画布色通过自有样式表实现，表单控件只改颜色](#forced-colors) |
 | 模拟安全区 | 部分支持 | [在页面的样式表和 style 属性里，通过自定义属性读取](#safe-area-insets) `env(safe-area-inset-*)` |
 | 色觉缺陷模拟 | 完整支持 | 和 Chrome 相同的 SVG 滤镜，作为顶层（top layer）里一个透明遮罩的 backdrop-filter：页面自己在 `<html>` 上的 `filter` 保留，`getComputedStyle` 看不到；页面之后打开的 dialog、popover、全屏元素会立即被压回遮罩之下，内嵌面板保持在遮罩之上（页面先打开 modal dialog 时，面板显示在遮罩之上但随页面一起 inert，鼠标点不到；不开滤镜时面板本来就被 modal 盖住）。滤不到：浏览器自己的弹层（`<select>` 下拉、日期选择器、customizable select 的 `::picker`）和 closed 声明式 shadow root 里的顶层元素（页面和我们都拿不到）。与 Chrome 的差异：同源 iframe 和页面一起滤一次，而不是各滤各的；模糊在视口边缘不向外淡出（约 4px：backdrop-filter 会重复边缘像素，把遮罩外扩到视口之外也不变） |
-| 布局叠加层 | 部分支持 | Grid、Flex、容器查询、scroll-snap、隔离、铰链、刘海和 frame 叠加层，[按计算样式近似绘制](#layout-overlays) |
-| 网络条件 | 部分支持 | [只对探针拦截的 `fetch()`、XHR 生效](#network-conditions)，不支持限速 |
+| 布局叠加层 | 部分支持 | Grid、Flex、scroll-snap、容器查询叠加层由 Chrome 的代码绘制；铰链、刘海、隔离模式和 frame 高亮也是，[有差距](#layout-overlays) |
+| 专用 Worker | 部分支持 | [作为 `worker` 目标接入](#dedicated-workers)，没有断点 |
+| 网络条件 | 部分支持 | [对探针拦截的请求生效，外壳模式下还有 Service Worker 经手的请求](#network-conditions)；不支持限速，改不了 `User-Agent` 请求头 |
 | 无障碍树 | 部分支持 | Accessibility 窗格和 `Accessibility` 命令，由 `accessibility.js` [在页面里算出](#accessibility) |
 | Application 面板 | 部分支持 | IndexedDB、Cache Storage 和 Service Worker，[有缺口](#application-panel) |
 | 问题面板 | 部分支持 | CSP 违规、弃用、怪异模式和表单问题，[没有 Cookie、CORS、混合内容](#issues-panel) |
-| Console 违规提示 | 部分支持 | [由 `long-animation-frame` 条目得出](#console-violations)的 `[Violation]` 消息 |
+| Console 违规提示 | 部分支持 | [由 `long-animation-frame` 条目得出](#console-violations)的 `[Violation]` 消息，以及 `[Intervention]` 消息 |
 | 跨域 iframe 里的 `DOM.scrollIntoViewIfNeeded` | 完整支持 | 会继续滚动父页面，[在应答之后异步进行](#cross-origin-iframes) |
 | 前端与页面同源 | 部分支持 | [DevTools 的设置会和页面共用 `localStorage`](#frontend-origin)，前端要放在别的源 |
 | 浏览器 | 部分支持 | 页面这边现代浏览器都行，[DevTools 界面只在 Chrome 上验证过](#browsers) |
@@ -217,7 +219,8 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 同源 iframe
 
 - **Chrome**：iframe 的导航一开始就发现。
-- **devtools-anywhere**：iframe 的导航要到 load 事件才发现，比 Chrome 晚：在此之前的日志和请求拿不到，srcdoc 和空 iframe 除外；在此之前 iframe 脚本附加的 closed shadow root 也拿不到。
+- **devtools-anywhere**：iframe 的导航要到 load 事件才发现，比 Chrome 晚：在此之前的日志和请求拿不到，srcdoc 和空 iframe 除外；在此之前 iframe 脚本附加的 closed shadow root 也拿不到。iframe 的文档自己引入了探针时例外：日志和请求由它自己的探针留着，都能拿到；但它在 agent 加载前附加的 closed shadow root 仍拿不到。原因：它的探针把它们存在别的脚本列举不了的地方。
+- **shadow 树里的 `<embed>`**：Chrome 给 shadow 树里的同源 `<embed>` 建 frame（出现在 `Page.getFrameTree` 里，带 `contentDocument`；Chrome 159 实测）。这里它不算 frame：没有 frame 树项、内容文档和执行上下文。原因：`<embed>` 没有 `contentWindow`，只能在页面的子窗口（`window[i]`）里找它的窗口，而子窗口不含 shadow 树里的任何 frame（实测）。那里的 `<iframe>` 有 `contentWindow`，不受影响。这种 embed 上的鼠标输入发给 embed 元素本身（页面看到的是它的 shadow 宿主），Chrome 则送进 embed 的文档（实测）。
 
 <a id="sandboxed-iframes"></a>
 
@@ -229,10 +232,12 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - `DOM.performSearch` 的结果父页面在前、沙箱在后。
 - 沙箱文档重新加载时，新的 `contentDocument` 直接带着子节点数，不发 `childNodeCountUpdated` 和 `scrollableFlagUpdated`。
 - Chrome 为沙箱 iframe 起初的 about:blank 报的执行上下文没有。
-- 向沙箱取文档、节点或坐标的请求 1 秒内没有应答，就按沙箱未应答处理（不嫁接它的文档，落在它上面的坐标命中 `<iframe>` 本身）。
+- 向沙箱取文档、节点或坐标的请求 1 秒内没有应答，就按沙箱未应答处理（不嫁接它的文档，落在它上面的坐标命中 `<iframe>` 本身）。叠加层也一样：常驻叠加层的 set* 命令或 `Overlay.highlightNode` 对沙箱节点 id 的校验 1 秒内没有应答时命令报错，叠加层数据 1 秒内没有应答时下一帧重新请求。
 - 从 Console 在沙箱里执行的代码，之后抛出的未捕获异常（比如在定时器里）不带异常对象（`exception` 为 null），也没有位置和堆栈。原因：沙箱文档把探针脚本当作跨源脚本，屏蔽了它的错误详情。沙箱页自己脚本的异常不受影响。
 - 沙箱脚本的源码由父页面按 URL 重新获取，只能拿到父页面能取到的。
 - 检查模式下悬停高亮被 iframe 边界裁剪，`highlightNode` 画的沙箱节点高亮不随滚动更新。
+- 其中节点的常驻叠加层（grid、flex、容器查询、scroll-snap、隔离）和 Chrome 一样画在页面上，数据由 iframe 的代理每帧算好传来，所以跟随它的布局和滚动会晚一帧左右。原因：只有 iframe 的代理够得着它的节点，经消息作答。
+- iframe 的代理给自己的客户端（它自己的面板）画叠加层时，`inspector-overlay.js` 要带 CORS 响应头：不透明源只能这样加载别的源的模块。没有的话 grid、flex、scroll-snap、容器查询叠加层画不出来。
 - 沙箱文档导航后 `frameNavigated` 的 `loaderId` 不变。
 - 沙箱 frame 导航到没有探针的页面后，父页面仍留着旧文档。
 - 在它里面建隔离世界会被拒绝：见 [CSP 和 frame](#isolated-worlds-csp-and-frames)。
@@ -254,6 +259,23 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **原因**：页面拿不到跨域 iframe 的文档。
 - **与 Chrome 相同**：跨域 iframe 里的 `DOM.scrollIntoViewIfNeeded` 会继续滚动父页面。
 - **`DOM.scrollIntoViewIfNeeded`**：父页面在应答之后异步滚动。
+- **跨域 `<embed>`**：Chrome 像 iframe 一样给它的文档建子 target（Chrome 159 实测）。这里只在认得出它的窗口时才链接：这个 embed 是它所在文档里唯一一个窗口未知、可能有 frame 的 embed，这个窗口也是该文档唯一一个不属于任何元素的子窗口。这样的 embed 有两个以上、它们的文档都还没链接时，一个也不链接，也不当作跨域 frame 显示，直到只剩一个（页面文档一有变化，父页面就再 ping 它的窗口，它随即链接：指顶层文档有元素增删，或 `src`、`type`、`style`、`class`、`hidden` 属性变化之后安静下来；只靠样式表造成的变化看不到；连续六次没认出任何窗口后，改等它的下一次 hello、重新加载或 ping）；显示图片或插件的 embed 也算在内，除非它的 `type` 写明是 SVG 以外的图片（Chrome 给 `image/svg+xml` 的 embed 建 frame，实测）；带 `src` 或 `type` 却没渲染（`display: none`）的 embed 会让其他 embed 都不链接，因为它可能留着隐藏前建好的 frame。显示过文档的 embed 在 `type` 改成图片类型、`src` 被删或改成图片后仍算在内，因为 Chrome 保留它的 frame（实测），但前提是改动前这里看到过它能加载（收到 hello 或发送 DOM 时）；在那之前就改了的会漏掉，它的窗口可能被认成别的 embed 的。这样的 embed 移除后插回同一个元素下仍算在内，尽管此时 Chrome 不给它 frame（它不可加载），后果只是其他 embed 不链接。窗口从名单之外的源发来 hello 的 embed（名单没写 `sandboxed` 时，不透明源也算）同样认不出：它的窗口一直未知，同一文档里其他 embed 都不链接。原因：不受信的 hello 不予处理，页面不信任的窗口不应改变任何状态。shadow 树里的 embed 不链接。原因：`<embed>` 没有 `contentWindow`，跨域时读不了它窗口的 `frameElement`；页面的子窗口（`window[i]`）不含 shadow 树里的 frame，顺序是 Chrome 建 frame 的先后而不是文档顺序（实测），按顺序或布局对应多个时可能静默认错元素。
+
+<a id="dedicated-workers"></a>
+
+### 专用 Worker
+
+- **Chrome**：每个专用 Worker 作为 `worker` 目标调试，支持断点。
+- **devtools-anywhere**：页面及其同源 iframe 的同源 Worker 会带着一个小 agent 启动，作为 `worker` 目标接入：Console、求值、请求、网络条件和 Sources，并带上页面的时区、语言区域、离线和 UA 设置；客户端等待调试器时与 Chrome 一样先挂起 Worker。页面做不到的：
+- **断点**：Worker 不会暂停。原因：和页面一样，agent 运行在 Worker 自己的线程里。
+- **CSP 响应头没有放行 agent 地址的页面**（外壳模式之外）：每启动一个 Worker，会多出一次 `securitypolicyviolation` 事件和一条控制台错误，指向 `devtools-anywhere-worker.js`（设了 `report-uri` 时还有一份报告），随后页面拿到的是浏览器原生的 Worker，不带 agent。原因：页面不发请求就读不到自己的响应头，Worker 被拦也只能在违规发生后才知道。外壳模式下 Service Worker 会把响应头交给探针，不会出现这种情况。
+- **Trusted Types 策略写在响应头里的页面**（外壳模式之外）：第一个用普通 URL 创建的 Worker 会触发浏览器本来就会有的那一次违规，但违规的 `sample` 指向 `devtools-anywhere-worker.js`，而不是页面的脚本；之后的 Worker 交给浏览器原生处理。原因：页面读不到响应头，只能先尝试接管。
+- **`new Worker(blob)` 之后立即撤销的 blob URL**：在 agent 读到脚本之前（约 20 毫秒）仍能 fetch，原生会立即失败。原因：浏览器原生的 Worker 在创建时就持有了这个 blob，agent 只能在启动后再读页面的脚本。
+- **探针转发的事件**：退回原生 Worker、脚本加载失败、module Worker 早到的消息，这些在页面的 `Worker` 上触发的错误和消息，`isTrusted` 为 false。原因：脚本只能派发不可信的事件。
+- **module Worker**：它的全局对象上会多出自有的 `addEventListener` 和 `onmessage`。原因：删掉它们会让模块里的 `onmessage = …` 在 V8 中失效。
+- **探针来自其他源时**（如 CDN）：Worker 不带 agent 启动。原因：Worker 脚本必须与页面同源。
+- **没有引入探针的 iframe 里的 Worker**：它最早的脚本启动的 Worker 不带 agent，之后启动的会接入。原因：从 iframe 的新窗口建好到它的第一个脚本运行之间，父页面没有任何代码能执行。iframe 自己引入了探针时不受影响。
+- **目标列表**：`Target.getTargets` 只列出页面、它的 iframe 和 Worker，不包括其他标签页。原因：页面看不到其他标签页。
 
 <a id="network"></a>
 
@@ -271,7 +293,13 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 网络条件
 
 - **Chrome**：作用于页面的所有请求。
-- **devtools-anywhere**：屏蔽 URL、附加请求头、禁用缓存、离线和 UA 覆盖只对探针拦截的 `fetch()`、XHR 生效，文档本身的请求和其他子资源不受影响（外壳模式下的子资源见[路线图](roadmap.zh-CN.md#其他能在页面里补上的功能)）。XHR 禁用缓存只对同源请求有效；跨源请求附加请求头会触发 CORS 预检；UA 只覆盖页面和已发现的同源 iframe。
+- **devtools-anywhere**：屏蔽 URL、离线、附加请求头和禁用缓存，对探针拦截的 `fetch()`、XHR、`sendBeacon()`、`EventSource` 和 `WebSocket` 生效（与 Chrome 一样，`WebSocket` 不会被屏蔽）。文档本身的请求和其他子资源（图片、脚本、样式表、字体、导航）由浏览器发出：外壳模式之外不受影响；外壳模式开启 Service Worker 时见下文。XHR 禁用缓存只对同源请求有效；跨源请求附加请求头会触发 CORS 预检。与 Chrome 一样，`overrideNetworkState` 只改 `navigator.onLine`，`emulateNetworkConditionsByRule` 只改哪些请求失败。刷新后这些设置会与 Chrome 一样重新生效，但不作用于刷新后文档本身的请求。
+- **UA**：页面和它的同源 iframe 里的 `navigator.userAgent`、`platform`、`language(s)`、`userAgentData` 与 Chrome 一样被覆盖；它们的专用 Worker 里与 Chrome 一样覆盖 `userAgent`、`appVersion`、`userAgentData`，不改 `platform` 和 `language`。所有请求的 `User-Agent` 和 `Sec-CH-UA*` 请求头仍是浏览器原值。原因：页面设置这些头会被浏览器丢弃（禁止设置的请求头），浏览器自己发的请求页面也碰不到。
+- **`sendBeacon()` 和 `EventSource`**：跨源 beacon 显示状态码 0，beacon 没有 MIME 类型、大小取自 Resource Timing；两者都没有 `dataReceived` 和 `requestWillBeSentExtraInfo`，也不带附加请求头。`EventSource` 在打开前被浏览器拒绝时，显示状态码 0 而不是真实状态码；连接没有响应就关闭时显示 `net::ERR_FAILED` 而不是真实错误；没有 `Timing-Allow-Origin` 的跨源响应被拒绝时显示为失败，Chrome 显示为已收到。原因：这些信息页面都拿不到。
+- **离线前后的 `EventSource`**：离线时失败的 EventSource，恢复联网后会换成一个新的连接，对应 Chrome 的重连；转发出来的事件 `isTrusted` 为 false，也不带 `Last-Event-ID`。离线时已经连着的 EventSource 不做处理，离线期间它的重连会到达服务器，而 Chrome 会让这些重连失败。原因：页面只能派发不可信的事件，不能给 `EventSource` 设请求头，也拦不到浏览器自己的重连。
+- **浏览器发出的请求的顺序**：由 Resource Timing 得知的请求（图片、脚本、样式表等）按完成顺序上报，Chrome 按发出顺序；Network 面板按开始时间排序，显示的顺序相同。原因：请求结束后 Resource Timing 才有它的条目。
+- **`WebSocket`**：握手请求加不上附加请求头。原因：页面不能设置握手的请求头。
+- **外壳模式开启 Service Worker 时**：它按标签页对经过它的请求应用网络条件：屏蔽 URL 让页面的子资源失败（导航和 Worker 不受影响），离线让子资源、导航和 Worker 脚本都失败，禁用缓存时绕过 HTTP 缓存。覆盖不到的：从内存缓存取的请求（图片、脚本、样式表的再次加载）不经过 Service Worker，被屏蔽也照常加载；附加请求头只加在同源导航和 CORS 请求上，`no-cors` 请求（图片、经典脚本、样式表）和跨源请求加不上；没有 CORS 的跨源子资源在 Network 里最多晚 100 毫秒出现；两个标签页打开同一地址时，新 iframe 的首次导航分不清属于哪个标签页，不施加任何条件；外壳存在 `sessionStorage` 里的设置（包括标签页 id）页面读得到。原因：内存缓存的请求不经过 Service Worker，`no-cors` 请求的请求头不能改，首次导航不带发起方，页面能读同源的全部 `sessionStorage`。
 - **限速**：不支持，返回错误（见路线图的[没有效果的命令](roadmap.zh-CN.md#没有效果的命令)）。
 - **Reporting API**：只有页面能看到的报告。
 
@@ -285,6 +313,8 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 
 - **Chrome**：传输渲染好的页面画面。
 - **devtools-anywhere**：由 [snapDOM](https://github.com/zumerlab/snapdom) 从 DOM 重绘：canvas、视频、跨源图片可能缺失；每秒最多约 2 帧。输入以 `isTrusted: false` 的事件回放。
+- **enter 与 leave 事件**：回放的鼠标输入在经过的每个文档里都派发 `mouseenter`、`mouseleave`、`pointerenter`、`pointerleave`；Chrome 只在节点上加过这类监听器的文档里派发（加在 window 上的不算）。原因：页面看不到用 `addEventListener` 添加的监听器。
+- **鼠标不动时页面变化后的悬停**：与 Chrome 159 一样，页面在鼠标下变化（排版、移除、滚动）后，按鼠标的上一点重新取悬停，只派发边界事件。页面看不到排版，所以在会引起排版的变化之后重新取：悬停所在文档及其影子树的 DOM、属性和文本变化（closed 的声明式影子树页面拿不到，除非悬停就在其中）、加载、字体、滚动、视口尺寸变化、过渡与动画的开始和结束，动画进行时每帧都取。因此它也跟随 Chrome 要到下一次排版或鼠标移动才处理的变化：只改样式（`pointer-events`、`visibility`），以及 Chrome 不在主线程上跑的 transform、opacity 动画。在重新取悬停的那一帧里，它可能排在变化之前就排队的页面 animation frame 回调之后，Chrome 的排在所有回调之前；滚动后，它排在页面在 window 上捕获阶段的 scroll 监听器、以及在 document 上先于 agent 添加的捕获监听器之后，Chrome 的在 scroll 事件之前。原因：页面看不到自己的排版和一帧里的各个步骤，它的代码只能按排队的先后插在其前或其间运行。
 
 <a id="screenshots"></a>
 
@@ -296,6 +326,12 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - 图片按设备像素计算（`devicePixelRatio` × `clip.scale`）。
 - 超出画布上限（每边 32767 像素，Safari 为 16384，面积 16384 × 16384）时缩小，snapDOM 会在控制台警告。
 - 不支持编码 WebP 的浏览器（Safari）退回 PNG。
+
+命令菜单的「Capture area screenshot」（`Overlay.setInspectMode` 的 `captureAreaScreenshot`）把拖出的区域存成这样的截图，区域由 Chrome 自己的叠加层页面绘制：
+
+- 这个页面放在我们盖在页面上方的 iframe 里，模式开着时它接管浏览器自己的鼠标：期间页面收不到指针的移动和滚轮事件，悬停样式与 `mousemove`、`wheel` 监听不跟随指针；Chrome 里不按住左键的移动和滚轮页面照样收得到（滚轮仍会滚动页面）。经 `Input.dispatchMouseEvent` 发送的移动与 Chrome 一样送到页面。原因：页面无法把浏览器自己的事件转交给 iframe 下面的元素。
+- 不在壳模式时 DevTools 没有设备模式（见[设备模式](#device-mode)），区域截图不经设备模式保存，也没有它提示截图是否已复制到剪贴板的通知。
+- 与 Chrome 一样，任何工具开着时按 Escape 都会退出检查模式，但焦点在页面的 iframe 里时不会，顶层窗口听不到那里的按键。
 
 <a id="device-mode"></a>
 
@@ -314,12 +350,32 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **Chrome**：DevTools 在页面之外，不受页面全屏影响。
 - **devtools-anywhere**：有元素全屏时用不了 DevTools，外壳模式下也一样。按 Esc 退出全屏即可。
 
+<a id="page-api-emulation"></a>
+
+### 传感器、时区与语言区域
+
+- **Chrome**：改变浏览器告诉页面的值。
+- **devtools-anywhere**：包装页面的 API，给出同样的值：`navigator.geolocation`、`Date` 和 `Intl`（以及专用 Worker 的时区和语言区域）、`document.cookie` 和 `navigator.cookieEnabled`、`IdleDetector`、`maxTouchPoints`、pointer 和 hover 媒体特性以及触摸事件属性；页面没有背景时在其下方画出默认背景色。刷新后借助为刷新保留的副本（见下）和一个小的提前脚本，在页面脚本之前生效；`sessionStorage` 不可用时，等 agent 加载后才生效。默认背景色画在根元素的 `::before` 上（页面自己给 `::before` 写了样式时改用 `::after`），所以 `getComputedStyle(html, '::before')` 读到的是我们的值；两个都被页面用了时，改画在根元素自身的背景上，`getComputedStyle(html)` 会读到它。原因：其他能画在页面下方的办法都要加元素，页面的 DOM 查询会看到。
+- **为刷新保留的副本**：页面的第一个脚本把它从 `sessionStorage` 取出，在 `pagehide` 时写回，页面看不到它；只有页面自己的 `pagehide` 监听器能看到，因为它们在我们之后执行。标签页的渲染进程崩溃时副本会丢失，之后设置要等 agent 加载后才生效。原因：渲染进程没了就无法再写存储，而页面自己的 `pagehide` 监听器之后，页面里已没有能再运行的时机。
+- **同站不同源的被打开标签页**：Chrome 让 `window.open` 打开的标签页立即带上打开者的时区和语言区域，包括它最早的脚本。这里同站但不同源（例如另一个端口）的标签页通过 `postMessage` 在约一秒内拿到，所以它最早的脚本看到的是真实值。原因：这样的标签页无法同步读取打开者（`window.opener.document` 会抛错），两个源都能同步读取的存储只有 cookie，而 cookie 页面可见且会随请求发送。被打开的标签页只向其 referrer 的源打招呼，所以引用策略不向其他源发送自身源的打开者（例如 `no-referrer`、`same-origin`）与它不共享，而 Chrome 159 会共享（实测）。用 `noreferrer` 或 `noopener` 打开的标签页没有打开者，在 Chrome 中同样不共享（实测）。原因：标签页读不到打开者的源，而发往任意源的招呼会被其他站点页面的监听器收到。
+- **打开者去了另一个源**：在 Chrome 159 中，从同站另一个源打开的标签页，在打开者去往该站的第三个源时保留打开者原来的时区，并跟随之后在那里设置的值；打开者去往另一个站点时，标签页恢复为自己的值，打开者回来后也不再跟随（实测）。这里两种情况下标签页都保留最后听到的值，也听不到打开者新源上的设置；它的招呼得不到回应时逐渐放慢到每分钟一次，打开者回到曾回应的源后恢复。原因：标签页读不到打开者去了哪里，而打开者的新文档不知道这个标签页。
+- **同源被打开标签页的 Worker，在打开者刷新之后**：Chrome 159 中，页面打开的标签页的专用 Worker 在命令返回前就拿到在打开者上设置的时区或语言区域（实测）。这里也是如此，只有打开者刷新或去往同源另一页面之后的第一次改动，要在命令返回后稍晚经 `BroadcastChannel` 消息到达它们；标签页自己的页面立即看到。原因：打开者的新文档不知道这个标签页，标签页从这第一条消息才得知它。
+- **为这类标签页判断站点**：两个主机名不同时，在主机名的每级后缀上写一个随机名字的 cookie（公共后缀写不上）并立即删除，以此求页面的可注册域名。用的是页面当时 `Document.prototype` 上的 `document.cookie` setter，会绕过模拟的禁用 cookie：替换了这个 setter 的页面能看到这两次写入（在 Chrome 159 上实测）。不用设置 `document.domain`（它同样拒绝公共后缀）：在它不生效的地方（agent cluster 按源划分，`window.originAgentCluster`），Chrome 159 每次设置成功都会在控制台记录一条警告（实测）；在其他地方设置它会改变页面能访问哪些框架。原因：脚本拿不到公共后缀列表。
+- **写不了这个 cookie 时，同站不同主机的标签页**：浏览器屏蔽该站点的 cookie 时，或打开者能读到 150 个及以上 cookie 时，这样的标签页与其打开者（例如 `a.example.com` 和 `b.example.com`）在这里不共享时区和语言区域，而 Chrome 159 两种情况下都共享（实测）。原因：站点靠 cookie 判断（见上）；一个可注册域名上的 cookie 超过 180 个时，Chrome 159 会淘汰最旧的，降到 150 个（实测：在已有 180 个 cookie 的页面上多写一个，删掉了其中 31 个），所以 cookie 这么多的页面不做判断。页面读不到的 cookie（HttpOnly、其他路径）不计入，所以这类 cookie 很多的页面仍可能丢失最旧的 cookie。同一主机（不同端口）的标签页不受影响。
+
 <a id="rendering-emulation"></a>
 
 ### Rendering 面板的模拟
 
 - **「模拟页面处于焦点」**：做不到，开启时返回错误。原因：在页面里使用 DevTools 时，焦点真的会离开页面元素，`:focus` 样式随之消失。
-- **自动深色模式、双指缩放重置**：同样做不到，返回错误。
+- **自动深色模式、双指缩放重置**：同样做不到，返回错误。自动深色模式的原因：Chrome 在绘制时逐个元素换算颜色，计算样式不变，换算规则页面无法复现。
+- **刷新后的触摸模拟**：`document.createEvent('TouchEvent')` 返回的事件已经初始化，可以直接派发；Chrome 的未初始化，派发前会抛 InvalidStateError。原因：脚本造不出未初始化的事件。
+- **禁用 JavaScript**（`Emulation.setScriptExecutionDisabled`）：做不到，开启时返回错误。原因：Chrome 会立即停住页面的计时器和监听器，刷新后也不让页面脚本运行；页面停不住自己的脚本。
+- **CPU 限速**（`Emulation.setCPUThrottlingRate` 大于 1）：做不到，返回错误。原因：Chrome 直接放慢页面脚本的执行；页面无法放慢或抢占自己的脚本。
+- **绘制闪烁、图层边框、广告高亮**（`Overlay.setShowPaintRects`、`setShowDebugBorders`、`setShowAdHighlights`）：做不到，开启时返回错误，关闭时返回成功。原因：这些由 Chrome 的合成器绘制，依据的是只有浏览器知道的信息：哪些区域重绘了、合成图层、广告标记认定的帧。
+- **滚动性能问题**（`Overlay.setShowScrollBottleneckRects`）：Chrome 159 开启合成器的五类调试矩形；其中来自页面的两类照 Chrome 的样子画出：阻塞（非 passive）的 `wheel`/`mousewheel` 监听区域，绿色；阻塞的 `touchstart`/`touchmove` 监听（`NONE`）和 CSS `touch-action` 形成的 touch action 区域，黄色，标签写允许的 touch action。另外三类不画：在主线程上滚动的滚动容器、主线程滚动命中测试区域、引起光栅化的滚动容器，由合成器按图层判定（实测 Chrome 159 对普通滚动容器一个都不画）。画出的区域取元素报告的盒（`getClientRects()`，变换过的元素取外接矩形），不是合成器按绘制图层算的命中测试区域，两者不同处会有出入；touch-action 会与祖先的取交集，但不像 Blink 那样在滚动容器处重置。只知道探针看见添加的监听器和 on* 处理函数：经别的 realm 原生 `addEventListener` 添加的不画，封闭的声明式 shadow root 和跨域 iframe 里的元素也不画。区域在滚动、窗口尺寸变化、顶层文档变动后重取，其余每 500 ms 重取一次，Chrome 则每帧重取。原因：哪些在主线程上滚动、命中测试区域，只有合成器知道。
+- **布局偏移区域**（`Overlay.setShowLayoutShiftRegions`）：闪烁的区域取浏览器在 `layout-shift` 条目里报告的偏移节点，至多 5 个，Chrome 的覆盖全部偏移节点；没有 `layout-shift` 条目的浏览器（Firefox、Safari）开启时返回错误。原因：页面只能从这些条目得知布局偏移。
+- **帧渲染统计**（`Overlay.setShowFPSCounter`）：只显示帧率和帧图，没有 GPU 光栅化状态和 GPU 内存；帧取页面的动画帧，每次回调算已呈现，每错过一个刷新间隔算丢弃，所以空闲页面在这里读数接近刷新率，Chrome 接近 0，也分不出部分呈现的帧。原因：合成器的帧、GPU 状态和内存只有浏览器知道。
 - 页面做不到的命令一律返回错误「Not supported in the page: <原因>」；能做但还没做的见[路线图](roadmap.zh-CN.md)。
 
 <a id="emulated-media"></a>
@@ -421,7 +477,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 布局叠加层
 
 - **Chrome**：按布局引擎的结果绘制叠加层。
-- **devtools-anywhere**：Grid、Flex、容器查询、scroll-snap、隔离、铰链、刘海和 frame 叠加层，按计算样式近似绘制：grid 没有线编号；隔离模式的拖拽调整大小不跨 iframe。还能补的部分见[路线图](roadmap.zh-CN.md#其他能在页面里补上的功能)。
+- **devtools-anywhere**：Grid、Flex、scroll-snap、容器查询叠加层、隔离模式、铰链、刘海、窗口控件叠加层的标题栏和各种高亮（`Overlay.highlightNode` 与检查模式的悬停、`highlightFrame`、`highlightRect`、`highlightQuad`）由 Chrome 自己的叠加层绘制代码（`inspector-overlay.js`，约 80 KB，第一次显示时从 bundle 旁边加载：自托管时放在同一目录；加载不到时不绘制，显示期间每隔几秒重试加载）按页面算出的布局来画。高亮信息标签里元素的无障碍名称和角色取自 `accessibility.js`，与 `inspector-overlay.js` 一样在标签第一次显示元素时从 bundle 旁边加载：加载不到时标签没有无障碍一节（加载期间画出的标签在加载完后补上）；元素能否用键盘聚焦按它的 tab 索引、禁用状态和 inert 祖先判断，页面用不了 Blink 自己的判断。标签按计算出的 display 推断元素的布局对象（标签只用它显示是不是 grid 或 flex 容器的图标）；样式里 sRGB 以外的颜色，色块和对比度按截到 sRGB 的值显示。检查模式下按住 Shift 不会像 Chrome 那样选中指针下 `pointer-events: none` 的元素，也不标出指针事件实际落到的元素：页面只能按 `pointer-events` 允许的方式做命中测试。grid 轨道尺寸标签里的声明尺寸只来自页面读得到的样式表：没有 CORS 的[跨源样式表](#cross-origin-style-sheets)里的读不到，只显示计算尺寸；只经这类样式表里的 `@container` 规则查询容器的后代，容器查询叠加层也不标出（`DOM.getQueryingDescendantsForContainer` 也不列出）；在 Blink 里没有样式的元素（`display: none` 子树里的、shadow host 没被任何 slot 接收的 light 子元素）与 Chrome 一样不查询任何容器，但页面脚本读过它的计算样式后 Chrome 会列出它（Blink 此后为它保留样式），页面无从得知；closed shadow root 宿主的 light 子元素一律当作已分配到 slot，页面读不到它们的 slot；flex 子项的基线由第一段文字的行盒和字体取整后的 ascent 推算（没有布局接口直接给出）；`::before`、`::after` 作为 flex 项时页面量不到它们的盒子，只能按用值尺寸排在其他项旁边，单行时准确，换行时是近似；设为 flex 的 `<select>`、`<meter>` 画不出项，设为 flex 的 `<details>` 的项按它包着的内容量，可能差一个像素：这些项在它们的 UA shadow 树里；closed shadow root 里的 flex 容器，页面看不进去，项只能按 light DOM 取；CSS zoom 大于 1 的滚动容器，滚动条占的宽度只能由 client 盒推算，而页面拿到的 client 盒尺寸是除去 zoom 后取整的，可能剩两个整像素值都说得通：scroll-snap 叠加层取最接近 Chrome 在 macOS 上的滚动条宽度（15 像素，thin 为 11）或 `::-webkit-scrollbar` 所设宽度的那个，所以别的宽度的滚动条可能让 snapport 和 padding 区差一个像素。隔离模式的调整手柄与 Chrome 一样接管鼠标（按在手柄上及其后的拖动不会到达页面的监听器，只有页面先于我们加在 window 上的捕获监听器还能收到），但要显示调整光标，指针下必须是我们的元素，所以指针移到手柄上时页面会看到指针离开原来的元素；Chrome 的叠加层不在页面里，不会这样。显示叠加层期间，页面根元素末尾有我们的元素，每层一个（Grid、Flex 那层的 iframe 在它的 shadow root 里，不计入 `window.length` 和 `frames`）：页面脚本能在 DOM 查询和 MutationObserver 里看到它们。它们在顶层（top layer）里，盖在页面的模态对话框、popover 和全屏元素之上，与 Chrome 画叠加层的位置一致，但在视口的滚动条之下（页面里的任何内容都盖不住它们）：叠加层伸到滚动条上的部分（如与视口同宽的滚动容器）被挡住，Chrome 则画在滚动条之上；模态对话框打开期间，它们和对话框之外的一切一样是 inert 的，所以隔离模式的手柄仍能拖动调整大小，但不显示调整大小的光标。在仿真的设备像素比下（DevTools 设备模式、`Emulation.setDeviceMetricsOverride`），叠加层的线宽是 1 个 CSS 像素，Chrome 的是 1 个设备像素：Chrome 按窗口真实的比例缩放叠加层，而页面的 `devicePixelRatio` 分不出仿真和真实的比例（真实比例下两者一致）。隔离模式的挖空也是如此：设备像素比不为 1 时，Chrome 的叠加层把它清在偏离元素的位置（实测比例为 2 时：真实比例下在两倍的位置，仿真比例下位置和大小都减半，与画布的缩放不一致），我们的清在元素的 content box 上，与比例为 1 时相同；调整手柄两边都是 20 个 CSS 像素。显示常驻叠加层期间，它的数据每个动画帧都重算一遍，因为没有接口告诉页面其下的布局变了；只在变了时才重画。容器查询叠加层标出的后代、scroll-snap 叠加层画的 snap area 在页面改了 DOM、经 CSSOM 改了样式表（DevTools 启用 CSS 域时才看得到，它总是启用）或窗口大小变了之后的下一帧重找，与 Chrome 一致；没有事件告诉页面的变化（`:hover`、`:focus` 规则开始或不再匹配，`scroll-snap-align` 的动画或过渡）最多晚一秒才画出来。为了不卡住页面，大容器的查询后代分块查找，每帧最多 4 ms，一次查找之后至少隔它耗时的四倍才再查，所以比 Chrome 晚若干帧画出；snap area 要找 8 ms 以上的滚动容器（后代数以千计）每秒才重找一次。还能补的部分见[路线图](roadmap.zh-CN.md#其他能在页面里补上的功能)。
 
 <a id="accessibility"></a>
 
@@ -442,15 +498,18 @@ Elements 面板的 Accessibility 窗格，以及 `Accessibility.getPartialAXTree
 
 ### Application 面板
 
-- **IndexedDB 和 Cache Storage**：Chrome 的视图跟随整个源（包括 worker、其他窗口）的写入。这里视图只在本窗口写入时刷新（worker 和其他窗口的看不到）；存储桶是页面的默认桶。
-- **Service Worker**：能列出、更新、注销。看不到是否在运行，所以在变成 redundant 之前都显示为运行中；调试、启动、停止 worker 返回错误。
+- **IndexedDB 和 Cache Storage**：Chrome 的视图在整个源的每次写入发生时更新。这里，本窗口的写入立即显示。worker、Service Worker 和其他标签页的写入靠比较快照发现：页面可见时约三秒内显示，或在窗口获得焦点、变为可见时显示。快照只看数据库名称和版本、缓存名称和每个缓存里的请求 URL，不看数据库里的内容：别处写入的 IndexedDB 内容要刷新才能看到。页面自己写入后 300 毫秒内，别处对同一缓存或列表的写入可能不会单独产生事件。Chrome 会随写入重复发送存储桶事件；这里在跟踪期间每个桶只报告一次。
+- **存储桶**：浏览器有 `navigator.storageBuckets` 时，具名存储桶可以列出、读取和写入；否则只有默认桶。持久性（durability）总是报 "relaxed"，与 Chrome 一致。在本窗口之外打开的桶，配额用的是它的估算值，可能是浏览器定的上限，而 Chrome 报 0。跟踪开始前页面取到的桶的 IndexedDB 或 caches，经由它们的写入要等下一次比较才显示。清除站点数据只清默认桶。IndexedDB 命令指向不存在的桶时返回错误，而 Chrome 不应答。别处恰好在快照打开的那一刻删除某个缓存或桶时，快照可能把它重新创建：这个 API 没有「仅在存在时才打开」的方式，所以快照列出桶后立即全部打开，只剩下这一瞬间。页面仍在进行中的写入会让快照最多推迟 10 秒。
+- **Service Worker**：能列出、更新、注销。看不到是否在运行，所以在变成 redundant 之前都显示为运行中。其他标签页改动的注册在页面获得焦点、变为可见或 controller 变化时显示，不是即时的。受控客户端只列当前页，不含其他标签页。Sync 通过 Background Sync 触发真实的 `sync` 事件，但离线时、要求 `lastChance` 时以及浏览器没有 Background Sync 时（仅 Chromium 有）返回错误，同一 tag 仍在等待时浏览器会合并成一次事件。`skipWaiting` 只对收到 `{type: 'SKIP_WAITING'}` 消息时会调用 `self.skipWaiting()` 的 worker 有效（worker 会把它当作页面发来的消息收到），并在没有 worker 等待后才返回，而 Chrome 立即返回并能激活任意等待中的 worker；其他 worker 约三秒后报错。调试、启动、停止 worker，周期性同步和推送消息返回错误。
 
 <a id="issues-panel"></a>
 
 ### 问题面板
 
-- **devtools-anywhere**：CSP 违规、弃用、怪异模式和表单问题。CSP 和弃用只有顶层文档的；没有干预。
-- **弃用 API 的调用位置**：给的是页面 URL，Chrome 指向调用它的脚本及行列。原因：页面的 `ReportingObserver` 收到的报告里源文件、行、列都是空的（Chrome 159 中为 null），且报告在调用之后才到，观察者回调的调用栈也看不到调用方。
+- **devtools-anywhere**：CSP 违规、弃用（包括同步 XHR）、怪异模式和表单问题，覆盖顶层文档和同源 iframe。与 Chrome 一样，最多保留最近 1000 条，供之后启用该域的客户端获取。
+- **表单问题**：按 Chrome 自动填充的方式判断：按最外层表单分组，表单外的控件另成一组；只看自动填充会处理的控件（文本类 input、单选 select、textarea）。包括重复 id、`for` 找不到 id 或写的是控件 name 的 label、id 和 name 都没有的控件、空的或写错的 `autocomplete`、把自动填充类型写在 id 或 name 上，以及 `aria-labelledby` 指向不存在的 id。shadow tree 里的控件也检查，closed 的只要探针看到了它的创建也包括在内（closed 的声明式 shadow root 不包括），重复 id 按各自的树判断；之后才挂上的 shadow root，与 Chrome 一样，一放进内容就会检查；与 Chrome 一样，shadow tree 里的 label 不检查。与 Chrome 一样，每次扫描一个文档最多报前 100 条，顺序与 Chrome 相同，前面的问题消失后后面的才会出现。Chrome 159 不报没有 label 的输入框和 WebMCP 表单问题，这里也不报。
+- **导航过的 iframe 的 CSP 违规**：agent 在新文档解析完之后才接上时，从浏览器的报告里补回，没有违规节点；补回后 100 毫秒内相同的违规可能只算一次。
+- **弃用 API 的调用位置**：用报告给的行列，内联脚本与 Chrome 一样不带脚本 URL；报告没有位置时给页面 URL，而 Chrome 指向调用它的脚本。原因：页面的 `ReportingObserver` 收到的报告常常没有源文件、行、列（Chrome 159 中为 null），且报告在调用之后才到，观察者回调的调用栈也看不到调用方。问题不带 `scriptId`。
 - **低对比度**：没有；Chrome 也已没有这项检查。
 - **Cookie、CORS、混合内容**：没有。原因：只有浏览器知道。
 
@@ -458,7 +517,9 @@ Elements 面板的 Accessibility 窗格，以及 `Accessibility.getPartialAXTree
 
 ### Console 违规提示
 
-- **devtools-anywhere**：由 `long-animation-frame` 条目得出慢 handler 和强制重排的 `[Violation]` 消息，没有行号；浏览器需要支持 long-animation-frame，否则 `Log.startViolationsReport` 返回错误。
+- **devtools-anywhere**：由 `long-animation-frame` 条目得出慢 handler 和强制重排的 `[Violation]` 消息；浏览器需要支持 long-animation-frame，否则 `Log.startViolationsReport` 返回错误。Chrome 159 对非 passive 的滚动阻塞监听、`document.write()` 和同步 XHR 都不打印违规（同步 XHR 是一条弃用问题），这里也不打印。
+- **慢 handler 的位置**：与 Chrome 一样给脚本 URL 和函数起始行；文档里的内联脚本给文档中的行，脚本插入的内联脚本给它自身文本中的行。行号只从 HTTP 缓存里的脚本副本算出，不会重新请求。以下情况没有行号：缓存没留下的脚本（`no-store`、未命中）、跨源脚本、分辨不出是哪一段的内联脚本、一秒内没读到源码，以及页面受 Service Worker 控制时（读取会被它看到）。强制重排消息与 Chrome 一样不带位置。
+- **`[Intervention]` 消息**：浏览器的干预（如 passive 监听里调用 `preventDefault()` 被忽略），覆盖页面和 iframe；与 Chrome 一样，`Log.enable` 之前发生的在启用时补发，`Log.clear` 清空；带脚本 URL 和行号，没有调用栈。
 
 <a id="hosting-and-browsers"></a>
 

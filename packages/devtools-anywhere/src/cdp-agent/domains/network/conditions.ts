@@ -1,12 +1,14 @@
 // What DevTools changes about the page's requests and what the page sees of the browser: blocked
 // URLs, extra headers, the cache disabled, offline, the user agent. Requests are changed where
-// the probe hooks them (fetch() and XHR, probe/network.ts); the document's own request and other
-// subresources go out as the browser makes them.
+// the probe hooks them (fetch() and XHR; sendBeacon(), EventSource and WebSocket are only failed,
+// probe/network.ts); the document's own request and other subresources go out as the browser
+// makes them.
 import type { Protocol } from 'devtools-protocol';
 import type { Intercept, Probe, RequestType } from '../../probe/types';
 import { CdpError, type CdpSession } from '../../core/session';
 import { frames } from '../../core/frames/frames';
 import { mergedFrames } from '../../core/frames/merged-frames';
+import { blocks as blocksUrl, offlineFor as offlineForUrl } from '../../probe/sw-conditions';
 
 // The user agent applies to the merged sandboxed iframes as well, as Chrome's to every frame of
 // the target; Network's commands go to them already (network.ts).
@@ -23,27 +25,26 @@ mergedFrames.registerRoutes('Network', {
 });
 
 /** What one session asked for. */
-interface Settings {
+export interface Settings {
   patterns: Protocol.Network.BlockPattern[];
   /** setBlockedURLs' deprecated `urls`, as regular expressions. */
   wildcards: RegExp[];
   headers: Record<string, string>;
   cacheDisabled: boolean;
-  /** Offline for every request (true), for those matching the rules' patterns, or not at all. */
+  /**
+   * Which requests fail as offline: every one (true), none, or by the first rule matching them
+   * (emulateNetworkConditionsByRule). Chrome keeps it apart from what navigator.onLine says.
+   */
   offline: boolean | Protocol.Network.NetworkConditions[];
+  /** What navigator.onLine says: set by emulateNetworkConditions and overrideNetworkState only. */
+  toldOffline: boolean;
   userAgent?: Protocol.Network.SetUserAgentOverrideRequest | undefined;
 }
 
 const sessions = new Map<CdpSession, Settings>();
 
-/** Whether a URLPattern string matches `url`; one that does not parse matches nothing. */
-function matches(pattern: string, url: string): boolean {
-  try {
-    return new URLPattern(pattern).test(url);
-  } catch {
-    return false;
-  }
-}
+/** Told every session's settings each time they change (sw-conditions.ts). */
+export const settingsListeners = new Set<(all: Settings[]) => void>();
 
 /** A wildcard pattern of setBlockedURLs' `urls` ('*' for anything) as a regular expression. */
 const wildcard = (pattern: string) =>
@@ -56,28 +57,24 @@ const wildcard = (pattern: string) =>
       '$'
   );
 
-/** Whether the session blocks `url`: the first URL pattern matching it decides, then the wildcards. */
-function blocks(s: Settings, url: string): boolean {
-  for (const { urlPattern, block } of s.patterns) if (matches(urlPattern, url)) return block;
-  return s.wildcards.some(re => re.test(url));
-}
+/** Whether the session blocks `url`, and whether it fails it as offline (probe/sw-conditions.ts). */
+const blocks = (s: Settings, url: string) => blocksUrl(s.patterns, s.wildcards, url);
+const offlineFor = (s: Settings, url: string) => offlineForUrl(s.offline, url);
 
-/** Whether the session has the page offline for `url`: the first rule matching it decides. */
-function offlineFor(s: Settings, url: string): boolean {
-  if (typeof s.offline === 'boolean') return s.offline;
-  const rule = s.offline.find(c => !c.urlPattern || matches(c.urlPattern, url));
-  return !!rule?.offline;
-}
-
-/** What every session asks of a fetch() or XHR request, merged; nothing when none changes it. */
+/**
+ * What every session asks of a request or WebSocket, merged; nothing when none changes it. Only
+ * fetch() and XHR take headers and the cache setting.
+ */
 function intercept(
   url: string,
   type: RequestType,
   setHeader: (name: string, value: string) => void
 ): Intercept | undefined {
   const all = [...sessions.values()];
-  // Chrome fails a blocked request before it would go out, offline or not.
-  if (all.some(s => blocks(s, url))) return { fail: { errorText: '', blockedReason: 'inspector' } };
+  // Chrome fails a blocked request before it would go out, offline or not; it does not block
+  // WebSockets.
+  if (type !== 'WebSocket' && all.some(s => blocks(s, url)))
+    return { fail: { errorText: '', blockedReason: 'inspector' } };
   if (all.some(s => offlineFor(s, url))) return { fail: { errorText: 'net::ERR_INTERNET_DISCONNECTED' } };
   const headers: Record<string, string> = {};
   let noCache = false;
@@ -136,11 +133,15 @@ function userAgentData(meta: Protocol.Emulation.UserAgentMetadata | undefined) {
     { ...low },
     {
       getHighEntropyValues: {
+        // Chrome gives the keys in alphabetical order.
         value: (hints: string[]) =>
-          Promise.resolve({
-            ...low,
-            ...Object.fromEntries(Object.entries(high).filter(([key]) => hints.includes(key))),
-          }),
+          Promise.resolve(
+            Object.fromEntries(
+              Object.entries(high)
+                .filter(([key]) => key in low || hints.includes(key))
+                .sort(([a], [b]) => (a < b ? -1 : 1))
+            )
+          ),
       },
       toJSON: { value: () => low },
     }
@@ -152,7 +153,7 @@ function applyNavigator() {
   const all = [...sessions.values()];
   // The latest session's, as the last command wins in Chrome.
   const ua = all.reverse().find(s => s.userAgent)?.userAgent;
-  const offline = all.some(s => s.offline === true);
+  const offline = all.some(isOffline);
   const values: Record<string, unknown> = {};
   if (ua) {
     const slash = ua.userAgent.indexOf('/');
@@ -181,14 +182,29 @@ function applyNavigator() {
     }
 }
 
-/** Whether the page was offline for every request, to tell it when that changes. */
+/** Whether the session tells the page it is offline. */
+const isOffline = (s: Settings) => s.toldOffline;
+
+/** Whether the page was told it is offline, to tell it when that changes. */
 let wasOffline = false;
+
+/** Whether the frame registry is watched for new documents, which get the overrides too. */
+let watchingFrames = false;
 
 /** Applies what the sessions now ask for: the probe's hook, the navigator, online and offline events. */
 function update(probe: Probe) {
   probe.intercept = sessions.size ? intercept : undefined;
+  for (const listener of settingsListeners) listener([...sessions.values()]);
   applyNavigator();
-  const offline = [...sessions.values()].some(s => s.offline === true);
+  // Chrome overrides the navigator of every document of the target, the iframes' that come or
+  // navigate later too: here, once the registry finds them.
+  if (sessions.size && !watchingFrames) {
+    watchingFrames = true;
+    frames.onChange(({ type }) => {
+      if (type !== 'detached' && sessions.size) applyNavigator();
+    });
+  }
+  const offline = [...sessions.values()].some(isOffline);
   if (offline !== wasOffline) {
     wasOffline = offline;
     for (const frame of frames) frame.document.defaultView?.dispatchEvent(new Event(offline ? 'offline' : 'online'));
@@ -208,6 +224,7 @@ export function registerConditions(session: CdpSession, probe: Probe) {
     wildcards: [],
     headers: {},
     cacheDisabled: false,
+    toldOffline: false,
     offline: false,
   };
   /** Changes this session's settings and applies them. */
@@ -248,19 +265,20 @@ export function registerConditions(session: CdpSession, probe: Probe) {
     // these with no throttling on every connection, which succeeds.
     emulateNetworkConditions: (params: Protocol.Network.EmulateNetworkConditionsRequest) => {
       if (throttles(params)) throw new CdpError(NO_THROTTLING);
-      set({ offline: params.offline });
+      set({ offline: params.offline, toldOffline: params.offline });
     },
+    // Chrome fails no request with it: only navigator.onLine and the online and offline events change.
     overrideNetworkState: (params: Protocol.Network.OverrideNetworkStateRequest) => {
       if (throttles(params)) throw new CdpError(NO_THROTTLING);
-      set({ offline: params.offline });
+      set({ toldOffline: params.offline });
     },
     emulateNetworkConditionsByRule: (params: Protocol.Network.EmulateNetworkConditionsByRuleRequest) => {
       const rules = params.matchedNetworkConditions;
       if (rules.some(throttles)) throw new CdpError(NO_THROTTLING);
-      // Rules without a pattern are for every request: offline for the page as a whole.
-      set({
-        offline: params.offline || (rules.every(c => !c.urlPattern) ? rules.some(c => c.offline) : rules),
-      });
+      // In Chrome, the rules replace what emulateNetworkConditions set for requests, not
+      // navigator.onLine; a request matching none goes out. A top-level offline, given, is every
+      // rule's, in place of the rule's own (network_handler.cc, EmulateNetworkConditionsByRule).
+      set({ offline: rules.map(c => ({ ...c, offline: params.offline ?? !!c.offline })) });
       return { ruleIds: rules.map((_, i) => `rule-${i}`) };
     },
   });

@@ -1,6 +1,6 @@
-import { before, describe, test } from 'node:test';
+import { afterEach, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
+import { CDP_BUNDLE, launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 
 let env: Env | undefined;
@@ -31,6 +31,8 @@ async function violations(side: Side, count: number) {
         .map(e => ({
           level: e.level,
           url: e.url,
+          lineNumber: e.lineNumber,
+          stackTrace: e.stackTrace,
           text: e.text.replace(/\d+ms$/, ms => `${Math.round(parseInt(ms) / 10) * 10}ms`),
         }))
         .sort((a, b) => a.text.localeCompare(b.text));
@@ -40,8 +42,9 @@ async function violations(side: Side, count: number) {
 }
 
 describe('Log.startViolationsReport', () => {
+  // Each case on a page of its own: a handler a case leaves running cannot report into the next.
   let t: TestPage;
-  before(async () => {
+  beforeEach(async () => {
     assert.ok(env);
     t = await openPage(env, ['Log.entryAdded']);
     for (const side of [t.chrome, t.ours]) {
@@ -49,6 +52,7 @@ describe('Log.startViolationsReport', () => {
       await side.send('Log.startViolationsReport', { config: [...CONFIG] });
     }
   });
+  afterEach(() => t.page.close());
 
   test('slow handlers are reported as in Chrome', async () => {
     // From a script of the page: long animation frames attribute no time to puppeteer's.
@@ -62,9 +66,85 @@ describe('Log.startViolationsReport', () => {
       \`;
       document.body.append(script);
     })()`);
+    // An added inline script has no URL: the line is in its own text.
     const chrome = await violations(t.chrome, 2);
     const ours = await violations(t.ours, 2);
     assert.deepEqual(ours, chrome);
+    assert.ok(chrome.every(e => typeof e.lineNumber === 'number'));
+  });
+
+  test("a script file's handlers are placed on their function's line", async () => {
+    await t.page.evaluate(`new Promise(r => {
+      const script = document.createElement('script');
+      script.src = '/packages/devtools-anywhere/test-support/assets/violation-busy.js?cacheable';
+      script.onload = r;
+      document.body.append(script);
+    })`);
+    await t.page.click('body');
+    const chrome = await violations(t.chrome, 2);
+    const ours = await violations(t.ours, 2);
+    assert.deepEqual(ours, chrome);
+    assert.deepEqual(
+      chrome.map(e => e.lineNumber),
+      [10, 5]
+    );
+  });
+
+  test('a script the HTTP cache did not keep has its URL but no line', async () => {
+    // Served with no-store: the agent does not ask the server again.
+    await t.page.evaluate(`new Promise(r => {
+      const script = document.createElement('script');
+      script.src = '/packages/devtools-anywhere/test-support/assets/violation-busy.js';
+      script.onload = r;
+      document.body.append(script);
+    })`);
+    await t.page.click('body');
+    const chrome = await violations(t.chrome, 2);
+    const ours = await violations(t.ours, 2);
+    assert.deepEqual(
+      ours,
+      chrome.map(e => ({ ...e, lineNumber: undefined }))
+    );
+    assert.ok(chrome.every(e => e.url && typeof e.lineNumber === 'number'));
+  });
+
+  test('a page a Service Worker controls is not read again: URL, no line', async () => {
+    assert.ok(env);
+    const scope = env.baseUrl + '/packages/devtools-anywhere/test-support/';
+    // The worker notes every fetch event; a cache-only fetch from the page would still be one.
+    await t.page.evaluate(async s => {
+      await navigator.serviceWorker.register(s + 'sw-fetch-log.js', { scope: s });
+      while (!navigator.serviceWorker.controller) await new Promise(r => setTimeout(r, 50));
+    }, scope);
+    try {
+      await t.page.evaluate(`new Promise(r => {
+        const script = document.createElement('script');
+        script.src = '/packages/devtools-anywhere/test-support/assets/violation-busy.js?cacheable';
+        script.onload = r;
+        document.body.append(script);
+      })`);
+      await t.page.click('body');
+      const chrome = await violations(t.chrome, 2);
+      const ours = await violations(t.ours, 2);
+      assert.deepEqual(
+        ours,
+        chrome.map(e => ({ ...e, lineNumber: undefined }))
+      );
+      const fetches = await t.page.evaluate(
+        () =>
+          new Promise<string[]>(resolve => {
+            navigator.serviceWorker.addEventListener('message', e => resolve(e.data.fetches), { once: true });
+            navigator.serviceWorker.controller?.postMessage('FETCHES');
+          })
+      );
+      assert.ok(fetches.some(f => f.includes('violation-busy.js')));
+      assert.deepEqual(
+        fetches.filter(f => f.endsWith(' only-if-cached')),
+        []
+      );
+    } finally {
+      await t.page.evaluate(async s => (await navigator.serviceWorker.getRegistration(s))?.unregister(), scope);
+    }
   });
 
   test('stopping ends the reports', async () => {
@@ -77,5 +157,70 @@ describe('Log.startViolationsReport', () => {
     );
     await new Promise(r => setTimeout(r, 300));
     assert.deepEqual(await t.ours.events('Log.entryAdded'), await t.chrome.events('Log.entryAdded'));
+  });
+});
+
+describe('Log.startViolationsReport in a parsed inline script', () => {
+  test('is placed in the document, at its load URL, after a history change', async () => {
+    assert.ok(env);
+    const page = await env.browser.newPage();
+    try {
+      await page.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/violation-inline.html?cacheable#start');
+      const cdp = await page.createCDPSession();
+      const chromeEntries: { url?: string | undefined; lineNumber?: number | undefined; text: string }[] = [];
+      cdp.on('Log.entryAdded', ({ entry }) => {
+        if (entry.source === 'violation')
+          chromeEntries.push({ url: entry.url, lineNumber: entry.lineNumber, text: entry.text });
+      });
+      await cdp.send('Log.enable');
+      await cdp.send('Log.startViolationsReport', { config: [...CONFIG] });
+      await page.addScriptTag({ path: CDP_BUNDLE });
+      await page.evaluate(
+        async config => {
+          const session = window.DevtoolsAnywhere.createCdpSession();
+          window.__ours = [];
+          session.onMessage(m => {
+            const msg: { method?: string; params: unknown } = JSON.parse(m);
+            if (msg.method) window.__ours.push({ method: msg.method, params: msg.params });
+          });
+          await session.call('Log.startViolationsReport', { config });
+        },
+        [...CONFIG]
+      );
+      // The inline script keeps the document's load URL: the page's own URL changing does not move it.
+      await page.evaluate(`history.pushState(null, '', '/elsewhere')`);
+      await page.click('p');
+      // Then a handler of a script added after it: once both sides have reported it, the click's
+      // entry and anything else before it have come in too.
+      await page.evaluate(`(() => {
+        const script = document.createElement('script');
+        script.textContent = 'setTimeout(function marker() { spinInline(200); }, 0);';
+        document.body.append(script);
+      })()`);
+      const ours = async () =>
+        (
+          (await page.evaluate(() => window.__ours.map(e => e.params))) as {
+            entry: { source: string; url?: string; lineNumber?: number; text: string };
+          }[]
+        )
+          .map(p => p.entry)
+          .filter(e => e.source === 'violation')
+          .map(e => ({ url: e.url, lineNumber: e.lineNumber, text: e.text }));
+      for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 20))) {
+        const marked = (entries: { text: string }[]) => entries.some(e => e.text.startsWith("'setTimeout'"));
+        if (marked(chromeEntries) && marked(await ours())) break;
+      }
+      const round = (e: { url?: string | undefined; lineNumber?: number | undefined; text: string }) => ({
+        ...e,
+        text: e.text.replace(/\d+ms$/, ''),
+      });
+      assert.deepEqual((await ours()).map(round), chromeEntries.map(round));
+      assert.deepEqual(
+        chromeEntries.map(e => e.lineNumber),
+        [12, 0]
+      );
+    } finally {
+      await page.close();
+    }
   });
 });

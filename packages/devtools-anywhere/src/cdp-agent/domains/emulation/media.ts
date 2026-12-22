@@ -20,6 +20,16 @@ const FEATURES: Record<string, string[]> = {
   // In order: a screen that shows p3 shows srgb too.
   'color-gamut': ['srgb', 'p3', 'rec2020'],
 };
+/**
+ * The features of the pointing devices, which touch emulation sets (touchRewrite) and
+ * Emulation.setEmulatedMedia does not: a query names the same values.
+ */
+const DEVICE_FEATURES: Record<string, string[]> = {
+  pointer: ['none', 'coarse', 'fine'],
+  'any-pointer': ['none', 'coarse', 'fine'],
+  hover: ['none', 'hover'],
+  'any-hover': ['none', 'hover'],
+};
 /** Values for which a feature is false in a boolean context, `(prefers-reduced-motion)`. */
 const FALSE_IN_BOOLEAN = new Set(['none', 'no-preference']);
 /** Media conditions that always and never hold, put in place of an emulated feature. */
@@ -96,7 +106,7 @@ function rewriteQuery(query: string, type: string, features: ReadonlyMap<string,
     const close = skip(valueAt + 1);
     if (value === undefined || !closes(close)) return null;
     // A value the feature does not have is unknown, not false, and `not` keeps it unknown: left to the browser.
-    if (!FEATURES[key]?.includes(value)) return null;
+    if (!(FEATURES[key] ?? DEVICE_FEATURES[key])?.includes(value)) return null;
     return { end: close, becomes: holds(key, emulated, value) ? TRUE : FALSE };
   };
 
@@ -213,6 +223,23 @@ function rewriteOf(type: string, features: ReadonlyMap<string, string>): Rewrite
  */
 export function mediaRewrite(params: Protocol.Emulation.SetEmulatedMediaRequest): Rewrite | null {
   return new MediaEmulation().set({}, params);
+}
+
+/**
+ * The rewrite of media query lists for touch emulation: the page's pointer is coarse and cannot hover,
+ * as Chrome has it with Emulation.setTouchEmulationEnabled (measured on 159: `pointer` and `any-pointer`
+ * are coarse, `hover` and `any-hover` none).
+ */
+export function touchRewrite(): Rewrite | null {
+  return rewriteOf(
+    '',
+    new Map([
+      ['pointer', 'coarse'],
+      ['any-pointer', 'coarse'],
+      ['hover', 'none'],
+      ['any-hover', 'none'],
+    ])
+  );
 }
 
 /**

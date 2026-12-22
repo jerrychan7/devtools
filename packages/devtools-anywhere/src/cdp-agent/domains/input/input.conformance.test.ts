@@ -14,7 +14,11 @@ const RECORDED = [
   'pointercancel',
   'pointerout',
   'pointerleave',
+  'pointerenter',
   'mouseover',
+  'mouseenter',
+  'mouseleave',
+  'mousemove',
   'mousedown',
   'mouseup',
   'click',
@@ -51,8 +55,14 @@ setUpAndTearDown(
       </div>`
       );
       const events: string[] = [];
+      // Enter and leave on the document: Chrome sends them only to a document with listeners for
+      // them, which listeners on its window are not.
       for (const type of RECORDED)
-        addEventListener(type, e => events.push(`${type}:${e.target instanceof Element ? e.target.id : ''}`), true);
+        (/enter|leave/.test(type) ? document : window).addEventListener(
+          type,
+          e => events.push(`${type}:${e.target instanceof Element ? e.target.id : ''}`),
+          true
+        );
       window.__inputEvents = events;
     }, RECORDED);
   },
@@ -197,9 +207,9 @@ test('a middle click fires auxclick', async () => {
   assert.ok(ours.includes('auxclick:btn'));
 });
 
-// Off the page, Chrome sends the events to the document, the release included, and clicks it
-// (the nearest common ancestor of the press and the release).
-test('a release outside the page goes to the document and still ends the press', async () => {
+// Off the page, Chrome sends a drag's events to the root element, the release included, and
+// clicks it (the nearest common ancestor of the press and the release).
+test('a release outside the page goes to the root element and still ends the press', async () => {
   const result = await same(async side => {
     await side.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 50, y: 30 });
     await side.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 50, y: 30, button: 'left', clickCount: 1 });
@@ -218,7 +228,7 @@ test('a release outside the page goes to the document and still ends the press',
   assert.ok(result.events.includes('click:'));
 });
 
-test('a press and release outside the page go to the document', async () => {
+test('a press and release outside the page go to the root element', async () => {
   await same(async side => {
     await side.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: -10, y: -10 });
     await side.send('Input.dispatchMouseEvent', {
@@ -264,9 +274,12 @@ test('a tap while touch is emulated (the screencast\'s "Use touch")', async () =
       await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     },
     async ours => {
+      // Both, as the frontend switches touch on.
+      await ours.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
       await ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
       await click(ours, 50, 30);
       await ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+      await ours.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     }
   );
   assert.ok(result.events.includes('touchstart:btn'));
@@ -283,9 +296,12 @@ test('a touch off the page goes to the root element', async () => {
       await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     },
     async ours => {
+      // Both, as the frontend switches touch on.
+      await ours.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
       await ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
       await click(ours, 900, 700);
       await ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+      await ours.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     }
   );
   assert.deepEqual(
@@ -304,6 +320,8 @@ test('a touch dragged off the page stays with its element', async () => {
       await chrome.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     },
     async ours => {
+      // Both, as the frontend switches touch on.
+      await ours.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
       await ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
       await ours.send('Input.dispatchMouseEvent', {
         type: 'mousePressed',
@@ -321,6 +339,7 @@ test('a touch dragged off the page stays with its element', async () => {
         clickCount: 1,
       });
       await ours.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+      await ours.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     }
   );
   assert.deepEqual(
@@ -349,10 +368,11 @@ test('a release or a move without a touch sends nothing', async () => {
     }
     await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
   };
-  // Chrome's hover from earlier tests sometimes gets a pointerover and a mouseover through, and on
-  // CI a release sometimes reaches the page as a mouse release (pointerup, mouseup) before touch
-  // emulation takes it: on Chrome's side only what a touch would send is compared. Ours sends nothing.
-  const touchy = (events: string[]) => events.filter(e => !/^(pointer|mouse)(over|up):/.test(e));
+  // Chrome's hover from earlier tests sometimes gets a pointerover and a mouseover (and their
+  // enters and a move) through, and on CI a release sometimes reaches the page as a mouse release (pointerup,
+  // mouseup) before touch emulation takes it: on Chrome's side only what a touch would send is
+  // compared. Ours sends nothing.
+  const touchy = (events: string[]) => events.filter(e => !/^(pointer|mouse)(over|enter|move|up):/.test(e));
   assert.deepEqual(touchy((await run(t.chrome, steps('chrome'))).events), []);
   assert.deepEqual((await run(t.ours, steps('ours'))).events, []);
   assert.deepEqual(responses['ours'], responses['chrome']);

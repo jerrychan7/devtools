@@ -11,6 +11,7 @@ import { createServer } from 'vite';
 import type { ViteDevServer } from 'vite';
 import devtoolsAnywhere from '@devtools-anywhere/vite-plugin';
 import { frontendRequest, setUpAndTearDown } from '../support/browser.ts';
+import { chromePath } from '../support/chrome-path.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let server: ViteDevServer | undefined;
@@ -42,7 +43,7 @@ setUpAndTearDown(
     });
     await server.listen();
     browser = await puppeteer.launch({
-      executablePath: process.env['CHROME_PATH'] || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      executablePath: chromePath(),
       headless: true,
     });
     page = await browser.newPage();

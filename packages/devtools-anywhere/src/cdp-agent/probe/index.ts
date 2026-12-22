@@ -6,7 +6,7 @@
 // probe exists, so every API is hooked exactly once either way.
 import { hookMedia, mediaState } from './media';
 import { hookNetwork, keep, now, type NetworkSink } from './network';
-import { captureNatives, captureTop } from './natives';
+import { captureNatives, captureTop, hide } from './natives';
 import {
   PROBE_KEY,
   type ListenerRecord,
@@ -17,10 +17,13 @@ import {
   type ToolRecord,
 } from './types';
 
-import { isShellPage, readShellConfig, writeShellDocument } from './shell';
+import { isShellPage, newTab, readShellConfig, tabId, writeShellDocument } from './shell';
+import { CLIENT_TAB } from './messages';
 
 export * from './types';
 export * from './shell';
+// The copy of the emulation that the early bundle applies (domains/emulation/page-api/early.ts).
+export { EMULATION_KEY, takeCopy } from './early-copy';
 export { cdnFrontendUrl } from './trust';
 export { keep } from './network';
 
@@ -51,6 +54,12 @@ export function installProbe(): Probe {
   const shadowRootListeners = new Set<(root: ShadowRoot) => void>();
   const animationListeners = new Set<(animation: Animation) => void>();
   const hooked = new WeakSet<Console>();
+  /** Records, and other windows' probes, taken into this one. */
+  const adopted = new WeakSet<object>();
+  const ownProbe = (win: Window): Probe | undefined => {
+    const found: Probe | undefined = Reflect.get(win, PROBE_KEY);
+    return found === probe ? undefined : found;
+  };
   const animProto = w.Animation?.prototype;
   const own = (name: string) => Object.getOwnPropertyDescriptor(animProto, name);
   // Before hookListeners() and hookShadowRoots() below.
@@ -58,9 +67,37 @@ export function installProbe(): Probe {
   const table = captureNatives();
   const media = mediaState(natives);
   const probe: Probe = {
+    mask: hide,
     version: 1,
     hookNetwork(win, frame) {
-      hookNetwork(probe, sink, win, listen, frame);
+      // A window with its own probe keeps that probe's hooks: its records, from the start, are
+      // tagged and taken into this one's buffers.
+      const other = ownProbe(win);
+      if (!other) {
+        // Its requests' failures and details come from shell mode's worker too, to its own window.
+        const worker = readShellConfig()?.serviceWorker;
+        return hookNetwork(probe, sink, win, listen, frame, worker);
+      }
+      if (adopted.has(other)) return;
+      adopted.add(other);
+      const take = (rec: ProbeRequest) => {
+        rec.frame ??= frame?.();
+        if (adopted.has(rec)) return sink.update(rec, {});
+        adopted.add(rec);
+        sink.add(rec);
+      };
+      // Renumbered once, in this probe's sequence.
+      const socket = (rec: SocketRecord) => {
+        if (!adopted.has(rec)) {
+          adopted.add(rec);
+          rec.requestId = '';
+        }
+        sink.socket(rec);
+      };
+      other.requests.forEach(take);
+      other.onRequest(take);
+      other.sockets.forEach(socket);
+      other.onSocket(socket);
     },
     logs,
     requests,
@@ -88,6 +125,19 @@ export function installProbe(): Probe {
       // The document at the time, for the same reason. Not a copy: a console call's stack is a
       // getter, formatted only when read.
       const add = (entry: ProbeLog) => addLog(Object.assign(entry, { inDocument: win.document }));
+      // A document that loaded a probe itself is hooked by that one, from before this one knew
+      // of it: its records are taken from it instead, those from before first.
+      const other = ownProbe(win);
+      if (other) {
+        other.logs.forEach(add);
+        other.onLog(add);
+        other.onShadowRoot(root => {
+          probe.shadowRoots.set(root.host, root);
+          shadowRootListeners.forEach(fn => fn(root));
+        });
+        other.onAnimation(animation => animationListeners.forEach(fn => fn(animation)));
+        return;
+      }
       hookConsole(add, win);
       hookDebugger(add, win);
       hookErrors(add, win);
@@ -168,7 +218,11 @@ export function installProbe(): Probe {
     requests,
   };
   const shell = readShellConfig();
+  // A shell starting is a new DevTools for the tab, with an id of its own: the tab's sessionStorage may have been
+  // copied from another one (window.open() copies it, measured on Chrome 159), id included.
+  if (shell && window === top) newTab();
   hookNetwork(probe, sink, w, listen, undefined, shell?.serviceWorker);
+  if (shell?.serviceWorker) register(w, shell.serviceWorker);
 
   if (shell && window === top) {
     // When it refuses (a loop), the page loads on its own: probe.ts sees no config left.
@@ -190,6 +244,22 @@ export function installProbe(): Probe {
 const DEBUGGER_HOOK = '_$dbg';
 
 /** Statements cannot be paused at: the shell's Service Worker makes each `debugger` log a warning. */
+/**
+ * Tells shell mode's worker which tab the window's document is in (messages.ts, CLIENT_TAB); not a worker of the
+ * site's own that controls it instead (its URL differs from ours in more than the query).
+ */
+function register(w: Window, serviceWorker: string) {
+  try {
+    const controller = w.navigator.serviceWorker?.controller;
+    const ours = new URL(serviceWorker, w.location.href);
+    const url = controller && new URL(controller.scriptURL);
+    if (url && url.origin === ours.origin && url.pathname === ours.pathname)
+      controller.postMessage({ type: CLIENT_TAB, tab: tabId() });
+  } catch {
+    // An opaque origin.
+  }
+}
+
 function hookDebugger(addLog: (entry: ProbeLog) => void, w: Window = window) {
   Object.defineProperty(w, DEBUGGER_HOOK, {
     value() {
@@ -446,7 +516,19 @@ function hookListeners(listeners: WeakMap<EventTarget, ListenerRecord[]>) {
       return add.call(this, type, listener, options);
     if (!found) listeners.set(target, (found = []));
     const list = found;
-    const record: ListenerRecord = { type, listener, capture, passive: !!opts?.passive, once: !!opts?.once, signal };
+    // Unless the page says, touchstart, touchmove, wheel and mousewheel listeners of the window, the document, its
+    // root and body are passive (the DOM's default passive value), as Chrome lists them.
+    // A type that is not a string is not tested here: converting it may throw, which is the browser's to do.
+    const doc = (target as Node).ownerDocument;
+    const passive =
+      opts?.passive !== undefined
+        ? !!opts.passive
+        : typeof type === 'string' &&
+          /^(touch(start|move)|(mouse)?wheel)$/.test(type) &&
+          (target === (target as Window).window ||
+            (target as Node).nodeType === 9 ||
+            (!!doc && (target === doc.documentElement || target === doc.body)));
+    const record: ListenerRecord = { type, listener, capture, passive, once: !!opts?.once, signal };
     // A method keeps its name through minification, so browser DevTools attached to the
     // page (which also list this helper) show what it is.
     const forget = {

@@ -8,6 +8,7 @@ import {
   realmOf,
   styleOf,
 } from '../realm';
+import { frames } from './frames';
 
 /** A CDP quad: x1 y1 … x4 y4, clockwise from the top left. */
 export type Quad = number[];
@@ -30,6 +31,26 @@ const isSvgGraphics = (el: Element): el is SVGGraphicsElement => isSvgElement(el
 /** An SVG shape (`SVGGeometryElement`), of any realm. */
 const isSvgGeometry = (el: Element): el is SVGGeometryElement => isSvgGraphics(el) && 'getTotalLength' in el;
 
+/**
+ * An element's CSS zoom, its ancestors' included (`currentCSSZoom`): the factor from the lengths
+ * the CSSOM gives for it (offsets, client and scroll positions, computed lengths and transforms,
+ * all unzoomed) to the viewport's pixels its layout uses.
+ */
+export function zoomOf(el: Element): number {
+  const zoom = Reflect.get(el, 'currentCSSZoom');
+  return typeof zoom === 'number' && zoom > 0 ? zoom : 1;
+}
+
+/** `m`, given in an element's unzoomed lengths, in the viewport's pixels its layout uses. */
+const zoomed = (m: DOMMatrix, z: number) => {
+  if (z === 1) return m;
+  // A 2D one stays 2D (is2D), as callers rely on.
+  const [s, r] = m.is2D
+    ? [new DOMMatrix().scale(z, z), new DOMMatrix().scale(1 / z, 1 / z)]
+    : [new DOMMatrix().scale(z, z, z), new DOMMatrix().scale(1 / z, 1 / z, 1 / z)];
+  return s.multiply(m).multiply(r);
+};
+
 const isTransformed = (style: CSSStyleDeclaration) =>
   style.transform !== 'none' ||
   ['translate', 'rotate', 'scale'].some(p => {
@@ -37,9 +58,44 @@ const isTransformed = (style: CSSStyleDeclaration) =>
     return v !== '' && v !== 'none';
   });
 
-/** Whether the element or an ancestor is transformed: a cheap check before following the layout. */
+/**
+ * Whether an element with this style is the containing block of its fixed descendants. A container
+ * query's container-type, size or inline-size, does not make one (measured).
+ */
+const containsFixed = (style: CSSStyleDeclaration) =>
+  isTransformed(style) ||
+  style.perspective !== 'none' ||
+  style.filter !== 'none' ||
+  style.backdropFilter !== 'none' ||
+  /\b(paint|layout|strict|content)\b/.test(style.contain) ||
+  /\b(transform|perspective|filter|translate|rotate|scale|contain)\b/.test(style.willChange) ||
+  style.getPropertyValue('content-visibility') === 'auto' ||
+  style.transformStyle === 'preserve-3d' ||
+  !['', 'none'].includes(style.getPropertyValue('offset-path'));
+
+/** Whether an element with this style is the containing block of its absolutely positioned descendants. */
+const containsAbsolute = (style: CSSStyleDeclaration) => style.position !== 'static' || containsFixed(style);
+
+/**
+ * The containing block of a fixed or absolute element, up the flat tree (past display: contents
+ * elements, which have no box): null when it is the viewport or the initial containing block,
+ * undefined when it is one this mapping cannot follow (an SVG element's).
+ */
+function containingBlock(el: Element, fixed: boolean): HTMLElement | null | undefined {
+  for (let a = flatParent(el); a; a = flatParent(a)) {
+    const style = styleOf(a);
+    if (style.display === 'contents') continue;
+    if (fixed ? containsFixed(style) : containsAbsolute(style)) return isHtmlElement(a) ? a : undefined;
+  }
+  return null;
+}
+
+/**
+ * Whether the element or an ancestor (up the flat tree, out of shadow trees) is transformed: a
+ * cheap check before following the layout.
+ */
 export function hasTransformedAncestor(el: Element): boolean {
-  for (let a: Element | null = el; a; a = a.parentElement) if (isTransformed(styleOf(a))) return true;
+  for (let a: Element | null = el; a; a = flatParent(a)) if (isTransformed(styleOf(a))) return true;
   return false;
 }
 
@@ -72,11 +128,11 @@ function parts(v: string): string[] {
   return out;
 }
 
-/** The element's own transform, about its transform origin, or null without one. */
-function ownTransform(el: Element, style = styleOf(el)): DOMMatrix | null {
-  const hasTransform = style.transform !== 'none';
-  if (!isTransformed(style)) return null;
-  // Composes translate, rotate, scale and transform in the order CSS applies them.
+/**
+ * An element's translate, rotate and scale composed, in its computed (unzoomed) lengths, before its
+ * transform origin is applied.
+ */
+function individualTransforms(el: Element, style: CSSStyleDeclaration): DOMMatrix {
   let m = new DOMMatrix();
   const translate = style.getPropertyValue('translate');
   if (translate && translate !== 'none') {
@@ -99,19 +155,31 @@ function ownTransform(el: Element, style = styleOf(el)): DOMMatrix | null {
     const [x = '1', y = x, z = '1'] = scale.split(' ');
     m = m.scale(parseFloat(x), parseFloat(y), parseFloat(z));
   }
-  if (hasTransform) m = m.multiply(new DOMMatrix(style.transform));
-  const [ox = 0, oy = 0, oz = 0] = style.transformOrigin.split(' ').map(v => parseFloat(v) || 0);
-  return new DOMMatrix().translate(ox, oy, oz).multiply(m).translate(-ox, -oy, -oz);
+  return m;
 }
 
-/** The perspective an element gives its children, about its perspective origin. */
-function perspectiveOf(style: CSSStyleDeclaration): DOMMatrix | null {
+/**
+ * The element's own transform, about its transform origin, or null without one; in the viewport's
+ * pixels its layout uses (its computed transform is in unzoomed lengths).
+ */
+function ownTransform(el: Element, style = styleOf(el)): DOMMatrix | null {
+  const hasTransform = style.transform !== 'none';
+  if (!isTransformed(style)) return null;
+  // Composes translate, rotate, scale and transform in the order CSS applies them.
+  let m = individualTransforms(el, style);
+  if (hasTransform) m = m.multiply(new DOMMatrix(style.transform));
+  const [ox = 0, oy = 0, oz = 0] = style.transformOrigin.split(' ').map(v => parseFloat(v) || 0);
+  return zoomed(new DOMMatrix().translate(ox, oy, oz).multiply(m).translate(-ox, -oy, -oz), zoomOf(el));
+}
+
+/** The perspective an element gives its children, about its perspective origin, in its zoomed pixels. */
+function perspectiveOf(style: CSSStyleDeclaration, z: number): DOMMatrix | null {
   const distance = parseFloat(style.perspective);
   if (!(distance > 0)) return null;
   const [ox = 0, oy = 0] = style.perspectiveOrigin.split(' ').map(v => parseFloat(v) || 0);
   const p = new DOMMatrix();
   p.m34 = -1 / distance;
-  return new DOMMatrix().translate(ox, oy).multiply(p).translate(-ox, -oy);
+  return zoomed(new DOMMatrix().translate(ox, oy).multiply(p).translate(-ox, -oy), z);
 }
 
 /** Drops the z row and column, as where a 3D rendering context ends (Blink's FlattenTo2d). */
@@ -137,7 +205,8 @@ function documentPosition(el: HTMLElement): { x: number; y: number } {
   let dy = 0;
   const own = ownTransform(el);
   if (own) {
-    const q = mapQuad(own, { left: 0, top: 0, right: el.offsetWidth, bottom: el.offsetHeight });
+    const z = zoomOf(el);
+    const q = mapQuad(own, { left: 0, top: 0, right: el.offsetWidth * z, bottom: el.offsetHeight * z });
     dx = Math.min(...q.filter((_, i) => i % 2 === 0));
     dy = Math.min(...q.filter((_, i) => i % 2 === 1));
   }
@@ -146,8 +215,8 @@ function documentPosition(el: HTMLElement): { x: number; y: number } {
 }
 
 /**
- * Maps the element's border-box coordinates (origin at its top left, before transforms) to the
- * viewport, from container to container (offsetParent, which in Chrome includes transformed and
+ * Maps the element's border-box coordinates (origin at its top left, before transforms, in the
+ * viewport's pixels its layout uses: its CSSOM lengths times {@link zoomOf}) to the viewport, from container to container (offsetParent, which in Chrome includes transformed and
  * perspective elements): their transforms and perspectives, the scrolling in between, and 3D
  * rendering contexts flattened where they end. Null when the layout cannot be followed that way
  * (SVG, …): callers fall back to the bounding rectangle.
@@ -162,18 +231,42 @@ export function localToViewport(el: Element): DOMMatrix | null {
   for (let node: HTMLElement = el, style = styleOf(el); ;) {
     const own = ownTransform(node, style);
     if (own) m = own.multiply(m);
-    const container = node.offsetParent;
+    let container = node.offsetParent;
     const position = style.position;
-    let x = node.offsetLeft;
-    let y = node.offsetTop;
+    // A zoomed fixed or absolute element's offsetParent can be a positioned or plain ancestor that is
+    // not its containing block, while its offsets are from that block (Chrome 159, measured).
+    if (
+      (position === 'fixed' || position === 'absolute') &&
+      isHtmlElement(container) &&
+      // Table parts and the body are offsetParents of their own, positioned or not.
+      !/^(td|th|table|body)$/.test(container.localName) &&
+      !(position === 'fixed' ? containsFixed : containsAbsolute)(styleOf(container))
+    ) {
+      const block = containingBlock(node, position === 'fixed');
+      if (block === undefined) return null;
+      if (block || position === 'fixed') container = block;
+    }
+    // Each element's CSSOM lengths are unzoomed by its own zoom.
+    const z = zoomOf(node);
+    let x = node.offsetLeft * z;
+    let y = node.offsetTop * z;
     // Offsets ignore the scroll containers in between, which move the node unless it is positioned
-    // out of them.
-    if (position !== 'absolute' && position !== 'fixed')
-      for (let a = node.parentElement; a && a !== container; a = a.parentElement)
+    // out of them: up the flat tree (a slotted node scrolls with its slot's ancestors), and only
+    // when that reaches the container (else they are not in between).
+    if (position !== 'absolute' && position !== 'fixed') {
+      let [sx, sy] = [0, 0];
+      let a = flatParent(node);
+      for (; a && a !== container; a = flatParent(a))
         if (a !== scrolling) {
-          x -= a.scrollLeft;
-          y -= a.scrollTop;
+          const k = zoomOf(a);
+          sx += a.scrollLeft * k;
+          sy += a.scrollTop * k;
         }
+      if (a || !container) {
+        x -= sx;
+        y -= sy;
+      }
+    }
     if (!isHtmlElement(container)) {
       // The viewport, or the document for the root elements.
       if (position === 'fixed') return flatten(new DOMMatrix().translate(x, y).multiply(m));
@@ -184,6 +277,7 @@ export function localToViewport(el: Element): DOMMatrix | null {
       return null;
     }
     const containerStyle = styleOf(container);
+    const k = zoomOf(container);
     if (container === doc.body || container === doc.documentElement) {
       // Offsets from a static body are relative to the document, from a positioned one to its
       // border box (Chrome).
@@ -193,21 +287,30 @@ export function localToViewport(el: Element): DOMMatrix | null {
         y -= origin.y;
       }
       if (container !== scrolling) {
-        x -= container.scrollLeft;
-        y -= container.scrollTop;
+        x -= container.scrollLeft * k;
+        y -= container.scrollTop * k;
       }
     } else {
       // Relative to the container's padding edge.
-      x += container.clientLeft - container.scrollLeft;
-      y += container.clientTop - container.scrollTop;
+      x += (container.clientLeft - container.scrollLeft) * k;
+      y += (container.clientTop - container.scrollTop) * k;
     }
     m = new DOMMatrix().translate(x, y).multiply(m);
-    const perspective = perspectiveOf(containerStyle);
-    if (perspective) m = perspective.multiply(m);
+    // A perspective is its children's: through elements in between only when they keep 3D
+    // (preserve-3d); another one flattens what it holds first (measured).
+    const perspective = perspectiveOf(containerStyle, k);
+    if (perspective && reachesInThreeD(node, container)) m = perspective.multiply(m);
     if (containerStyle.transformStyle !== 'preserve-3d') m = flatten(m);
     node = container;
     style = containerStyle;
   }
+}
+
+/** Whether every element between `node` and its ancestor `container` keeps 3D (preserve-3d). */
+function reachesInThreeD(node: Element, container: Element): boolean {
+  for (let a = flatParent(node); a && a !== container; a = flatParent(a))
+    if (styleOf(a).transformStyle !== 'preserve-3d') return false;
+  return true;
 }
 
 /** The `<iframe>` or `<frame>` showing a document, if its parent is within reach (same origin). */
@@ -222,15 +325,30 @@ function frameElementOf(doc: Document): Element | null {
 /**
  * Maps the viewport of the document in a frame owner to the owner's viewport: to its content
  * box, where the browser draws the document (already scrolled within it), transformed like the
- * owner.
+ * owner, and scaled by the owner's zoom, which the document takes on as its own scale (its
+ * `devicePixelRatio`).
  */
 function frameContentToViewport(owner: Element): DOMMatrix {
   const style = styleOf(owner);
-  const px = (name: string) => parseFloat(style.getPropertyValue(name)) || 0;
+  const z = zoomOf(owner);
+  const px = (name: string) => (parseFloat(style.getPropertyValue(name)) || 0) * z;
+  // Under zoom, computed border widths, unlike clientLeft, are not rounded to unzoomed pixels.
+  const left = z === 1 ? owner.clientLeft : px('border-left-width');
+  const top = z === 1 ? owner.clientTop : px('border-top-width');
   const rect = owner.getBoundingClientRect();
   const placed =
     (hasTransformedAncestor(owner) && localToViewport(owner)) || new DOMMatrix().translate(rect.left, rect.top);
-  return placed.translate(owner.clientLeft + px('padding-left'), owner.clientTop + px('padding-top'));
+  return placed.translate(left + px('padding-left'), top + px('padding-top')).scale(z, z);
+}
+
+/**
+ * The scale of a frame's document in the top viewport: the product of the zooms of the frame
+ * owners holding it (1 for the top document).
+ */
+export function frameScale(doc: Document): number {
+  let k = 1;
+  for (let owner = frameElementOf(doc); owner; owner = frameElementOf(owner.ownerDocument)) k *= zoomOf(owner);
+  return k;
 }
 
 /**
@@ -297,17 +415,26 @@ export function frameDocumentOf(el: Element): Document | null {
  * an iframe, the element there in its document at the point mapped into its viewport, and so on.
  * The path ends at an iframe where its document has nothing (its border and padding), and is
  * empty where `doc` has nothing (outside its viewport). Each point is in its element's viewport.
+ * With `intoShadows`, each element is the one hit in the shadow trees of the hosts hit, closed
+ * ones the probe saw included, as Chrome's input targets it.
  */
 export function hitPath(
   doc: Document,
   x: number,
   y: number,
-  accept: (el: Element) => boolean = () => true
+  accept: (el: Element) => boolean = () => true,
+  intoShadows = false
 ): { el: Element; x: number; y: number }[] {
   const path: { el: Element; x: number; y: number }[] = [];
   for (let d: Document | null = doc, p = { x, y }; d;) {
-    const el = d.elementsFromPoint(p.x, p.y).find(accept);
+    let el = d.elementsFromPoint(p.x, p.y).find(accept);
     if (!el) break;
+    for (let root = intoShadows ? frames.shadowRootOf(el) : null; root; root = frames.shadowRootOf(el)) {
+      const shadow = root;
+      const inner = shadow.elementsFromPoint(p.x, p.y).find(e => accept(e) && shadow.contains(e));
+      if (!inner) break;
+      el = inner;
+    }
     path.push({ el, ...p });
     d = frameDocumentOf(el);
     if (d) p = unmapPoint(frameContentToViewport(el), p.x, p.y);
@@ -361,10 +488,21 @@ function expose(scroller: Element | Window, rect: Box, visible: Box): Box {
   };
 }
 
-/** The parent of an element in the flat tree: a slotted element's slot, a shadow root's host. */
-function flatParent(el: Element): Element | null {
+/**
+ * The parent of a node in the flat tree: a slotted node's slot, a shadow root's host. The slot of
+ * a node slotted into a closed shadow tree is found through the roots the probe keeps.
+ */
+export function flatParent(el: Element | Text): Element | null {
   const root = el.getRootNode();
-  return el.assignedSlot ?? el.parentElement ?? (isShadowRoot(root) ? root.host : null);
+  return el.assignedSlot ?? closedSlotOf(el) ?? el.parentElement ?? (isShadowRoot(root) ? root.host : null);
+}
+
+function closedSlotOf(node: Element | Text): HTMLSlotElement | null {
+  const host = node.parentElement;
+  const shadow = host && !host.shadowRoot ? frames.shadowRootOf(host) : null;
+  if (!shadow) return null;
+  for (const slot of shadow.querySelectorAll('slot')) if (slot.assignedNodes().includes(node)) return slot;
+  return null;
 }
 
 /**
@@ -558,7 +696,10 @@ function viewBoxTransform(svg: SVGSVGElement, width: number, height: number): DO
   return new DOMMatrix().translate(tx, ty).scale(sx, sy).translate(-vb.x, -vb.y);
 }
 
-/** The border box mapping and size of an outermost <svg>, from its user space mapping. */
+/**
+ * The border box mapping and size of an outermost <svg>, from its user space mapping; in the
+ * viewport's pixels its layout uses (its CSSOM lengths times {@link zoomOf}).
+ */
 export function svgRootLayout(el: Element): { m: DOMMatrix; width: number; height: number } | null {
   if (!isSvg(el, 'svg') || el.ownerSVGElement) return null;
   const mapping = svgToViewport(el);
@@ -569,40 +710,74 @@ export function svgRootLayout(el: Element): { m: DOMMatrix; width: number; heigh
   const top = px('border-top-width') + px('padding-top');
   const contentWidth = el.clientWidth - px('padding-left') - px('padding-right');
   const contentHeight = el.clientHeight - px('padding-top') - px('padding-bottom');
-  const m = mapping.m.multiply(viewBoxTransform(el, contentWidth, contentHeight).inverse()).translate(-left, -top);
+  // The box is in the pixels the layout uses: the CSSOM lengths above times the zoom.
+  const z = zoomOf(el);
+  const m = mapping.m
+    .multiply(viewBoxTransform(el, contentWidth, contentHeight).inverse())
+    .scale(1 / z, 1 / z)
+    .translate(-left * z, -top * z);
   return {
     m,
-    width: el.clientWidth + px('border-left-width') + px('border-right-width'),
-    height: el.clientHeight + px('border-top-width') + px('border-bottom-width'),
+    width: (el.clientWidth + px('border-left-width') + px('border-right-width')) * z,
+    height: (el.clientHeight + px('border-top-width') + px('border-bottom-width')) * z,
   };
 }
 
 /**
- * An inline element's line boxes relative to its border box (the union of them), measured with
+ * An inline element's line boxes (or other boxes laid out in it, such as a text node's: `rects`)
+ * relative to its border box (the union of them), measured with
  * the transforms of it and its ancestors switched off for the moment (2D transforms that do not
  * move anything, so that containing blocks stay), by animations that are gone before anything is
  * drawn and change no attribute. Null when the page's own !important transform wins over the
  * animation, and when a scrolled ancestor (or the document) may owe its scroll position to the
  * transformed boxes, as the smaller overflow could clamp it and fire a scroll event.
  */
-export function untransformedBoxes(el: Element): Box[] | null {
+export function untransformedBoxes(
+  el: Element,
+  rects: () => ArrayLike<DOMRect> = () => el.getClientRects()
+): Box[] | null {
   const off = { transform: 'translate(0px)', translate: 'none', rotate: 'none', scale: 'none' };
   const animated: Element[] = [];
-  for (let a: Element | null = el; a; a = a.parentElement) {
+  for (let a: Element | null = el; a; a = flatParent(a)) {
     // Switching the transforms off can shrink a scroller's scrollable overflow and clamp its
     // position, which queues a scroll event the page would see even if the position is put back.
     if ((a.scrollLeft || a.scrollTop) && !fillsScrollEnd(a, [el, ...animated])) return null;
     if (isTransformed(styleOf(a))) animated.push(a);
   }
-  const animations = animated.map(a => {
-    const animation = a.animate([off, off], { duration: 1, fill: 'both' });
+  const animate = (a: Element, keyframe: Keyframe) => {
+    const animation = a.animate([keyframe, keyframe], { duration: 1, fill: 'both' });
     animation.pause();
     return animation;
-  });
+  };
+  const animations = animated.map(a => animate(a, off));
+  // What each transform is set to: the identity, or what undoes the page's !important translate,
+  // rotate or scale, which win over an animation (about the same origin, so they cancel out).
+  const expected = animated.map(() => new DOMMatrix());
+  let unmeasurable = false;
   try {
-    if (animated.some(a => styleOf(a).transform !== 'matrix(1, 0, 0, 1, 0, 0)')) return null;
+    animated.forEach((a, i) => {
+      const style = styleOf(a);
+      if (!['translate', 'rotate', 'scale'].some(p => !['', 'none'].includes(style.getPropertyValue(p)))) return;
+      // A percentage is of a box only an HTML element's offsets give here: give up.
+      if (!isHtmlElement(a) && style.getPropertyValue('translate').includes('%')) {
+        unmeasurable = true;
+        return;
+      }
+      const undo = individualTransforms(a, style).inverse();
+      animations[i]?.cancel();
+      animations[i] = animate(a, { ...off, transform: undo.toString() });
+      expected[i] = undo;
+    });
+    if (unmeasurable) return null;
+    const near = (m: DOMMatrix, n: DOMMatrix) => {
+      const [x, y] = [m.toFloat64Array(), n.toFloat64Array()];
+      return x.every((v, i) => Math.abs(v - (y[i] ?? NaN)) < 1e-3);
+    };
+    // The page's own !important transform wins: nothing to undo it with.
+    if (animated.some((a, i) => !near(new DOMMatrix(styleOf(a).transform), expected[i] ?? new DOMMatrix())))
+      return null;
     const origin = el.getBoundingClientRect();
-    return Array.from(el.getClientRects(), r => ({
+    return Array.from(rects(), r => ({
       left: r.left - origin.left,
       top: r.top - origin.top,
       right: r.right - origin.left,
@@ -687,7 +862,9 @@ export const isInlineBox = (el: Element) =>
  */
 export function lineContentBoxes(el: Element, boxes: Box[]): Box[] {
   const style = styleOf(el);
-  const px = (name: string) => parseFloat(style.getPropertyValue(name)) || 0;
+  // Computed lengths are unzoomed, the boxes in the pixels the layout uses.
+  const z = zoomOf(el);
+  const px = (name: string) => (parseFloat(style.getPropertyValue(name)) || 0) * z;
   const edge = (side: string) => px(`padding-${side}`) + px(`border-${side}-width`);
   const vertical = style.writingMode !== 'horizontal-tb';
   // Lines run top to bottom in vertical modes, bottom to top in sideways-lr; rtl reverses that.

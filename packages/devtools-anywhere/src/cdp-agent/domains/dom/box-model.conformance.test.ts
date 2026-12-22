@@ -30,10 +30,31 @@ setUpAndTearDown(
       <div style="perspective:300px;perspective-origin:10% 20%;width:200px;height:120px"><div style="transform-style:preserve-3d;transform:rotateX(20deg);width:150px;height:100px"><div id="bm-preserve" style="width:60px;height:40px;transform:rotateY(30deg) translateZ(20px)"></div></div></div>
       <div style="transform:rotateX(30deg);width:150px;height:60px"><div id="bm-flat" style="width:60px;height:40px;transform:rotateY(30deg)"></div></div>
       <svg width="200" height="120" style="margin:5px;border:1px solid" viewBox="0 0 100 60"><g transform="translate(10 5)"><rect id="bm-svg-rect" x="5" y="6" width="30" height="20" stroke="black" stroke-width="4"/><circle id="bm-svg-circle" cx="60" cy="30" r="10" transform="rotate(30)"/></g></svg>
+      <div style="perspective:200px;width:150px;height:80px;margin:20px"><div style="width:60px;height:40px;margin:10px;transform:rotate(20deg)"><span id="bm-text-2d">text</span></div></div>
+      <div style="perspective:200px;width:150px;height:80px;margin:20px"><div style="width:60px;height:40px;margin:10px;transform:rotateY(35deg)"><span id="bm-text-3d">text</span></div></div>
+      <div style="width:90px;margin:10px;transform:rotate(-15deg) scale(1.3)"><p id="bm-text-wrap" style="margin:0">a few words that wrap over lines</p></div>
+      <div style="perspective:250px;width:150px;margin:20px"><p id="bm-text-wrap-3d" style="margin:0;width:90px;transform:rotateX(30deg) rotateY(-25deg)">a few words that wrap over lines</p></div>
+      <div id="bm-text-slot-in" style="margin:30px;width:200px">slotted in a rotated shadow tree</div>
+      <div style="margin:30px;transform:rotate(20deg);width:200px"><div id="bm-text-slot-out" style="width:150px">slotted under a rotated host's ancestor</div></div>
+      <div id="bm-text-slot-in-closed" style="margin:30px;width:200px">slotted in a rotated closed shadow tree</div>
+      <div style="margin:30px;transform:rotate(20deg);width:200px"><div id="bm-text-slot-out-closed" style="width:150px">slotted in a closed tree under a rotated ancestor</div></div>
+      <div style="margin:30px;transform:rotate(20deg);width:200px"><div id="bm-shadow-host" style="width:150px"></div></div>
+      <div style="margin:30px;transform:rotate(20deg);width:200px"><div style="display:contents"><span id="bm-text-contents">under display contents</span></div></div>
       <div style="width:120px;transform:rotate(10deg)"><span id="bm-inline" style="padding:2px;border:1px solid">some words that wrap over lines here</span></div>`
       )
     );
     await t.page.evaluate(() => {
+      for (const [id, wrapper] of [
+        ['bm-text-slot-in', 'transform:rotate(25deg);width:150px'],
+        ['bm-text-slot-out', 'transform:rotate(-10deg) scale(1.2);width:150px'],
+        ['bm-text-slot-in-closed', 'transform:rotate(25deg);width:150px'],
+        ['bm-text-slot-out-closed', 'transform:rotate(-10deg) scale(1.2);width:150px'],
+        ['bm-shadow-host', 'margin:5px;width:100px;height:30px;border:2px solid'],
+      ]) {
+        const mode = id?.endsWith('-closed') ? 'closed' : 'open';
+        const shadow = document.getElementById(id ?? '')?.attachShadow({ mode });
+        if (shadow) shadow.innerHTML = `<div style="${wrapper}"><slot></slot></div>`;
+      }
       scrollTo(0, 25);
       const scroller = document.getElementById('bm-scroller');
       if (scroller) scroller.scrollTop = 60;
@@ -80,6 +101,55 @@ for (const id of [
     oq.quads.forEach((q, i) => close(q, cq.quads[i] ?? [], 'quad'));
   });
 }
+
+// A text node's quads are its line boxes, transformed with its ancestors: rotated in 2D, with
+// sides of different heights in 3D, one per line when it wraps; up the flat tree, through slots,
+// shadow trees (closed ones too) and display: contents.
+for (const id of [
+  'bm-text-2d',
+  'bm-text-3d',
+  'bm-text-wrap',
+  'bm-text-wrap-3d',
+  'bm-text-slot-in',
+  'bm-text-slot-out',
+  'bm-text-slot-in-closed',
+  'bm-text-slot-out-closed',
+  'bm-text-contents',
+])
+  test(`getContentQuads of a text node matches Chrome under a transformed ancestor: ${id}`, async () => {
+    const text = async (side: TestPage['chrome']) => {
+      const { node } = await side.send('DOM.describeNode', { nodeId: await nodeId(side, `#${id}`), depth: 1 });
+      const child = node.children?.[0];
+      assert.equal(child?.nodeType, 3);
+      return child.backendNodeId;
+    };
+    // Chrome first: our 3D measurement leaves it mapping text untransformed until the next frame.
+    const cq = await t.chrome.send('DOM.getContentQuads', { backendNodeId: await text(t.chrome) });
+    const oq = await t.ours.send('DOM.getContentQuads', { backendNodeId: await text(t.ours) });
+    assert.equal(oq.quads.length, cq.quads.length, 'quads');
+    oq.quads.forEach((q, i) => close(q, cq.quads[i] ?? [], 'quad'));
+  });
+
+// An element in a shadow tree is transformed with the ancestors of its host.
+test('getBoxModel and getContentQuads match Chrome in a shadow tree under a rotated ancestor', async () => {
+  const id = async (side: TestPage['chrome']) => {
+    const { node } = await side.send('DOM.describeNode', {
+      nodeId: await nodeId(side, '#bm-shadow-host'),
+      depth: 2,
+      pierce: true,
+    });
+    const el = node.shadowRoots?.[0]?.children?.[0];
+    assert.equal(el?.nodeName, 'DIV');
+    return el.backendNodeId;
+  };
+  const chrome = await t.chrome.send('DOM.getBoxModel', { backendNodeId: await id(t.chrome) });
+  const ours = await t.ours.send('DOM.getBoxModel', { backendNodeId: await id(t.ours) });
+  for (const box of ['content', 'padding', 'border', 'margin'] as const) close(ours.model[box], chrome.model[box], box);
+  const cq = await t.chrome.send('DOM.getContentQuads', { backendNodeId: await id(t.chrome) });
+  const oq = await t.ours.send('DOM.getContentQuads', { backendNodeId: await id(t.ours) });
+  assert.equal(oq.quads.length, cq.quads.length);
+  oq.quads.forEach((q, i) => close(q, cq.quads[i] ?? [], 'quad'));
+});
 
 test('getBoxModel matches Chrome under a positioned, transformed body', async () => {
   await t.page.evaluate(() => {

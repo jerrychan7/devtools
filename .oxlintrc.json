@@ -19,7 +19,8 @@
     "packages/devtools-frontend/src/**",
     "experiments/**",
     "tests/**/assets/**",
-    "packages/*/test-support/assets/**"
+    "packages/*/test-support/assets/**",
+    "packages/devtools-anywhere/src/cdp-agent/domains/overlay/inspector-overlay/main.js"
   ],
   "overrides": [
     {

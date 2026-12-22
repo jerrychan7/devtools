@@ -247,8 +247,9 @@ fs.copyFileSync(
 
 if (!args.has('--copy-only')) {
   run('gn', ['gen', out, '--args=is_debug=false']);
-  // Only what the release files need: building everything would build upstream's tests too.
-  run('autoninja', ['-C', out, 'generate_devtools_grd']);
+  // Only what the release files need, and the overlay drawing code devtools-anywhere copies below:
+  // building everything would build upstream's tests too.
+  run('autoninja', ['-C', out, 'generate_devtools_grd', 'inspector_overlay:build_inspector_overlay']);
 }
 
 // The release files (the ones Chrome ships, listed in devtools_resources.grd) serve every
@@ -338,6 +339,13 @@ for (const name of fs.readdirSync(path.join(gen, LOCALES)).filter(f => f.endsWit
 fs.writeFileSync(path.join(localesDist, 'REVISION'), revision + '\n');
 
 fs.writeFileSync(path.join(release, 'REVISION'), revision + '\n');
+
+// Chrome's overlay drawing code (inspector_overlay, built along with the release files), which
+// devtools-anywhere runs in the page to draw its overlays: copied unchanged next to the code that
+// loads it, and committed, so that devtools-anywhere builds without the frontend.
+const overlay = path.join(pkg, '../devtools-anywhere/src/cdp-agent/domains/overlay/inspector-overlay');
+fs.copyFileSync(path.join(out, 'resources/inspector_overlay/main.js'), path.join(overlay, 'main.js'));
+fs.writeFileSync(path.join(overlay, 'REVISION'), revision + '\n');
 // Which third_party libraries end up in dist/, for scripts/third-party-licenses.ts. Next to
 // dist/ rather than in it: it is not part of the package.
 const thirdParty = await bundle(release, dist);

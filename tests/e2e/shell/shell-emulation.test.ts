@@ -94,7 +94,7 @@ async function pageSize(expected: string) {
 
 test("in shell mode, the page's other clients set and clear its size as in Chrome", async () => {
   assert.ok(env);
-  await page.goto(env.baseUrl + '/tests/e2e/pages/shell-page.html');
+  await page.goto(env.baseUrl + '/tests/e2e/pages/shell/shell-page.html');
   await frontendRequest(page, { type: 'keep-open', keep: true });
   await page.waitForFunction(() => {
     const view = document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow;

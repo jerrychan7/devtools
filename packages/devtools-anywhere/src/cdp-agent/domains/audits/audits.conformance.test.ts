@@ -57,11 +57,33 @@ const VOLATILE_DETAILS = (issues: unknown[]) =>
     )
   );
 
+let markers = 0;
+let markerPage: TestPage | undefined;
+
+/**
+ * Makes a new Content Security Policy violation in the page (its policy blocks other origins'
+ * images from the first CSP test on) and waits for both sides to report it: whatever was due
+ * before it has come by then.
+ */
+async function marker() {
+  assert.ok(markerPage);
+  const t = markerPage;
+  const url = `https://example.com/marker-${++markers}.png`;
+  await t.page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<img src="${url}">')`);
+  for (const side of [t.chrome, t.ours]) {
+    await until(async () => {
+      const issues = (await side.events('Audits.issueAdded')).map(e => e.issue);
+      return issues.some(i => i.details.contentSecurityPolicyIssueDetails?.blockedURL === url) ? true : undefined;
+    }, url);
+  }
+}
+
 describe('Audits', () => {
   let t: TestPage;
   before(async () => {
     assert.ok(env);
     t = await openPage(env, ['Audits.issueAdded']);
+    markerPage = t;
     await t.chrome.send('Audits.enable');
     await t.ours.send('Audits.enable');
   });
@@ -78,10 +100,22 @@ describe('Audits', () => {
         <label data-k="byname" for="q">z</label>
         <label data-k="nested">n<input name="n"></label>
       </form>\`)`);
-    const chrome = await issuesOf(t.chrome, 'GenericIssue', 7);
-    await new Promise(r => setTimeout(r, 300));
-    const ours = await issuesOf(t.ours, 'GenericIssue', 7);
-    assert.deepEqual(diffSubset(VOLATILE_DETAILS(ours), VOLATILE_DETAILS(chrome)), []);
+    // Chrome reports each of the 8 once per scan of the page, in batches: wait for all 8 on both
+    // sides, as distinct issues, rather than for a count that a partial batch can reach.
+    const distinct = async (side: Side) => {
+      const all = VOLATILE_DETAILS(await issuesOf(side, 'GenericIssue', 8)) as unknown[];
+      return [...new Map(all.map(issue => [JSON.stringify(issue), issue])).values()];
+    };
+    const chrome = await until(
+      async () => ((await distinct(t.chrome)).length >= 8 ? distinct(t.chrome) : undefined),
+      '8 distinct form issues in Chrome'
+    );
+    const ours = await until(
+      async () => ((await distinct(t.ours)).length >= 8 ? distinct(t.ours) : undefined),
+      '8 distinct form issues'
+    );
+    assert.equal(ours.length, chrome.length);
+    assert.deepEqual(diffSubset(ours, chrome), []);
   });
 
   test('deprecations match Chrome, but for where the API was called', async () => {
@@ -120,6 +154,105 @@ describe('Audits', () => {
     const [chrome] = await issuesOf(t.chrome, 'ContentSecurityPolicyIssue', 1);
     const [ours] = await issuesOf(t.ours, 'ContentSecurityPolicyIssue', 1);
     assert.deepEqual(diffSubset(VOLATILE_DETAILS([ours]), VOLATILE_DETAILS([chrome])), []);
+  });
+
+  test('a same-origin iframe has its own violations and deprecations, as in Chrome', async () => {
+    await t.page.evaluate(`new Promise(resolve => {
+      const frame = document.createElement('iframe');
+      frame.srcdoc = '<meta http-equiv="Content-Security-Policy" content="img-src \\'none\\'"><img src="https://example.com/y.png"><script>webkitCancelAnimationFrame(0)<\\/script>';
+      frame.onload = resolve;
+      document.body.append(frame);
+    })`);
+    const chrome = await issuesOf(t.chrome, 'ContentSecurityPolicyIssue', 2);
+    const ours = await issuesOf(t.ours, 'ContentSecurityPolicyIssue', 2);
+    assert.deepEqual(diffSubset(VOLATILE_DETAILS(ours), VOLATILE_DETAILS(chrome)), []);
+    // The deprecation names the iframe, not the page.
+    const frameIdOf = async (side: Side) => {
+      const { frameTree } = await side.send('Page.getFrameTree');
+      return frameTree.childFrames?.at(-1)?.frame.id;
+    };
+    const deprecated = async (side: Side) =>
+      (await issuesOf(side, 'DeprecationIssue', 2)).map(i => i.details.deprecationIssueDetails?.affectedFrame?.frameId);
+    for (const side of [t.chrome, t.ours]) {
+      const id = await frameIdOf(side);
+      assert.ok(id);
+      assert.ok((await deprecated(side)).includes(id), side === t.chrome ? 'chrome' : 'ours');
+    }
+  });
+
+  test('a violation repeated after the parse-time one of an iframe is reported again, as in Chrome', async () => {
+    const BLOCKED = 'https://example.com/again.png';
+    await t.page.evaluate(`new Promise(resolve => {
+      const frame = document.createElement('iframe');
+      frame.srcdoc = '<meta http-equiv="Content-Security-Policy" content="img-src \\'none\\'"><img src="${BLOCKED}">';
+      frame.onload = () => {
+        frame.contentDocument.body.insertAdjacentHTML('beforeend', '<img src="${BLOCKED}">');
+        resolve();
+      };
+      document.body.append(frame);
+    })`);
+    await marker();
+    const again = async (side: Side) =>
+      (await side.events('Audits.issueAdded')).filter(
+        e => e.issue.details.contentSecurityPolicyIssueDetails?.blockedURL === BLOCKED
+      ).length;
+    // Chrome's count depends on how often the image is requested; the later one is in it.
+    assert.ok((await again(t.chrome)) > 1);
+    assert.equal(await again(t.ours), await again(t.chrome));
+  });
+
+  test("an inline violation in a new iframe's document is reported once, with its node", async () => {
+    // Its report is kept at once, its event fired later in the task. The agent finds the document
+    // as the page reads it, before both: this does not reach the case of a document found in
+    // between, which takes the report and must not add the event too.
+    // From a script of the page's, without a URL: Chrome gives no location then.
+    const GAP = `
+      const frame = document.createElement('iframe');
+      document.body.append(frame);
+      const doc = frame.contentDocument;
+      doc.head.insertAdjacentHTML('beforeend', '<meta http-equiv="Content-Security-Policy" content="script-src \\'none\\'">');
+      const script = doc.createElement('script');
+      script.dataset.k = 'gap';
+      script.textContent = 'void 0';
+      doc.body.append(script);
+    `;
+    await t.page.evaluate(`(() => {
+      const script = document.createElement('script');
+      script.textContent = ${JSON.stringify(GAP)};
+      document.body.append(script);
+    })()`);
+    await marker();
+    const gap = async (side: Side) => {
+      const issues = (await side.events('Audits.issueAdded'))
+        .map(e => e.issue.details.contentSecurityPolicyIssueDetails)
+        .filter(d => d?.violatedDirective === 'script-src-elem' || d?.violatedDirective === 'script-src');
+      // Whether it names the script: our DOM's node of an iframe's is not resolved the same.
+      return issues.map(d => ({ ...d, violatingNodeId: typeof d?.violatingNodeId === 'number' }));
+    };
+    const chrome = await gap(t.chrome);
+    assert.equal(chrome.length, 1);
+    assert.deepEqual(diffSubset(await gap(t.ours), chrome), []);
+  });
+
+  test('synchronous XHR is a deprecation at its script, once per page, as in Chrome', async () => {
+    const SYNC_XHR = "const x = new XMLHttpRequest(); x.open('GET', location.href, false); x.send();";
+    await t.page.evaluate(`new Promise(resolve => {
+      const script = document.createElement('script');
+      script.textContent = ${JSON.stringify(SYNC_XHR)};
+      document.body.append(script);
+      // Chrome reports a deprecation once per page: the iframe's adds nothing.
+      const frame = document.createElement('iframe');
+      frame.srcdoc = '<script>' + ${JSON.stringify(SYNC_XHR)} + '<\\/script>';
+      frame.onload = resolve;
+      document.body.append(frame);
+    })`);
+    const TYPE = 'XMLHttpRequestSynchronousInNonWorkerOutsideBeforeUnload';
+    const of = async (side: Side) =>
+      (await issuesOf(side, 'DeprecationIssue', 1)).filter(i => i.details.deprecationIssueDetails?.type === TYPE);
+    await until(async () => ((await of(t.chrome)).length ? true : undefined), 'Chrome sync XHR');
+    await until(async () => ((await of(t.ours)).length ? true : undefined), 'our sync XHR');
+    await marker();
+    assert.deepEqual(diffSubset(VOLATILE_DETAILS(await of(t.ours)), VOLATILE_DETAILS(await of(t.chrome))), []);
   });
 
   test('issues found before enabling are sent on enable', async () => {

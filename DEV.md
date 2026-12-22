@@ -12,7 +12,7 @@ How to set up a development environment, work on the packages with live rebuilds
 |---|---|---|
 | Node.js | 22.18+ | The build scripts are TypeScript run directly by Node (type stripping). `.nvmrc` pins the version: `nvm use` |
 | pnpm | as in `packageManager` | `corepack enable` installs the right version |
-| Google Chrome | recent | Used by the tests (Puppeteer). The tests look for it at `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`; elsewhere (Linux, Windows, another location), set `CHROME_PATH` to its executable |
+| Google Chrome | the version in `packages/devtools-frontend/package.json` (`chrome`) | Used by the tests (Puppeteer). Without `CHROME_PATH`, the tests take Chrome for Testing of that version from `~/.cache/chrome-for-testing`, as CI does (install it with `pnpm dlx @puppeteer/browsers@2 install chrome@<version> --path ~/.cache/chrome-for-testing`), else the installed Google Chrome at `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`, whose results may differ from CI's. Set `CHROME_PATH` to use another executable |
 | Git | any | |
 
 `engine-strict` is on: `pnpm install` refuses to run on an older Node.
@@ -62,7 +62,7 @@ pnpm playground   # http://localhost:8788/playground/
 
 `pnpm dev` runs esbuild in watch mode for `devtools-anywhere`, `vite-plugin` and `remote-server`. There is no hot reload: refresh the page to load the new build. Type declarations are only emitted by `pnpm build`.
 
-The playground server serves the repository root, so any page in it can be opened, for example `/tests/e2e/pages/real-frontend.html`. Every request accepts `?delay=<ms>`, and `/api/echo` returns the request as JSON; `/ws/echo` is a WebSocket that sends every message back.
+The playground server serves the repository root, so any page in it can be opened, for example `/tests/e2e/pages/inspect/real-frontend.html`. Every request accepts `?delay=<ms>`, and `/api/echo` returns the request as JSON; `/ws/echo` is a WebSocket that sends every message back.
 
 For remote debugging, also run `pnpm remote` (a remote server at http://localhost:8790/, local only and without a token) and open `/playground/remote.html`: it appears in the server's target list, from which DevTools inspects it.
 
@@ -79,7 +79,7 @@ packages/
       core/           state shared across domains: remote objects, node ids, DOM observer, stylesheets
       domains/        one directory per domain: runtime/, network/, dom/, css/, overlay/, storage/, ...,
                       with its conformance tests
-    test-support/     conformance harness, fixture page and assets
+    test-support/     conformance harness, fixture pages (frames/, oopif/) and assets
   vite-plugin/    zero-config injection
   remote-server/  remote debugging: relay between a page and DevTools elsewhere, target list, CLI
   relay-core/     internal, never published: the relay logic shell mode and remote-server share (reloads,
@@ -90,6 +90,7 @@ tests/            tests that span packages
 playground/       pages and server for development
 docs/             usage guide, limitations, design and the README's screenshots
 experiments/      validation records
+work/             cards for work in progress, deleted when done (work/README.md)
 ```
 
 ### Where things are
@@ -141,7 +142,7 @@ pnpm typecheck                                # builds, then checks packages, bu
 
 A test sits next to what it tests, as `<name>.test.ts`; only tests that span packages are under `tests/`.
 - `*.conformance.test.ts` (next to the CDP agent's domains): the same page is inspected through real Chrome's CDP and through ours, and the outputs are compared. When implementing or changing a CDP method, add a test here: real Chrome is the reference, not the protocol documentation. They load the built bundles, as pages do.
-- `tests/e2e/`: the connection layer, shell mode, zero-config setup, the Vite plugin and the real frontend. The pages they open are in `pages/` (their scripts and styles in `pages/assets/`), the stand-in frontends in `frontends/`.
+- `tests/e2e/`: the connection layer, shell mode, zero-config setup, the Vite plugin and the real frontend. The pages they open are in `pages/`, by concern: `probe/` (probe placement and options), `shell/` (shell mode) and `inspect/` (the real frontend, remote and element pages); their scripts and styles are in `pages/assets/`, the stand-in frontends in `frontends/`.
 
 A test that needs the bundle's internals loads `packages/devtools-anywhere/dist-test/` instead of `dist/`: `build.ts` builds the two scripts there a second time (not published) with `DEVTOOLS_ANYWHERE_TEST` set, and only that build exposes them as `window.__devtoolsAnywhereTest` (`iife.ts`; its type is in `tests/globals.d.ts`). Add a test-only hook there, behind `DEVTOOLS_ANYWHERE_TEST`, never to the published bundle or its API.
 

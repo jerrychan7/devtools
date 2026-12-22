@@ -261,11 +261,15 @@ async function overlay(side: Side) {
     { nodeId, highlightConfig: { contentColor: { r: 1, g: 2, b: 3, a: 0.5 } } },
     side.child
   );
-  // Ours draws it in the iframe's page (Chrome's overlay is not in the page): the content box, fourth.
+  // Ours draws it in the iframe's page (Chrome's overlay is not in the page): the content box, the
+  // first path of its drawHighlight call, once inspector-overlay.js has loaded.
   const drawnAt = await evaluate(
     side,
-    `(() => { const r = document.querySelectorAll('[data-devtools-anywhere="overlay"] > div')[3]?.getBoundingClientRect();
-      return r && [r.left, r.top, r.right, r.bottom].map(Math.round); })()`,
+    `(async () => {
+      const content = () => window.__devtoolsAnywhereTest?.overlay.drawnCalls().find(c => c[0] === 'drawHighlight')?.[1]?.paths?.[0]?.path;
+      for (let i = 0; i < 100 && !content(); i++) await new Promise(r => setTimeout(r, 50));
+      const q = content()?.filter(v => typeof v === 'number');
+      return q && [q[0], q[1], q[4], q[5]].map(Math.round); })()`,
     side.child
   );
   // Inspect mode on both targets, as the frontend sets it: the node under the mouse is the iframe's.
@@ -291,7 +295,8 @@ async function overlay(side: Side) {
     const session = e.sessionId === '' ? 'root' : e.sessionId === side.child ? 'child' : e.sessionId;
     inspected.push([session, e.method, await nameOf(e.params, e.sessionId)]);
   }
-  for (const sessionId of ['', side.child]) await side.send('Overlay.setInspectMode', { mode: 'none' }, sessionId);
+  for (const sessionId of ['', side.child])
+    await side.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} }, sessionId);
   return { found, box, highlight, inspected, page: await take(side), drawnAt };
 }
 
@@ -351,4 +356,163 @@ test('ours: a touch that starts over a cross-origin iframe stays with its page t
     ]
   );
   assert.equal(touches[0][1], 'target');
+});
+
+// A cross-origin <object> or <embed> is a frame like an iframe in Chrome: a press over it gives
+// its frame the focus too, so that the field pressed in it takes the keys typed next.
+for (const owner of ['object', 'embed'] as const) {
+  test(`ours: mouse and keys over a cross-origin ${owner} go to its page as in Chrome`, async () => {
+    const expected = await run(e => chromeSide(e, { owner }), drive);
+    const actual = await run(e => oursSide(e, { owner }), drive);
+    assert.deepEqual(actual, expected);
+    assert.deepEqual(expected['focus'], ['child', 'field']);
+    assert.equal(expected['typed'], 'abc');
+  });
+}
+
+/** Presses the field in the frame and types: where the focus is, and what the field got. */
+async function pressAndType(side: Side) {
+  await setUp(side);
+  const rect = async (expression: string, sessionId = '') =>
+    JSON.parse(String(await evaluate(side, `JSON.stringify(${expression}.getBoundingClientRect())`, sessionId)));
+  const frame = await rect("document.getElementById('child')");
+  const field = await rect("document.getElementById('field')", side.child);
+  const x = Math.round(frame.left + field.left + 5);
+  const y = Math.round(frame.top + field.top + 5);
+  const left = { button: 'left', clickCount: 1 };
+  await mouse(side, 'mousePressed', x, y, left);
+  await mouse(side, 'mouseReleased', x, y, left);
+  const focus = [
+    await evaluate(side, 'document.activeElement.id'),
+    await evaluate(side, 'document.activeElement.id', side.child),
+    await evaluate(side, 'document.hasFocus()', side.child),
+  ];
+  assert.equal(typeof (await side.send('Input.insertText', { text: 'abc' })), 'object');
+  return { focus, typed: await evaluate(side, "document.getElementById('field').value", side.child) };
+}
+
+test('ours: a press in a cross-origin <frame> of a frameset focuses its field, which takes the keys, as in Chrome', async () => {
+  const expected = await run(e => chromeSide(e, { owner: 'frame' }), pressAndType);
+  const actual = await run(e => oursSide(e, { owner: 'frame' }), pressAndType);
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(expected, { focus: ['child', 'field', true], typed: 'abc' });
+});
+
+/**
+ * A tap in the iframe, then a mouse move over the parent: a real tap in Chrome, one emulated from
+ * the mouse in ours, as the screencast sends it; what each page got of the tap and of the move.
+ */
+async function tapIn(side: Side, chrome: boolean) {
+  await setUp(side);
+  const { parent, target } = await places(side);
+  await mouse(side, 'mouseMoved', parent.left + 5, parent.top + 5);
+  await take(side);
+  if (chrome) {
+    await side.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    await side.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: target.x, y: target.y }] });
+    await side.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await side.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  } else {
+    // Both, as the frontend switches touch on.
+    await side.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
+    for (const type of ['mousePressed', 'mouseReleased'])
+      await side.send('Input.dispatchMouseEvent', { type, x: target.x, y: target.y, button: 'left', clickCount: 1 });
+    await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+    await side.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  }
+  await drawn(side);
+  const tapped = await take(side);
+  await mouse(side, 'mouseMoved', parent.left + 6, parent.top + 6);
+  return { tapped, after: await take(side) };
+}
+
+test("ours: switching touch on for a tap in a cross-origin iframe starts the parent's mouse hover over, as in Chrome", async () => {
+  const expected = await run(chromeSide, side => tapIn(side, true));
+  const actual = await run(oursSide, side => tapIn(side, false));
+  assert.deepEqual(actual, expected);
+  // As measured: the parent's element under the mouse gets a mouseover again, from nothing.
+  assert.deepEqual(get(expected.after, 'root'), [['mouseover', 'parent', null, 6, 22]]);
+});
+
+/**
+ * A tap that starts in the parent, 4px above the iframe, and is lifted 4px into it (`into`), or the
+ * other way; then a mouse move over the parent. A real touch in Chrome, one emulated from the mouse
+ * in ours.
+ */
+async function tapAcross(side: Side, chrome: boolean, into: boolean) {
+  await setUp(side);
+  const frame = JSON.parse(
+    String(await evaluate(side, "JSON.stringify(document.getElementById('child').getBoundingClientRect())"))
+  );
+  const [from, to] = into ? [-4, 4] : [4, -4];
+  const x = 50;
+  const y = Math.round(frame.top);
+  await mouse(side, 'mouseMoved', 300, 20);
+  await take(side);
+  await side.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  if (chrome) {
+    await side.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: y + from }] });
+    await side.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + to }] });
+    await side.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } else {
+    await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: true, configuration: 'mobile' });
+    const left = { button: 'left' as const, clickCount: 1 };
+    await side.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y: y + from, ...left });
+    await side.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y: y + to, button: 'left', buttons: 1 });
+    await side.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y: y + to, ...left });
+    await side.send('Emulation.setEmitTouchEventsForMouse', { enabled: false });
+  }
+  await side.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await drawn(side);
+  const tapped = await take(side);
+  await mouse(side, 'mouseMoved', 300, 22);
+  return { tapped, after: await take(side) };
+}
+
+// Measured in Chrome 159: the tap's mouse events go where the touch is lifted, as the touch's own
+// events stay with where it started: lifted over the iframe, to its element in the parent, which the
+// mouse then leaves; lifted out of it, into the iframe's page (in its viewport).
+test('ours: a tap started next to a cross-origin iframe and lifted across its edge, as in Chrome', async () => {
+  for (const into of [true, false]) {
+    const expected = await run(chromeSide, side => tapAcross(side, true, into));
+    const actual = await run(oursSide, side => tapAcross(side, false, into));
+    // Lifted out of the iframe's viewport, where in it the tap's mouse events go follows Chrome's
+    // gesture detection (work/final-review/input/review-input.md): their y left out.
+    const where = (r: typeof expected) =>
+      into ? r : JSON.parse(JSON.stringify(r).replace(/("(?:mouse\w+|click)","html",null,-?\d+,)-?\d+/g, '$1"y"'));
+    assert.deepEqual(where(actual), where(expected));
+  }
+});
+
+/**
+ * The iframe's page changing under a still mouse: while the mouse is over it, and once it has left
+ * for the parent (whose page the iframe's is not told of).
+ */
+async function changes(side: Side) {
+  await setUp(side);
+  const { parent, target } = await places(side);
+  const steps: Record<string, unknown> = {};
+  const push = (margin: string) =>
+    evaluate(side, `document.getElementById('target').style.marginTop = '${margin}'`, side.child);
+  await mouse(side, 'mouseMoved', target.x, target.y);
+  await take(side);
+  await push('200px');
+  await drawn(side);
+  steps['moved away in the iframe'] = await take(side);
+  await push('');
+  await drawn(side);
+  steps['moved back in the iframe'] = await take(side);
+  await mouse(side, 'mouseMoved', parent.left + 5, parent.top + 5);
+  await take(side);
+  await push('200px');
+  await drawn(side);
+  steps['moved away in the iframe, the mouse out of it'] = await take(side);
+  return steps;
+}
+
+test('ours: the hover in a cross-origin iframe follows its page changing under a still mouse, as in Chrome', async () => {
+  const expected = await run(chromeSide, changes);
+  assert.deepEqual(await run(oursSide, changes), expected);
+  assert.notDeepEqual(get(expected['moved away in the iframe'], 'child'), []);
 });

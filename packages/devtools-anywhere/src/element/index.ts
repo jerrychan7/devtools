@@ -14,9 +14,11 @@ import {
   SHELL_MODE_KEY,
   storeShellConfig,
   storeShellOpen,
+  tabId,
   type CdpSession,
   type ParentLink,
   type AccessibilityLoader,
+  type InspectorOverlayLoader,
   type SnapdomLoader,
 } from '../cdp-agent';
 import { connectFrontend, emulateInShell, relayShell } from '../connection';
@@ -57,6 +59,7 @@ import {
   PROBE_SCRIPT,
   SNAPDOM_SCRIPT,
   ACCESSIBILITY_SCRIPT,
+  INSPECTOR_OVERLAY_SCRIPT,
   REQUEST_KEY,
   type DockSide,
   type FrontendNotice,
@@ -73,6 +76,7 @@ export function setBundleUrl(url: string) {
   bundleUrl = url;
   loadSnapdom = () => import(/* @vite-ignore */ new URL(SNAPDOM_SCRIPT, url).href);
   loadAccessibility = () => import(/* @vite-ignore */ new URL(ACCESSIBILITY_SCRIPT, url).href);
+  loadInspectorOverlay = () => import(/* @vite-ignore */ new URL(INSPECTOR_OVERLAY_SCRIPT, url).href);
 }
 
 /**
@@ -85,12 +89,28 @@ let loadSnapdom: SnapdomLoader = () => Promise.reject(new Error('snapDOM: the bu
 let loadAccessibility: AccessibilityLoader = () =>
   Promise.reject(new Error('accessibility.js: the bundle URL is not known'));
 
+/** Chrome's overlay drawing code, loaded like snapDOM: the copy next to the bundle (inspector-overlay.js). */
+let loadInspectorOverlay: InspectorOverlayLoader = () =>
+  Promise.reject(new Error('inspector-overlay.js: the bundle URL is not known'));
+
+/**
+ * The overlay's drawing code, for sessions made through the API, which may give their own loaders
+ * but have no reason to give this one.
+ */
+export const drawingLoader: InspectorOverlayLoader = () => loadInspectorOverlay();
+
 /**
  * The CDP session of a page, with the screencast's renderer and the accessibility tree, and in
  * shell mode the shell's device metrics.
  */
 export const createPageSession = () =>
-  emulateInShell(createCdpSession({ loadSnapdom: () => loadSnapdom(), loadAccessibility: () => loadAccessibility() }));
+  emulateInShell(
+    createCdpSession({
+      loadSnapdom: () => loadSnapdom(),
+      loadAccessibility: () => loadAccessibility(),
+      loadInspectorOverlay: drawingLoader,
+    })
+  );
 
 /**
  * Whether the browser has the top layer for popovers. There the toggler and the panel are above
@@ -421,7 +441,8 @@ export class DevtoolsAnywhereElement extends HTMLElement {
    * forgot it, and connectedCallback does not run again, so the handshake is made again.
    */
   private onShellPageshow = (event: PageTransitionEvent) => {
-    if (event.persisted) navigator.serviceWorker?.controller?.postMessage({ type: SHELL_HANDSHAKE });
+    if (event.persisted)
+      navigator.serviceWorker?.controller?.postMessage({ type: SHELL_HANDSHAKE, tab: tabId(), restored: true });
   };
 
   /**
@@ -481,7 +502,7 @@ export class DevtoolsAnywhereElement extends HTMLElement {
     window.addEventListener('pageshow', this.onShellPageshow);
     // A worker already active controls this shell: tell it right away, before the page frame
     // navigates, instead of after register() and ready.
-    navigator.serviceWorker.controller?.postMessage({ type: SHELL_HANDSHAKE });
+    navigator.serviceWorker.controller?.postMessage({ type: SHELL_HANDSHAKE, tab: tabId() });
     const url = new URL(config.serviceWorker);
     url.searchParams.set('probe', new URL(PROBE_SCRIPT, config.bundle).href);
     // Marks the worker as the shell's (see probe.ts), which unregisters a leftover one.
@@ -490,7 +511,7 @@ export class DevtoolsAnywhereElement extends HTMLElement {
       await navigator.serviceWorker.register(url.href, { scope: '/' });
       // Tells the worker this window is a shell: it only touches requests while one is open.
       const registration = await navigator.serviceWorker.ready;
-      registration.active?.postMessage({ type: SHELL_HANDSHAKE });
+      registration.active?.postMessage({ type: SHELL_HANDSHAKE, tab: tabId() });
     } catch (e) {
       // Not a secure context, or the scope is not allowed: shell mode works without it.
       console.warn('[devtools-anywhere] Service Worker not registered:', e);

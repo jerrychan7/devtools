@@ -40,6 +40,7 @@
 // another tab still uses it. The page's own workers are left alone.
 import {
   cdnFrontendUrl,
+  takeCopy,
   SHELL_KEY,
   SHELL_MODE_KEY,
   SHELL_PAGE_ID,
@@ -50,8 +51,11 @@ import {
   setShellScriptUrl,
   storeShellConfig,
 } from './cdp-agent/probe';
+import { hookWorkers } from './cdp-agent/probe/workers';
+import type { WorkerPolicy } from './cdp-agent/probe/worker-policy';
+import { WORKER_SCRIPT } from './cdp-agent/worker/protocol';
 import type { DevtoolsAnywhereApi } from './api';
-import { BUNDLE_SCRIPT, PROBE_SCRIPT } from './embedder';
+import { BUNDLE_SCRIPT, EARLY_SCRIPT, PROBE_SCRIPT } from './embedder';
 import type { ProbeScriptAttributes } from './probe-script';
 import { REWRITE_CACHE, SHELL_QUERY, SHELL_REMOTE } from './shell-messages';
 
@@ -84,6 +88,22 @@ const frameOrigins = attribute('data-frame-origins');
 // Only in an iframe: the top window has no parent to trust.
 const parentOrigins = window === top ? null : attribute('data-parent-origins');
 
+/** The page's policies, as the shell's Service Worker saw them (`data-worker-policy`), if it did. */
+const workerPolicy = (): WorkerPolicy | undefined => {
+  try {
+    const value: unknown = JSON.parse(attribute('data-worker-policy') ?? 'null');
+    if (typeof value !== 'object' || value === null) return undefined;
+    const csp: unknown = Reflect.get(value, 'csp');
+    const coep: unknown = Reflect.get(value, 'coep');
+    return {
+      csp: Array.isArray(csp) ? csp.map(String) : [],
+      coep: typeof coep === 'string' ? coep : null,
+    };
+  } catch {
+    return undefined;
+  }
+};
+
 /** Whether to enter shell mode by default; storage that throws counts as no. */
 const shellByDefault = () => {
   try {
@@ -114,10 +134,27 @@ if (bundle && frontend && window === top && !readShellConfig() && shellByDefault
 }
 
 const probe = installProbe();
+// The worker agent's script, which each worker is started from (its Resource Timing entry): not the page's request.
+if (bundle) probe.ownUrls.add(new URL(WORKER_SCRIPT, bundle).href);
 // The probe's own request is DevTools', not the page's: left out of the Network panel.
 if (script?.src) probe.ownUrls.add(script.src);
 /** Whether this is the shell's top window, its document replaced with the shell by installProbe(). */
 const shellTop = window === top && readShellConfig() !== null;
+// Emulation that Chrome keeps across reloads, copied by the agent: the early bundle, next to the
+// bundle and small, applies what scripts see of it, loaded here before the page's next script (the
+// agent takes it over once loaded: page-api/early.ts). Only while the document is being parsed. Were
+// the browser to block it (a cross-site script written on a slow network), the agent applies it later.
+// The copy is the page document's: the top window's, or in shell mode the page iframe's; out of the
+// page's sight from here (probe/early-copy.ts).
+if ((window === top && !shellTop) || shellPage) takeCopy(window, probe);
+try {
+  if (bundle && !shellTop && document.readyState === 'loading' && probe.emulation) {
+    const early = new URL(EARLY_SCRIPT, bundle).href;
+    probe.ownUrls.add(early);
+    // An href has no quote in it.
+    document.write(`<script src="${early}"></script>`);
+  }
+} catch {}
 
 /** Whether `event` is a SHELL_REMOTE message from `source`, of this origin, not made up by a script. */
 const isRemoteMessage = (event: MessageEvent, source: MessageEventSource | null): event is MessageEvent<object> =>
@@ -145,6 +182,9 @@ const isShellWorker = (scriptUrl: string | undefined) => {
   const params = new URL(scriptUrl).searchParams;
   return !!params.get('probe')?.endsWith(`/${PROBE_SCRIPT}`) && params.has('shell');
 };
+// Dedicated workers get an agent of their own, from next to the bundle (cdp-agent/probe/workers.ts).
+// The shell's Service Worker tells the policies of the page's response it saw (service-worker.ts).
+if (bundle && !probe.workers) probe.workers = hookWorkers(window, bundle, workerPolicy());
 /**
  * Asks the worker whether a shell (maybe in another tab) still uses it. No answer within a
  * second (an older or stuck worker) counts as no.

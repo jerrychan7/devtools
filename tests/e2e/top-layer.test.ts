@@ -14,7 +14,7 @@ setUpAndTearDown(
     env = await launch();
     page = await env.browser.newPage();
     await page.setViewport({ width: 1000, height: 800 });
-    await page.goto(env.baseUrl + '/tests/e2e/pages/zero-config.html');
+    await page.goto(env.baseUrl + '/tests/e2e/pages/probe/zero-config.html');
     await page.waitForFunction(() => {
       const panel = document.querySelector('devtools-anywhere')?.shadowRoot?.querySelector('.panel');
       return !!panel && getComputedStyle(panel).display !== 'none';

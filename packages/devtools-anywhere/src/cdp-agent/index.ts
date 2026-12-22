@@ -20,9 +20,12 @@ import { registerEmulation } from './domains/emulation/emulation';
 import { registerInput } from './domains/input/input';
 import { hookFrameNetwork } from './domains/network/frames';
 import { registerConditions } from './domains/network/conditions';
+import { registerWorkerConditions } from './domains/network/worker-conditions';
+import { registerServiceWorkerConditions } from './domains/network/sw-conditions';
 import { registerNetwork, setRequestIdPrefix } from './domains/network/network';
 import { registerReporting } from './domains/network/reporting';
 import { registerOverlay } from './domains/overlay/overlay';
+import type { InspectorOverlayLoader } from './domains/overlay/drawing';
 import { registerPage } from './domains/page/page';
 import { IsolatedWorlds } from './domains/runtime/worlds';
 import { registerRuntime } from './domains/runtime/runtime';
@@ -40,6 +43,7 @@ import type { Probe } from './probe/types';
 
 export { CdpError, CdpSession, END_SESSION_CALLS, type Handler } from './core/session';
 export { installProbe } from './probe';
+export { registerWorkerConditions } from './domains/network/worker-conditions';
 export { OWN_ATTRIBUTE, markOwn, markOwnPopover } from './core/nodes/nodes';
 export {
   SHELL_KEY,
@@ -52,6 +56,7 @@ export {
   setShellScriptUrl,
   storeShellConfig,
   storeShellOpen,
+  tabId,
 } from './probe/shell';
 export { isTrusted } from './probe/trust';
 export { FRAME_ID, LOADER_ID } from './core/context';
@@ -66,10 +71,11 @@ export {
   SCROLL_PARENT,
 } from './core/frames/child-targets';
 export { scrollFrameAreaIntoView } from './core/frames/geometry';
-export { frameOwners, ownerOfWindow, watchOwner } from './frame-owners';
+export { frameOwners, ownerOfWindow, unclaimedFrameWindows, watchOwner } from './frame-owners';
 export { mergedFrames, type MergedFrames, type RouteTable } from './core/frames/merged-frames';
 export { currentMediaRewrite, onMediaRewriteChange } from './domains/emulation/rewrite/rewrite';
 export { injectOwnStyle, scanElements } from './domains/emulation/inject/inject';
+export { applyEarly } from './domains/emulation/page-api/early';
 
 /**
  * Puts the ids this page's agent makes from now on in namespace `ns` (core/frames/merged-frames.ts):
@@ -89,6 +95,8 @@ export function setIdNamespace(ns: number): void {
 }
 export type { SnapdomLoader } from './domains/page/render';
 export type { AccessibilityLoader } from './domains/accessibility/accessibility';
+export { drawnCalls, type InspectorOverlayLoader } from './domains/overlay/drawing';
+export { screenshotReady } from './domains/overlay/tool-input/screenshot-tool';
 
 /** @internal */
 export interface CdpSessionOptions {
@@ -103,6 +111,11 @@ export interface CdpSessionOptions {
    * domain's commands fail.
    */
   loadAccessibility?: AccessibilityLoader;
+  /**
+   * Loads inspector-overlay.js, Chrome's overlay drawing code, which draws the grid and flex
+   * overlays. Without it, they are not drawn.
+   */
+  loadInspectorOverlay?: InspectorOverlayLoader;
 }
 
 /** Whether the probe hooks the iframes the page's frame registry finds. */
@@ -123,8 +136,13 @@ function hookFrames(probe: Probe) {
   probe.onShadowRoot(root => frames.watchShadowRoot(root));
   const hook = (frame: Frame) => {
     if (frame === frames.top) return;
-    probe.hookWindow(realmOf(frame.document));
-    hookFrameNetwork(probe, frames, frame);
+    // One frame that cannot be hooked does not keep the others from it.
+    try {
+      probe.hookWindow(realmOf(frame.document));
+      hookFrameNetwork(probe, frames, frame);
+      // Its dedicated workers, targets of the page's, of this frame (domains/target/workers.ts).
+      probe.workers?.hookWindow(realmOf(frame.document), () => frame.id);
+    } catch {}
   };
   frames.onChange(({ type, frame }) => {
     if (type !== 'detached') hook(frame);
@@ -180,13 +198,15 @@ export function createCdpSession(options: CdpSessionOptions = {}): CdpSession {
   registerRuntime(ctx);
   registerNetwork(ctx);
   registerConditions(ctx.session, probe);
+  registerWorkerConditions(probe);
+  registerServiceWorkerConditions(probe);
   registerReporting(ctx.session);
   registerPage(ctx);
   registerDom(ctx);
-  registerOverlay(ctx);
+  registerOverlay(ctx, options.loadInspectorOverlay, options.loadAccessibility);
   registerCss(ctx);
   registerStorage(ctx);
-  registerServiceWorker(ctx.session);
+  registerServiceWorker(ctx);
   registerDomDebugger(ctx);
   registerDebugger(ctx);
   const render = options.loadSnapdom && createRender(options.loadSnapdom);

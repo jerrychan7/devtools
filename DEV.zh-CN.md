@@ -12,7 +12,7 @@
 |---|---|---|
 | Node.js | 22.18 及以上 | 构建脚本是 TypeScript，由 Node 直接运行（类型擦除）。`.nvmrc` 固定了版本：`nvm use` |
 | pnpm | 与 `packageManager` 一致 | `corepack enable` 会安装对应版本 |
-| Google Chrome | 较新版本 | 测试（Puppeteer）要用。测试默认在 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` 找它；在其他位置（Linux、Windows 或别的路径）时，把 `CHROME_PATH` 设为它的可执行文件 |
+| Google Chrome | `packages/devtools-frontend/package.json` 里 `chrome` 的版本 | 测试（Puppeteer）要用。没设 `CHROME_PATH` 时，测试和 CI 一样从 `~/.cache/chrome-for-testing` 取该版本的 Chrome for Testing（安装：`pnpm dlx @puppeteer/browsers@2 install chrome@<版本> --path ~/.cache/chrome-for-testing`）；找不到时用已安装的 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`，结果可能与 CI 不同。要用别的可执行文件，把 `CHROME_PATH` 设为它 |
 | Git | 任意 | |
 
 开启了 `engine-strict`：Node 版本过低时 `pnpm install` 会直接拒绝。
@@ -62,7 +62,7 @@ pnpm playground   # http://localhost:8788/playground/
 
 `pnpm dev` 以 watch 模式运行 `devtools-anywhere`、`vite-plugin` 和 `remote-server` 的 esbuild。没有热更新：刷新页面即可加载新的构建。类型声明只在 `pnpm build` 时生成。
 
-playground 的服务器以仓库根目录为根，所以仓库里任何页面都能打开，比如 `/tests/e2e/pages/real-frontend.html`。所有请求都支持 `?delay=<毫秒>`，`/api/echo` 会把请求原样以 JSON 返回，`/ws/echo` 是一个把每条消息原样发回的 WebSocket。
+playground 的服务器以仓库根目录为根，所以仓库里任何页面都能打开，比如 `/tests/e2e/pages/inspect/real-frontend.html`。所有请求都支持 `?delay=<毫秒>`，`/api/echo` 会把请求原样以 JSON 返回，`/ws/echo` 是一个把每条消息原样发回的 WebSocket。
 
 调试远程模式时，再运行 `pnpm remote`（在 http://localhost:8790/ 启动远程服务器，只监听本机、不要 token），然后打开 `/playground/remote.html`：它会出现在服务器的目标列表里，从那里打开 DevTools 调试它。
 
@@ -79,7 +79,7 @@ packages/
       core/           跨域共享的状态：远程对象、节点 id、DOM 变化监听、样式表
       domains/        每个域一个目录：runtime/、network/、dom/、css/、overlay/、storage/……
                       一致性测试放在所属域的目录里
-    test-support/     一致性测试的 harness、夹具页面和资源
+    test-support/     一致性测试的 harness、夹具页面（frames/、oopif/）和资源
   vite-plugin/    零配置注入
   remote-server/  远程调试：页面与另一处 DevTools 之间的中继、目标列表、命令行工具
   relay-core/     内部包、不发布：外壳模式与 remote-server 共用的中继逻辑（刷新、`enable` 重放、未答命令），
@@ -141,7 +141,7 @@ pnpm typecheck                                # 先构建，再检查所有包�
 
 测试放在被测代码旁边，命名为 `<名称>.test.ts`；只有跨包的测试放在 `tests/` 下。
 - `*.conformance.test.ts`（在 CDP agent 各个域的旁边）：同一个页面分别通过真实 Chrome 的 CDP 和我们的实现来检查，对比两边的输出。实现或修改 CDP 方法时请在这里加测试：以真实 Chrome 的行为为准，而不是协议文档。它们和页面一样加载构建产物。
-- `tests/e2e/`：连接层、外壳模式、零配置接入、Vite 插件和真实前端。测试打开的页面在 `pages/`（脚本与样式在 `pages/assets/`），替身前端在 `frontends/`。
+- `tests/e2e/`：连接层、外壳模式、零配置接入、Vite 插件和真实前端。测试打开的页面在 `pages/`，按关注点分为 `probe/`（探针放置与选项）、`shell/`（外壳模式）和 `inspect/`（真实前端、远程与元素页面），脚本与样式在 `pages/assets/`，替身前端在 `frontends/`。
 
 需要读取包内部状态的测试加载 `packages/devtools-anywhere/dist-test/` 而不是 `dist/`：`build.ts` 在那里把两个脚本再构建一遍（不发布），并设置 `DEVTOOLS_ANYWHERE_TEST`，只有这份构建会把内部状态暴露为 `window.__devtoolsAnywhereTest`（`iife.ts`；类型在 `tests/globals.d.ts`）。测试专用的钩子加在那里、放在 `DEVTOOLS_ANYWHERE_TEST` 之后，不要加进发布的包或其 API。
 

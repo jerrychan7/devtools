@@ -21,19 +21,18 @@ import {
 } from '../../core/nodes/history';
 import { sinkMutations } from '../../core/nodes/own-mutations';
 import { hasWritten, shownAttribute, shownCopy } from '../../core/nodes/written-attributes';
+import { containerFor, queryingDescendants } from '../../core/style/container-query';
 import {
   type FrameOwner,
   isDocument,
   isDocumentFragment,
-  documentOf,
   isDocumentType,
   isElement,
   isFrameOwner,
-  isHtmlElement,
   isMathMlElement,
   isNode,
-  isSvg,
   isSvgElement,
+  isHtmlElement,
   isText,
   realmOf,
   styleOf,
@@ -44,23 +43,10 @@ import { type Frame, type FrameChange, touchesFrames, walkFrameOwners } from '..
 import { childTargets, SCROLL_PARENT } from '../../core/frames/child-targets';
 import { attachShadowHook } from './attach-shadow';
 import { mergedDom, type SearchPart } from './merged';
-import {
-  type Box,
-  type Quad,
-  hasTransformedAncestor,
-  frameToTop,
-  hitTest,
-  isInlineBox,
-  lineContentBoxes,
-  localToViewport,
-  mapPoints,
-  mapQuad,
-  scrollIntoViewIfNeeded,
-  svgLayout,
-  svgRootLayout,
-  unmapRects,
-  untransformedBoxes,
-} from '../../core/frames/geometry';
+import { contentQuads, reportedBoxModel, textBoxModel } from './box-model';
+import { hitTest, scrollIntoViewIfNeeded } from '../../core/frames/geometry';
+
+export { boxModel, borderBoxToTop } from './box-model';
 
 type NodeRef = { nodeId?: number; backendNodeId?: number; objectId?: string };
 
@@ -91,161 +77,11 @@ function resolveContainer(ctx: Context, ref: NodeRef): ParentNode {
   return node;
 }
 
-const quad = (r: { left: number; top: number; right: number; bottom: number }) => [
-  r.left,
-  r.top,
-  r.right,
-  r.top,
-  r.right,
-  r.bottom,
-  r.left,
-  r.bottom,
-];
-
 /**
- * Viewport mapping of an element's untransformed border box, when it or an ancestor is transformed;
- * null for plain layouts, where the bounding rectangle is exact.
- */
-function transformedLayout(el: Element, rect: DOMRect): { m: DOMMatrix; width: number; height: number } | null {
-  if (isSvg(el, 'svg') && hasTransformedAncestor(el)) return svgRootLayout(el);
-  if (!isHtmlElement(el) || !hasTransformedAncestor(el)) return null;
-  const m = localToViewport(el);
-  if (!m || (m.is2D && m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1)) return null;
-  const width = el.offsetWidth;
-  const height = el.offsetHeight;
-  // Trust the mapping only if it lands where the browser put the element.
-  const xs: number[] = [];
-  const ys: number[] = [];
-  mapQuad(m, { left: 0, top: 0, right: width, bottom: height }).forEach((v, i) => (i % 2 ? ys : xs).push(v));
-  // The line boxes of an inline element can fall short of its bounds, when transformed.
-  const inline = styleOf(el).display === 'inline';
-  const near = (a: number, b: number, inside: number) => (inline ? (b - a) * inside >= -1 : Math.abs(a - b) <= 1);
-  const ok =
-    near(Math.min(...xs), rect.left, 1) &&
-    near(Math.max(...xs), rect.right, -1) &&
-    near(Math.min(...ys), rect.top, 1) &&
-    near(Math.max(...ys), rect.bottom, -1);
-  return ok ? { m, width, height } : null;
-}
-
-/**
- * Content, padding, border and margin boxes of an element, in the top viewport: transformed quads
- * like Chrome's, with the untransformed layout size as width and height. Like Chrome, those of a
- * node in an iframe are placed where the iframe shows it.
- */
-export function boxModel(el: Element): Protocol.DOM.BoxModel {
-  const model = boxModelInFrame(el);
-  const m = frameToTop(el.ownerDocument);
-  if (!m) return model;
-  const { content, padding, border, margin } = model;
-  return {
-    ...model,
-    content: mapPoints(m, content),
-    padding: mapPoints(m, padding),
-    border: mapPoints(m, border),
-    margin: mapPoints(m, margin),
-  };
-}
-
-/** {@link boxModel} in the viewport of the element's own document. */
-function boxModelInFrame(el: Element): Protocol.DOM.BoxModel {
-  const svg = svgLayout(el);
-  if (svg) {
-    const { quad: q, width, height } = svg;
-    return { content: q, padding: q, border: q, margin: q, width, height };
-  }
-  const rect = el.getBoundingClientRect();
-  const style = styleOf(el);
-  const px = (name: string) => parseFloat(style.getPropertyValue(name)) || 0;
-  const side = (prefix: string, suffix = '') => ({
-    top: px(`${prefix}-top${suffix}`),
-    right: px(`${prefix}-right${suffix}`),
-    bottom: px(`${prefix}-bottom${suffix}`),
-    left: px(`${prefix}-left${suffix}`),
-  });
-  const margin = side('margin');
-  const border = side('border', '-width');
-  const padding = side('padding');
-  const layout = transformedLayout(el, rect);
-  const borderBox = layout
-    ? { left: 0, top: 0, right: layout.width, bottom: layout.height }
-    : { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
-  const paddingBox = {
-    left: borderBox.left + border.left,
-    top: borderBox.top + border.top,
-    right: borderBox.right - border.right,
-    bottom: borderBox.bottom - border.bottom,
-  };
-  const contentBox = {
-    left: paddingBox.left + padding.left,
-    top: paddingBox.top + padding.top,
-    right: paddingBox.right - padding.right,
-    bottom: paddingBox.bottom - padding.bottom,
-  };
-  const marginBox = {
-    left: borderBox.left - margin.left,
-    top: borderBox.top - margin.top,
-    right: borderBox.right + margin.right,
-    bottom: borderBox.bottom + margin.bottom,
-  };
-  const toQuad = layout ? (b: Box) => mapQuad(layout.m, b) : quad;
-  return {
-    content: toQuad(contentBox),
-    padding: toQuad(paddingBox),
-    border: toQuad(borderBox),
-    margin: toQuad(marginBox),
-    width: layout ? layout.width : Math.round(rect.width),
-    height: layout ? layout.height : Math.round(rect.height),
-  };
-}
-
-/**
- * Quads of a node for DOM.getContentQuads, in the top viewport (through the iframes holding it):
- * an element's border box or line boxes, transformed when it is, or a text node's line boxes.
- */
-function contentQuads(node: Element | Text): Quad[] {
-  let quads: Quad[];
-  if (isText(node)) {
-    const range = documentOf(node).createRange();
-    range.selectNodeContents(node);
-    quads = Array.from(range.getClientRects()).map(quad);
-  } else quads = elementQuads(node);
-  const m = frameToTop(documentOf(node));
-  return m ? quads.map(q => mapPoints(m, q)) : quads;
-}
-
-/** Quads of an element in its document's viewport: its border box, or its line boxes; transformed when it is. */
-function elementQuads(el: Element): Quad[] {
-  const svg = svgLayout(el);
-  if (svg) return [svg.quad];
-  const rects = Array.from(el.getClientRects());
-  const inline = isInlineBox(el);
-  let boxes: Box[] = rects.map(r => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }));
-  let m: DOMMatrix | null = null;
-  if (rects.length === 1 && rects[0] && !inline) {
-    const layout = transformedLayout(el, rects[0]);
-    if (layout) {
-      m = layout.m;
-      boxes = [{ left: 0, top: 0, right: layout.width, bottom: layout.height }];
-    }
-  } else if (rects.length) {
-    const layout = transformedLayout(el, el.getBoundingClientRect());
-    // When the bounds do not tell the line boxes apart, they are measured untransformed.
-    const local = layout && (unmapRects(layout.m, rects) ?? (inline ? untransformedBoxes(el) : null));
-    if (layout && local) {
-      m = layout.m;
-      boxes = local;
-    }
-  }
-  if (inline) boxes = lineContentBoxes(el, boxes);
-  return boxes.map(b => (m ? mapQuad(m, b) : quad(b)));
-}
-
-/**
- * Nodes matched by DOM.performSearch, in the order Chrome collects them: tag names, attributes
- * and text (case-insensitively) in tree order, a shadow tree right after its host (`shadowRootOf`
- * also finds closed ones), then XPath and selector matches. Like Chrome, each step goes through
- * the documents of all frames, the top one first.
+ * Nodes matched by DOM.performSearch, in the order Chrome collects them: selector matches first,
+ * then tag names, attributes and text (case-insensitively) in tree order, a shadow tree right
+ * after its host (`shadowRootOf` also finds closed ones), then XPath matches. Like Chrome, each
+ * step goes through the documents of all frames, the top one first.
  */
 function searchNodes(
   documents: Document[],
@@ -254,6 +90,13 @@ function searchNodes(
   shadowRootOf: (host: Element) => ShadowRoot | null
 ): Node[] {
   const found = new Set<Node>();
+  for (const doc of documents) {
+    try {
+      nativeCall<NodeListOf<Element>>(doc, 'querySelectorAll', query).forEach(el => isVisible(el) && found.add(el));
+    } catch {
+      // Not a selector.
+    }
+  }
   const needle = query.toLowerCase().replace(/^<|>$/g, '');
   const walk = (root: Document | ShadowRoot) => {
     const walker = (isDocument(root) ? root : root.ownerDocument).createTreeWalker(
@@ -291,13 +134,6 @@ function searchNodes(
       }
     } catch {
       // Not an XPath expression.
-    }
-  }
-  for (const doc of documents) {
-    try {
-      nativeCall<NodeListOf<Element>>(doc, 'querySelectorAll', query).forEach(el => isVisible(el) && found.add(el));
-    } catch {
-      // Not a selector.
     }
   }
   return Array.from(found);
@@ -475,6 +311,20 @@ export function registerDom(ctx: Context) {
   }
   let stopFrames: (() => void) | null = null;
 
+  /**
+   * Sends a frame owner the client knows again when it holds a cross-origin frame and was sent
+   * without one, or the other way round: a cross-origin `<embed>` is only known to hold one once
+   * it links, or its windows can be told apart, which comes after its frame is made. Chrome sends
+   * the element again once its frame is made, its frame id without a document.
+   */
+  function resendCrossOrigin(owner: Element) {
+    if (!observer || !isFrameOwner(owner) || ctx.frames.ofOwner(owner)) return;
+    if (nodes.knownId(owner) === undefined || isCrossOrigin(owner) === nodes.sentAsCrossOrigin(owner)) return;
+    flushMutations();
+    resendFrameOwner(owner, true);
+  }
+  let stopLinks: (() => void) | null = null;
+
   /** Reports DOM changes for the parts of the tree the client has received. */
   function onMutations(records: MutationRecord[]) {
     // Iframes added or removed are registered now, so that they are sent with their frame.
@@ -592,6 +442,14 @@ export function registerDom(ctx: Context) {
     unsinkMutations = sinkMutations(observer, onMutations);
     observer.observe(ctx.frames.top.document, OBSERVE);
     stopFrames ??= ctx.frames.onChange(onFrameChange);
+    if (!stopLinks) {
+      const offChild = childTargets.onChild(link => resendCrossOrigin(link.owner));
+      const offGone = childTargets.onGone(link => resendCrossOrigin(link.owner));
+      stopLinks = () => {
+        offChild();
+        offGone();
+      };
+    }
     // A merged frame's document is its agent's: sent again when the frame links again (reloaded).
     merged.follow(owner => {
       flushMutations();
@@ -630,6 +488,8 @@ export function registerDom(ctx: Context) {
       unsinkMutations = null;
       stopFrames?.();
       stopFrames = null;
+      stopLinks?.();
+      stopLinks = null;
       changedFrames = null;
       attachShadow.unpatch();
       merged.unfollow();
@@ -681,6 +541,26 @@ export function registerDom(ctx: Context) {
       if (id !== undefined && !world && !ctx.frames.byContext(id))
         throw new CdpError('Node with given id does not belong to the document');
       return { object: objects.wrap(node, { group: params.objectGroup, world: world?.id }) };
+    },
+
+    /** The container an @container rule's query is answered by, which the Styles pane links the rule to. */
+    getContainerForNode(params: Protocol.DOM.GetContainerForNodeRequest): Protocol.DOM.GetContainerForNodeResponse {
+      const container = containerFor(element(params), {
+        name: params.containerName,
+        physicalAxes: params.physicalAxes,
+        logicalAxes: params.logicalAxes,
+        queriesScrollState: params.queriesScrollState,
+        queriesAnchored: params.queriesAnchored,
+      });
+      return container ? { nodeId: nodes.push(container, parent => emitChildren(parent)) } : {};
+    },
+
+    /** The descendants whose matching rules query the container (Elements panel: container badge). */
+    getQueryingDescendantsForContainer(
+      params: Protocol.DOM.GetQueryingDescendantsForContainerRequest
+    ): Protocol.DOM.GetQueryingDescendantsForContainerResponse {
+      const descendants = queryingDescendants(element(params), ctx.containerQueries);
+      return { nodeIds: descendants.map(el => nodes.push(el, parent => emitChildren(parent))) };
     },
 
     requestNode(params: Protocol.DOM.RequestNodeRequest): Protocol.DOM.RequestNodeResponse {
@@ -906,7 +786,17 @@ export function registerDom(ctx: Context) {
     getBoxModel(params: Protocol.DOM.GetBoxModelRequest): Protocol.DOM.GetBoxModelResponse | Promise<unknown> {
       const ns = merged.nsOf(params);
       if (ns !== undefined) return merged.quadsIn(ns, 'DOM.getBoxModel', params);
-      return { model: boxModel(element(params)) };
+      // No box (display: none or contents, say): Chrome has no layout object to measure. SVG
+      // elements have one without client rectangles (in <defs>, say).
+      const node = resolveNode(ctx, params);
+      if (isText(node)) {
+        const model = textBoxModel(node);
+        if (!model) throw new CdpError('Could not compute box model.');
+        return { model };
+      }
+      const el = element(params);
+      if (isHtmlElement(el) && !el.getClientRects().length) throw new CdpError('Could not compute box model.');
+      return { model: reportedBoxModel(el) };
     },
 
     getContentQuads(

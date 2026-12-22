@@ -2,8 +2,17 @@
 // `--watch` rebuilds on every change (`pnpm dev`).
 import { context, type BuildOptions } from 'esbuild';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { ACCESSIBILITY_SCRIPT, BUNDLE_SCRIPT, PROBE_SCRIPT, SNAPDOM_SCRIPT } from './src/embedder.ts';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  ACCESSIBILITY_SCRIPT,
+  BUNDLE_SCRIPT,
+  EARLY_SCRIPT,
+  INSPECTOR_OVERLAY_SCRIPT,
+  PROBE_SCRIPT,
+  SNAPDOM_SCRIPT,
+} from './src/embedder.ts';
+import { wrapInspectorOverlay } from './scripts/inspector-overlay.ts';
+import { WORKER_SCRIPT } from './src/cdp-agent/worker/protocol.ts';
 
 const watch = process.argv.includes('--watch');
 // In watch mode the other packages' watchers read this dist/: keep it in place.
@@ -33,7 +42,9 @@ const builds: BuildOptions[] = [
     entryPoints: {
       [entry(BUNDLE_SCRIPT)]: 'src/iife.ts',
       [entry(PROBE_SCRIPT)]: 'src/probe.ts',
+      [entry(EARLY_SCRIPT)]: 'src/cdp-agent/domains/emulation/page-api/early-entry.ts',
       'devtools-anywhere-service-worker': 'src/service-worker.ts',
+      [entry(WORKER_SCRIPT)]: 'src/cdp-agent/worker/index.ts',
     },
     format: 'iife',
     minify: true,
@@ -61,7 +72,12 @@ const builds: BuildOptions[] = [
   // internals the tests read in the page, as `window.__devtoolsAnywhereTest`.
   {
     ...common,
-    entryPoints: { [entry(BUNDLE_SCRIPT)]: 'src/iife.ts', [entry(PROBE_SCRIPT)]: 'src/probe.ts' },
+    entryPoints: {
+      [entry(BUNDLE_SCRIPT)]: 'src/iife.ts',
+      [entry(PROBE_SCRIPT)]: 'src/probe.ts',
+      [entry(EARLY_SCRIPT)]: 'src/cdp-agent/domains/emulation/page-api/early-entry.ts',
+      [entry(WORKER_SCRIPT)]: 'src/cdp-agent/worker/index.ts',
+    },
     define: { DEVTOOLS_ANYWHERE_TEST: 'true' },
     format: 'iife',
     minify: true,
@@ -79,6 +95,21 @@ copyFileSync(`${userAgent}/COPYING.LIB`, 'dist/chromium-html.LICENSE.txt');
 const pinned: unknown = JSON.parse(readFileSync('package.json', 'utf8')).chrome;
 if (readFileSync(`${userAgent}/CHROME_VERSION`, 'utf8').trim() !== pinned)
   console.warn(`${userAgent}/html.css is not Chrome ${String(pinned)}'s: run scripts/sync-user-agent-css.ts`);
+
+// Chrome's overlay drawing code, made into the module the overlay loads on demand
+// (src/cdp-agent/domains/overlay/inspector-overlay/README.md); it must be that of the pinned frontend.
+const inspectorOverlay = 'src/cdp-agent/domains/overlay/inspector-overlay';
+const wrapped = wrapInspectorOverlay(readFileSync(`${inspectorOverlay}/main.js`, 'utf8'));
+writeFileSync(`dist/${INSPECTOR_OVERLAY_SCRIPT}`, wrapped);
+// Next to the tests' bundle too, which loads it from there.
+mkdirSync('dist-test', { recursive: true });
+writeFileSync(`dist-test/${INSPECTOR_OVERLAY_SCRIPT}`, wrapped);
+copyFileSync(`${inspectorOverlay}/LICENSE`, 'dist/inspector-overlay.LICENSE.txt');
+if (
+  readFileSync(`${inspectorOverlay}/REVISION`, 'utf8').trim() !==
+  readFileSync('../devtools-frontend/REVISION', 'utf8').trim()
+)
+  console.warn(`${inspectorOverlay}/main.js is not the pinned frontend's: build the frontend (it copies it there)`);
 
 const contexts = await Promise.all(builds.map(options => context(options)));
 if (watch) {

@@ -87,8 +87,8 @@ async function add(frames: [id: string, sandbox: string, src: string | null][]) 
 
 test('sandboxed iframes are attached and navigated in the page, with no child target', async () => {
   await add([
-    ['s1', 'allow-scripts', `${BASE}frame-child.html?n=s1#x`],
-    ['s2', '', `${BASE}frame-other.html?n=s2`],
+    ['s1', 'allow-scripts', `${BASE}frames/frame-child.html?n=s1#x`],
+    ['s2', '', `${BASE}frames/frame-other.html?n=s2`],
     ['s3', 'allow-scripts', null],
   ]);
   const [ours, chrome] = await recorded();
@@ -133,7 +133,7 @@ test('getFrameTree lists them with ids the same as DOM and Network give', async 
 test('a sandboxed iframe navigating, then removed', async () => {
   await Promise.all([t.ours.clear(), t.chrome.clear()]);
   await t.page.evaluate(
-    `new Promise(r => { const f = document.getElementById('s2'); f.onload = r; f.src = '${BASE}frame-child.html?n=s2b'; })`
+    `new Promise(r => { const f = document.getElementById('s2'); f.onload = r; f.src = '${BASE}frames/frame-child.html?n=s2b'; })`
   );
   await waitForBoth(t, 'Page.frameStoppedLoading', 1);
   let [ours, chrome] = await recorded();
@@ -203,7 +203,7 @@ describe('a sandboxed iframe merged into the page', () => {
 
   /** The URL of sandboxed-child.html, trusting the parent, with `n` in its query. */
   function childUrl(n: string) {
-    const next = new URL(fixtureUrl(oopif as Env, 'sandboxed-child.html'));
+    const next = new URL(fixtureUrl(oopif as Env, 'frames/sandboxed-child.html'));
     next.searchParams.set('parentOrigins', new URL(fixtureUrl(oopif as Env, '')).origin);
     next.searchParams.set('n', n);
     return next.href;

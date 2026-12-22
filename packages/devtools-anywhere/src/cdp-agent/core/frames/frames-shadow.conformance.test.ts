@@ -16,8 +16,8 @@ import type { Env, Side, TestPage } from '../../../../test-support/conformance.t
 
 for (const key of ['id', 'parentId']) VOLATILE.add(key);
 
-const CHILD = '/packages/devtools-anywhere/test-support/frame-child.html';
-const NETWORK = '/packages/devtools-anywhere/test-support/frame-network.html';
+const CHILD = '/packages/devtools-anywhere/test-support/frames/frame-child.html';
+const NETWORK = '/packages/devtools-anywhere/test-support/frames/frame-network.html';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -162,4 +162,45 @@ test('removing a shadow host detaches the frames of its shadow tree, the innermo
     ours.map(e => before[0].get(e.frameId)),
     ['inner', 'outer']
   );
+});
+
+// A same-origin <embed> in a shadow tree: Chrome gives it a frame as it does an iframe there; we
+// cannot, as an embed's window is found among the page's child windows (window[i]), which leave out
+// shadow trees' frames (docs/limitations.md, "<embed> in a shadow tree").
+test('chrome: a same-origin embed in a shadow tree has a frame, which the page cannot reach', async () => {
+  const OTHER = '/packages/devtools-anywhere/test-support/frames/frame-other.html';
+  const reached = await t.page.evaluate(
+    src =>
+      new Promise<boolean>(resolve => {
+        const host = Object.assign(document.createElement('div'), { id: 'embed-host' });
+        const embed = Object.assign(document.createElement('embed'), { id: 'shadow-embed', src });
+        embed.style.cssText = 'width: 100px; height: 100px';
+        embed.onload = () => {
+          const windows = Array.from({ length: window.length }, (_, i) => window[i]);
+          resolve(windows.some(w => w?.location.pathname === src));
+        };
+        host.attachShadow({ mode: 'open' }).append(embed);
+        document.body.append(host);
+      }),
+    OTHER
+  );
+  assert.equal(reached, false, 'window[i] leaves it out');
+  const urls: string[] = [];
+  const visit = (tree: Protocol.Page.FrameTree) => {
+    urls.push(new URL(tree.frame.url).pathname);
+    tree.childFrames?.forEach(visit);
+  };
+  visit((await t.chrome.send('Page.getFrameTree')).frameTree);
+  assert.ok(urls.includes(OTHER), urls.join());
+  const [ours] = await both(async side => {
+    const found: string[] = [];
+    const walk = (tree: Protocol.Page.FrameTree) => {
+      found.push(new URL(tree.frame.url).pathname);
+      tree.childFrames?.forEach(walk);
+    };
+    walk((await side.send('Page.getFrameTree')).frameTree);
+    return found;
+  });
+  assert.ok(!ours.includes(OTHER), 'ours has no frame for it (a limitation)');
+  await t.page.evaluate(() => document.querySelector('#embed-host')?.remove());
 });

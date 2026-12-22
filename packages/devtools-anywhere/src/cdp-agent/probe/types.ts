@@ -1,4 +1,6 @@
+import type { WorkerRegistry } from './workers';
 import type { NativeTable } from './natives';
+import type { CopyHolder } from './early-copy';
 
 /** Global key the probe is installed under, so the CDP agent can find an earlier probe. */
 export const PROBE_KEY = '__devtoolsAnywhereProbe__';
@@ -83,6 +85,8 @@ export type RequestType =
   | 'Font'
   | 'Media'
   | 'Ping'
+  | 'EventSource'
+  | 'WebSocket'
   | 'Other';
 
 /**
@@ -149,6 +153,17 @@ export interface RequestRecord {
   blockedReason?: 'inspector';
   /** The same-origin iframe document that made the request; none for the top one's. */
   frame?: FrameTag;
+  /** An EventSource's messages, oldest first; the oldest are dropped past `Probe.limits.socketEvents`. */
+  messages?: EventSourceMessage[];
+}
+
+/** A message an EventSource received. */
+export interface EventSourceMessage {
+  /** `performance.now()` when it came. */
+  time: number;
+  name: string;
+  id: string;
+  data: string;
 }
 
 /**
@@ -185,6 +200,8 @@ export interface SocketRecord {
   closeTime?: number;
   /** Frames and errors, oldest first; the oldest are dropped past `Probe.limits.socketEvents`. */
   events: SocketEvent[];
+  /** The net error DevTools failed the connection with (offline), without making it. */
+  failed?: string | undefined;
 }
 
 export interface ListenerRecord {
@@ -198,8 +215,9 @@ export interface ListenerRecord {
 }
 
 /**
- * What DevTools does to a fetch() or XHR request about to be made (Network.setBlockedURLs,
- * setExtraHTTPHeaders, setCacheDisabled, offline, the user agent): set by the agent.
+ * What DevTools does to a request about to be made (Network.setBlockedURLs, setExtraHTTPHeaders,
+ * setCacheDisabled, offline, the user agent): set by the agent. Headers and the cache apply to
+ * fetch() and XHR only; sendBeacon(), EventSource and WebSocket are only failed.
  */
 export interface Intercept {
   /** Fails the request without making it, with these fields in its record. */
@@ -244,8 +262,13 @@ export interface TopNatives {
 }
 
 /** @internal */
-export interface Probe {
+export interface Probe extends CopyHolder {
   version: 1;
+  /**
+   * natives.ts's hide(): a proxy of a function of a window whose text Function.prototype.toString gives as
+   * the browser's, through the one mask of that window, which the early bundle (another script) uses too.
+   */
+  mask: <F extends Function>(w: Window & typeof globalThis, target: F, handler: ProxyHandler<F>) => F;
   /** Console calls and uncaught exceptions. */
   logs: ProbeLog[];
   /** Fetch/XHR requests and the others seen by Resource Timing; records are updated in place. */
@@ -314,7 +337,7 @@ export interface Probe {
   ownUrls: Set<string>;
   /** The page's fetch before it was hooked: DevTools' own requests stay out of the Network panel. */
   fetch: typeof fetch;
-  /** Asked before each hooked fetch() or XHR request is made; set by the agent. */
+  /** Asked before each hooked request or WebSocket is made; set by the agent. */
   intercept?:
     | ((url: string, type: RequestType, setHeader: (name: string, value: string) => void) => Intercept | undefined)
     | undefined;
@@ -326,6 +349,11 @@ export interface Probe {
    * already hooked (one kept across a navigation), it only replaces `frame`.
    */
   hookNetwork(win: Window & typeof globalThis, frame: () => FrameTag): void;
+  /**
+   * The dedicated workers the page started with the worker agent in front of its script (workers.ts).
+   * Undefined when the probe has no bundle next to it, or from an older probe.
+   */
+  workers?: WorkerRegistry | undefined;
   /** WebMCP tools registered with `document.modelContext.registerTool`, by name. */
   tools: Map<string, ToolRecord>;
   /**

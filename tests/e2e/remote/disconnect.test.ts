@@ -13,7 +13,7 @@ setUpAndTearDown(
   async () => {
     env = await launch();
     page = await env.browser.newPage();
-    await page.goto(env.baseUrl + '/tests/e2e/pages/zero-config.html');
+    await page.goto(env.baseUrl + '/tests/e2e/pages/probe/zero-config.html');
     await page.waitForFunction(() => {
       const panel = document.querySelector('devtools-anywhere')?.shadowRoot?.querySelector('.panel');
       return !!panel && getComputedStyle(panel).display !== 'none';
@@ -80,6 +80,8 @@ test('removed in inspect mode, the element gives the page its clicks and styles 
   const found = await call(frame, 'DOM.querySelector', { nodeId: rootId, selector: '#target' });
   const nodeId = typeof found === 'object' && found && 'nodeId' in found ? found.nodeId : 0;
   await call(frame, 'CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] });
+  // Chrome installs no inspect tool before Overlay.enable: the mode is set, but takes no input.
+  await call(frame, 'Overlay.enable');
   await call(frame, 'Overlay.setInspectMode', { mode: 'searchForNode', highlightConfig: {} });
   assert.equal(await clickTarget(), 0, 'inspect mode takes the click');
   assert.equal(await targetColor(), 'rgb(255, 0, 0)', 'forced :hover');
@@ -117,6 +119,7 @@ test('attached again after several removals, a new frontend connects and works',
     )
   );
   assert.ok(replayed);
+  await call(frame, 'Overlay.enable');
   await call(frame, 'Overlay.setInspectMode', { mode: 'searchForNode', highlightConfig: {} });
   assert.equal(await clickTarget(), 0, 'inspect mode works again');
   await call(frame, 'Overlay.setInspectMode', { mode: 'none', highlightConfig: {} });

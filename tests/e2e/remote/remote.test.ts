@@ -32,7 +32,9 @@ setUpAndTearDown(
     env = await launch();
     remote = await startRemoteServer({ port: 0, host: '127.0.0.1', token: TOKEN });
     page = await env.browser.newPage();
-    await page.goto(`${env.baseUrl}/tests/e2e/pages/remote-page.html?remote=${encodeURIComponent(origin() + '/')}`);
+    await page.goto(
+      `${env.baseUrl}/tests/e2e/pages/inspect/remote-page.html?remote=${encodeURIComponent(origin() + '/')}`
+    );
   },
   async () => {
     await env?.close();
@@ -99,7 +101,7 @@ test('the target list and client connections need the token', async () => {
 
 test('the page is listed, and its own connection is not one of its requests', async () => {
   const listed = await target();
-  assert.ok(listed.url.includes('/tests/e2e/pages/remote-page.html'));
+  assert.ok(listed.url.includes('/tests/e2e/pages/inspect/remote-page.html'));
   assert.ok(listed.devtoolsFrontendUrl.startsWith('/front_end/anywhere_app.html?ws='));
   const client = await Client.connect(listed.webSocketDebuggerUrl);
   await client.call('Network.enable');
@@ -118,7 +120,7 @@ test('devtoolsFrontendPath names the entry page, served with its directory', asy
   const other = await env.browser.newPage();
   try {
     const at = new URL(own.url).origin;
-    await other.goto(`${env.baseUrl}/tests/e2e/pages/remote-page.html?remote=${encodeURIComponent(at + '/')}`);
+    await other.goto(`${env.baseUrl}/tests/e2e/pages/inspect/remote-page.html?remote=${encodeURIComponent(at + '/')}`);
     const listed = await waitFor(async () => ((await (await fetch(`${at}/json/list`)).json()) as Listed[])[0]);
     assert.ok(listed.devtoolsFrontendUrl.startsWith('/front_end/fake-frontend.html?ws='), listed.devtoolsFrontendUrl);
     const res = await fetch(at + listed.devtoolsFrontendUrl);
@@ -301,7 +303,7 @@ test('with idInQuery, pages and DevTools connect at the base path itself, for ho
   try {
     assert.ok((await (await fetch(`http://${host}/bridge/?token=${TOKEN}`)).text()).includes('data-id-in-query'));
     await idInQueryPage.goto(
-      `${env.baseUrl}/tests/e2e/pages/remote-page.html?idInQuery&remote=${encodeURIComponent(`http://${host}/bridge/`)}`
+      `${env.baseUrl}/tests/e2e/pages/inspect/remote-page.html?idInQuery&remote=${encodeURIComponent(`http://${host}/bridge/`)}`
     );
     const listed = await waitFor(async (): Promise<Listed | undefined> =>
       ((await (await fetch(`http://${host}/bridge/json/list?token=${TOKEN}`)).json()) as Listed[]).find(
@@ -581,7 +583,7 @@ test('a page with its own DevTools panel is inspected remotely too, each in its 
   const both = await env.browser.newPage();
   try {
     await both.goto(
-      `${env.baseUrl}/tests/e2e/pages/remote-page.html?panel&remote=${encodeURIComponent(origin() + '/')}`
+      `${env.baseUrl}/tests/e2e/pages/inspect/remote-page.html?panel&remote=${encodeURIComponent(origin() + '/')}`
     );
     const listed = await waitFor(async () => (await targets()).find(t => t.url.includes('?panel')));
     const client = await Client.connect(listed.webSocketDebuggerUrl);
@@ -631,7 +633,7 @@ test('a page with its own DevTools panel is inspected remotely too, each in its 
 
 /** The remote-page.html URL with the probe from this origin, `query` added (a tag of the test's own). */
 const localPage = (query: string) =>
-  `${env.baseUrl}/tests/e2e/pages/remote-page.html?local&${query}&remote=${encodeURIComponent(origin() + '/')}`;
+  `${env.baseUrl}/tests/e2e/pages/inspect/remote-page.html?local&${query}&remote=${encodeURIComponent(origin() + '/')}`;
 
 /** What `expression` evaluates to in each target whose URL has `tag`. */
 async function evaluateIn(tag: string, expression: string): Promise<unknown[]> {
@@ -742,7 +744,7 @@ test("a page the Service Worker gives the probe in the shell connects to the she
     const page = await shellPageFrame(shell);
     await shell.waitForFunction(() => !!navigator.serviceWorker.controller);
     await page.evaluate(() => {
-      location.href = '/tests/e2e/pages/no-probe.html?shell-worker-injected';
+      location.href = '/tests/e2e/pages/probe/no-probe.html?shell-worker-injected';
     });
     await waitFor(async () => (await targets()).some(t => t.url.includes('shell-worker-injected')));
     assert.deepEqual(await evaluateIn('shell-worker-injected', '[document.title, window === top]'), [

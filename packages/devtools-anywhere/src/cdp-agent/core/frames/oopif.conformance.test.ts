@@ -64,7 +64,7 @@ test('chrome: each cross-site iframe is a child target of the session of the fra
 
 test('chrome: the parent keeps the <iframe> element but not the frame', async () => {
   assert.ok(env);
-  const page = await OopifPage.open(env, fixtureUrl(env, 'oopif-parent.html'));
+  const page = await OopifPage.open(env, fixtureUrl(env, 'oopif/oopif-parent.html'));
   try {
     const child = await page.child('oopif-child');
     await page.child(THIRD_HOST);
@@ -90,7 +90,7 @@ test('chrome: the parent keeps the <iframe> element but not the frame', async ()
 
 test('chrome: input aimed at an iframe on the parent session reaches the iframe', async () => {
   assert.ok(env);
-  const page = await OopifPage.open(env, fixtureUrl(env, 'oopif-parent.html'));
+  const page = await OopifPage.open(env, fixtureUrl(env, 'oopif/oopif-parent.html'));
   try {
     const child = await page.child('oopif-child');
     // Chrome routes input to an out-of-process iframe by the compositor's hit-test data, which
@@ -152,7 +152,7 @@ test('ours: the parent keeps the <iframe> element with a frame id but no documen
   assert.ok(env);
   const page = await env.browser.newPage();
   try {
-    await page.goto(fixtureUrl(env, 'oopif-parent.html'));
+    await page.goto(fixtureUrl(env, 'oopif/oopif-parent.html'));
     // Cross-origin once the child has loaded: before, it holds an about:blank of the parent's.
     await page.waitForFunction(() => {
       try {

@@ -17,6 +17,21 @@ export interface MergedSide {
   /** The events the page's session got. */
   events(): Promise<Received[]>;
   close(): Promise<void> | void;
+  /** A mouse event the browser itself dispatches (Chrome's Input.dispatchMouseEvent), whichever side. */
+  mouse(params: object): Promise<void>;
+  /** A PNG of the page as the browser paints it, overlays included. */
+  screenshot(): Promise<Uint8Array>;
+}
+
+/**
+ * Which child page the iframe shows (a file of test-support/frames/, sandboxed-child.html by
+ * default), and the page's viewport, set before it loads (the browser's default if none).
+ */
+export interface MergedOptions {
+  child?: string;
+  /** The iframe's CSS zoom, if any. */
+  zoom?: string;
+  viewport?: { width: number; height: number };
 }
 
 /**
@@ -24,19 +39,23 @@ export interface MergedSide {
  * its iframe sandboxed (`allow-scripts`) showing sandboxed-child.html, of the parent's origin,
  * which trusts the parent.
  */
-export function mergedUrl(env: Env, { frameOrigins = 'sandboxed' } = {}): string {
-  const childUrl = new URL(fixtureUrl(env, 'sandboxed-child.html'));
+export function mergedUrl(
+  env: Env,
+  { frameOrigins = 'sandboxed', child = 'sandboxed-child.html', zoom = '' } = {}
+): string {
+  const childUrl = new URL(fixtureUrl(env, `frames/${child}`));
   childUrl.searchParams.set('parentOrigins', new URL(fixtureUrl(env, '')).origin);
-  const parentUrl = new URL(fixtureUrl(env, 'frame-link-parent.html'));
+  const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
   parentUrl.searchParams.set('frameOrigins', frameOrigins);
   parentUrl.searchParams.set('sandbox', 'allow-scripts');
   parentUrl.searchParams.set('child', childUrl.href);
+  if (zoom) parentUrl.searchParams.set('zoom', zoom);
   return parentUrl.href;
 }
 
 /** Chrome, through OopifPage: the page's session set up as the frontend does, auto-attach on. */
-export async function chromeSide(env: Env): Promise<MergedSide> {
-  const page = await OopifPage.open(env, mergedUrl(env));
+export async function chromeSide(env: Env, { child, viewport, zoom }: MergedOptions = {}): Promise<MergedSide> {
+  const page = await OopifPage.open(env, mergedUrl(env, { child, zoom }), { viewport });
   await page.cdp.settle();
   return {
     send: (method, params = {}) =>
@@ -47,6 +66,13 @@ export async function chromeSide(env: Env): Promise<MergedSide> {
       ),
     events: async () => page.cdp.log.filter(e => e.sessionId === page.sessionId).map(e => ({ ...e, sessionId: '' })),
     close: () => page.close(),
+    mouse: async params => {
+      await page.cdp.send('Input.dispatchMouseEvent', params as never, page.sessionId);
+    },
+    screenshot: async () => {
+      const { data } = await page.cdp.send('Page.captureScreenshot', { format: 'png' }, page.sessionId);
+      return new Uint8Array(Buffer.from(data, 'base64'));
+    },
   };
 }
 
@@ -54,9 +80,10 @@ export async function chromeSide(env: Env): Promise<MergedSide> {
  * Our agent in the parent page, with a flatten client in the page set up as the frontend sets up
  * a page, once the sandboxed iframe is merged.
  */
-export async function oursSide(env: Env): Promise<MergedSide> {
+export async function oursSide(env: Env, { child, viewport, zoom }: MergedOptions = {}): Promise<MergedSide> {
   const page: Page = await env.browser.newPage();
-  await page.goto(mergedUrl(env));
+  if (viewport) await page.setViewport({ ...viewport, deviceScaleFactor: 1 });
+  await page.goto(mergedUrl(env, { child, zoom }));
   await page.waitForFunction(() => 'DevtoolsAnywhere' in window);
   await page.waitForFunction(() => [...window.__devtoolsAnywhereTest.mergedFrames.frames()].length > 0, {
     timeout: 5000,
@@ -99,5 +126,18 @@ export async function oursSide(env: Env): Promise<MergedSide> {
     seen = now;
     now = (await events()).length;
   }
-  return { send, events, close: () => page.close() };
+  return {
+    send,
+    events,
+    close: () => page.close(),
+    // Puppeteer's mouse, which keeps the buttons held between events as a user's does.
+    mouse: async params => {
+      const type = get(params, 'type');
+      const [x, y] = [Number(get(params, 'x')), Number(get(params, 'y'))];
+      await page.mouse.move(x, y);
+      if (type === 'mousePressed') await page.mouse.down();
+      if (type === 'mouseReleased') await page.mouse.up();
+    },
+    screenshot: () => page.screenshot({ type: 'png' }),
+  };
 }

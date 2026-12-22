@@ -256,7 +256,7 @@ In shell mode:
 
 | Package | Contents |
 |---|---|
-| `devtools-anywhere` | `probe.iife.js`, `devtools-anywhere.iife.js` (the element), `devtools-anywhere-service-worker.js`, `snapdom.js`, `accessibility.js`, `chromium-html.css` (with `chromium-html.LICENSE.txt`); TypeScript types for the element, its events and the attributes. No module to import |
+| `devtools-anywhere` | `probe.iife.js`, `devtools-anywhere.iife.js` (the element), `devtools-anywhere-early.iife.js` (emulation applied before a reloaded page's scripts), `devtools-anywhere-worker.js` (the agent dedicated workers start with), `devtools-anywhere-service-worker.js`, `snapdom.js`, `accessibility.js`, `chromium-html.css` (with `chromium-html.LICENSE.txt`); TypeScript types for the element, its events and the attributes. No module to import |
 | `@devtools-anywhere/devtools-frontend` | The frontend, English and Chinese UI |
 | `@devtools-anywhere/devtools-frontend-locales` | The other 80 UI languages; serve from the frontend's directory. Missing languages fall back to English |
 | `@devtools-anywhere/vite-plugin` | Vite plugin |

@@ -111,3 +111,30 @@ test('depth and pierce collect subtree listeners like Chrome', async () => {
     assert.deepEqual(await collect(t.ours, params), await collect(t.chrome, params), JSON.stringify(params));
   }
 });
+
+test('touch and wheel listeners of the window, the document, its root and body are passive by default', async () => {
+  await t.page.evaluate(() => {
+    const nop = () => {};
+    for (const target of [window, document, document.documentElement, document.body]) {
+      target.addEventListener('wheel', nop);
+      target.addEventListener('mousewheel', nop, true);
+      target.addEventListener('touchstart', nop, { passive: false });
+      target.addEventListener('touchmove', nop, { once: false });
+      target.addEventListener('touchend', nop);
+    }
+    document.getElementById('app')?.addEventListener('wheel', nop);
+  });
+  const targets = ['window', 'document', 'document.documentElement', 'document.body', "document.getElementById('app')"];
+  const collect = async (side: Side) => {
+    const out: string[] = [];
+    for (const expression of targets) {
+      const { result } = await side.send('Runtime.evaluate', { expression });
+      assert.ok(result.objectId);
+      const { listeners } = await side.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+      for (const l of listeners)
+        if (/touch|wheel/.test(l.type)) out.push(`${expression} ${l.type} passive=${l.passive}`);
+    }
+    return out.sort();
+  };
+  assert.deepEqual(await collect(t.ours), await collect(t.chrome));
+});
