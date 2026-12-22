@@ -87,6 +87,12 @@ export function setUpAndTearDown(setUp: () => Promise<unknown>, tearDown: () => 
   });
 }
 
+/** Waits until `page` has run `count` animation frames. It must be in front: one behind another runs none. */
+export const drawn = (page: Page | Frame, count = 2): Promise<void> =>
+  page.evaluate(async count => {
+    for (let i = 0; i < count; i++) await new Promise(resolve => requestAnimationFrame(resolve));
+  }, count);
+
 /**
  * Sends a request from the DevTools frontend in the panel's iframe to its element (embedder.ts),
  * as the frontend does on the user's behalf: its dock side menu, its close button, its lock
