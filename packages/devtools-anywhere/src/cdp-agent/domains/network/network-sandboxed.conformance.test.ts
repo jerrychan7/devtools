@@ -15,6 +15,7 @@ import {
   oursSide,
   type Received,
 } from '../../../../test-support/oopif/merged-sides.ts';
+import { until } from '../../../../test-support/waits.ts';
 
 const ASSET = '/packages/devtools-anywhere/test-support/assets/frame.css';
 
@@ -44,6 +45,22 @@ async function runInFrame(side: MergedSide, frameId: string, expression: string)
   });
   assert.equal(get(reply, 'exceptionDetails'), undefined, JSON.stringify(reply));
 }
+
+/** Waits until the side has told the end of the requests to `markers`, and of the WebSocket too with `socket`. */
+const ended = (side: MergedSide, what: string, markers: string[], socket = false) =>
+  until(
+    async () => {
+      const events = await side.events();
+      const finished = new Set(
+        events.filter(e => e.method === 'Network.loadingFinished').map(e => e.params['requestId'])
+      );
+      const left = markers.filter(m => !sentTo(events, m).some(e => finished.has(e.params['requestId'])));
+      if (socket && !events.some(e => e.method === 'Network.webSocketClosed')) left.push('the WebSocket');
+      return left;
+    },
+    left => !left.length,
+    `the end of ${what}`
+  );
 
 setUpAndTearDown(
   async () => {
@@ -75,11 +92,10 @@ setUpAndTearDown(
         });
       })()`
       );
-      // Settled: no event for a while.
-      for (let seen = -1, now = 0; seen !== now; await new Promise(r => setTimeout(r, 300))) {
-        seen = now;
-        now = (await side.events()).length;
-      }
+      // Until all of it has ended, then a request made after it: an event told twice has come by then.
+      await ended(side, 'the requests and the WebSocket', ['sbfetch', 'sbxhr'], true);
+      await runInFrame(side, frameId, `fetch('${ASSET}?sbfence').then(r => r.text())`);
+      await ended(side, 'the request made last', ['sbfence']);
     }
   },
   async () => {

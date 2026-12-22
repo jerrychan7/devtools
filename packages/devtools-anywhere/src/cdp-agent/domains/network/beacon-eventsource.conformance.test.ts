@@ -165,19 +165,34 @@ const BEACON = `[
   navigator.sendBeacon('OTHER/beacon?UPMARK', 'payload'),
 ]`;
 
-const EVENT_SOURCE = `new Promise(resolve => {
+/**
+ * Closed once its second event has come, or a second after it failed: it must not try again at once
+ * (sources retry after 3 s here), which no event tells.
+ */
+const EVENT_SOURCE = `new Promise((resolve, reject) => {
   const log = [];
   const es = new EventSource('OTHER/sse?MARK');
   es.onopen = () => log.push('open ' + es.readyState);
   es.onmessage = e => log.push('message ' + e.data);
-  es.addEventListener('two', e => log.push('two ' + e.data + ' ' + e.lastEventId));
-  es.onerror = () => log.push('error ' + es.readyState);
-  setTimeout(() => {
+  es.addEventListener('two', e => {
+    log.push('two ' + e.data + ' ' + e.lastEventId);
+    setTimeout(finish);
+  });
+  es.onerror = () => {
+    log.push('error ' + es.readyState);
+    setTimeout(finish, 1000);
+  };
+  const limit = setTimeout(() => reject(new Error('neither an event nor an error: ' + log)), 10000);
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(limit);
     log.push('before close ' + es.readyState + ' ' + es.url.includes('MARK'));
     es.close();
     log.push('closed ' + es.readyState);
     resolve(log);
-  }, 1000);
+  };
 })`;
 
 const WEB_SOCKET = `new Promise(resolve => {
