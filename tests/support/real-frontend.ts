@@ -24,13 +24,26 @@ export async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Pr
 }
 
 /**
- * Records, in the frontend's frame, the commands it posts its embedder that are not answered yet,
- * and how many it has posted: what `idle` goes by.
+ * Commands the frontend always has under way, however long it is left: no sign that it has work to
+ * finish.
+ * - CSS.takeComputedStyleUpdates is answered only once the page changes, and then sent again.
+ */
+const ENDLESS = ['CSS.takeComputedStyleUpdates'];
+
+/**
+ * Records, in the frontend's frame, the commands it posts its embedder and those not answered yet:
+ * what `idle` goes by. Those of ENDLESS are only in `sent`.
  */
 const recordCommands = (frontend: Frame) =>
-  frontend.evaluate(() => {
+  frontend.evaluate(endless => {
     if (window.__commands) return;
-    const commands = (window.__commands = { sent: [] as string[], pending: new Map<number, string>(), fence: 0 });
+    const commands = (window.__commands = {
+      sent: [] as string[],
+      pending: new Map<number, string>(),
+      /** How many of `sent` are not endless. */
+      work: 0,
+      fence: 0,
+    });
     parent.addEventListener('message', e => {
       if (e.source !== window) return;
       const fence: unknown = Reflect.get(Object(e.data), '__fence');
@@ -38,27 +51,29 @@ const recordCommands = (frontend: Frame) =>
       if (typeof e.data !== 'string') return;
       const { id, method }: { id: number; method: string } = JSON.parse(e.data);
       commands.sent.push(method);
+      if (endless.includes(method)) return;
+      commands.work++;
       commands.pending.set(id, method);
     });
     addEventListener('message', e => {
       if (typeof e.data === 'string') commands.pending.delete(JSON.parse(e.data).id);
     });
-  });
+  }, ENDLESS);
 
 /** The methods of the commands the frontend has sent since openRealFrontend gave it. */
 export const sentCommands = (frontend: Frame) => frontend.evaluate(() => window.__commands?.sent ?? []);
 
 /**
- * Waits until the frontend has nothing left to do: each command it sent is answered, what it posted
- * its embedder has arrived, and two frames on it has sent no more.
+ * Waits until the frontend has nothing left to do: each command it sent is answered (but for
+ * those of ENDLESS), what it posted its embedder has arrived, and two frames on it has sent no more.
  */
 export async function idle(frontend: Frame, timeout = 15000): Promise<void> {
   await recordCommands(frontend);
-  const pending = await frontend.evaluate(async timeout => {
+  const left = await frontend.evaluate(async timeout => {
     const commands = window.__commands;
-    if (!commands) return ['no record'];
+    if (!commands) return 'no record of its commands';
     for (const start = performance.now(); ;) {
-      const before = commands.sent.length;
+      const before = commands.work;
       for (let i = 0; i < 2; i++) await new Promise(resolve => requestAnimationFrame(resolve));
       // A task after them, and its own message after all it has posted.
       await new Promise<void>(resolve => {
@@ -71,11 +86,12 @@ export async function idle(frontend: Frame, timeout = 15000): Promise<void> {
         parent.addEventListener('message', seen);
         parent.postMessage({ __fence: fence }, '*');
       });
-      if (commands.pending.size === 0 && commands.sent.length === before) return null;
-      if (performance.now() - start > timeout) return [...commands.pending.values()];
+      if (commands.pending.size === 0 && commands.work === before) return null;
+      if (performance.now() - start > timeout)
+        return `unanswered: ${[...commands.pending.values()].join(', ') || 'none'}; last sent: ${commands.sent.slice(-10).join(', ')}`;
     }
   }, timeout);
-  if (pending) throw new Error(`the frontend did not come to rest; unanswered: ${pending.join(', ') || 'none'}`);
+  if (left) throw new Error(`the frontend did not come to rest; ${left}`);
 }
 
 /** Helpers on the frontend `get` gives (the toolbar test changes it when the page reloads). */

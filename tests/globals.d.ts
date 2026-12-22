@@ -95,7 +95,7 @@ declare global {
       overlay: { drawnCalls: () => [name: string, argument: unknown][]; screenshotReady: () => boolean };
     };
     /** The commands the real frontend sent, those unanswered, and the last fence (tests/support/real-frontend.ts). */
-    __commands?: { sent: string[]; pending: Map<number, string>; fence: number };
+    __commands?: { sent: string[]; pending: Map<number, string>; work: number; fence: number };
     /** The links frame-links.test.ts has seen, and how many of them have closed. */
     __links?: { frameId: string; closed: boolean }[];
     /** Whether the page answers the echo messages of frame-links.test.ts. */
