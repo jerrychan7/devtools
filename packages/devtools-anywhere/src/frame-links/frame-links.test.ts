@@ -857,21 +857,24 @@ function linkableChild(): string {
   return childUrl.href;
 }
 
-/** Adds a rendered embed of `src` (and `type`, if given) to the parent page. */
-const addEmbed = (page: Page, id: string, src: string, type = '') =>
+/** Adds a rendered embed of `src` (and `type`, if given) to the parent page for each of `ids`, in one task. */
+const addEmbeds = (page: Page, ids: string[], src: string, type = '') =>
   page.evaluate(
-    (id, src, type) => {
-      const embed = document.createElement('embed');
-      embed.id = id;
-      if (type) embed.type = type;
-      embed.src = src;
-      embed.style.cssText = 'width: 400px; height: 300px';
-      document.body.append(embed);
+    (ids, src, type) => {
+      for (const id of ids) {
+        const embed = document.createElement('embed');
+        embed.id = id;
+        if (type) embed.type = type;
+        embed.src = src;
+        embed.style.cssText = 'width: 400px; height: 300px';
+        document.body.append(embed);
+      }
     },
-    id,
+    ids,
     src,
     type
   );
+const addEmbed = (page: Page, id: string, src: string, type = '') => addEmbeds(page, [id], src, type);
 
 // Measured in Chrome 159: an embed whose type is image/svg+xml gets a frame, of an SVG file or of
 // any page, as one without a type does; only the other image types get none.
@@ -957,7 +960,8 @@ test("an opaque origin's hello the list does not trust leaves its embed's window
 test('untold embed windows are looked at again only once relevant changes settle', async () => {
   const page = await embedParent();
   try {
-    for (const id of ['a', 'b']) await addEmbed(page, id, linkableChild());
+    // Together: the first, alone for a moment, could link, and the second then be told apart.
+    await addEmbeds(page, ['a', 'b'], linkableChild());
     await page.waitForFunction(() => window.length === 2, { timeout: 5000, polling: 50 });
     await allHandshaken(page);
     // The look their being put in brought is over.
