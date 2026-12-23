@@ -9,11 +9,13 @@ import type { Env } from '../../support/browser.ts';
 import {
   built,
   frontendHelpers,
+  idle,
   openRealFrontend,
   skip,
   waitFor,
   setUpAndTearDown,
 } from '../../support/real-frontend.ts';
+import { WAIT_LIMIT } from '../../../packages/devtools-anywhere/test-support/until.ts';
 
 let env: Env | undefined;
 let page: Page;
@@ -94,7 +96,7 @@ async function state(property: string) {
     try {
       return await readState(property);
     } catch (error) {
-      if (Date.now() - start > 15000) throw error;
+      if (Date.now() - start > WAIT_LIMIT) throw error;
       await new Promise(r => setTimeout(r, 100));
     }
   }
@@ -186,26 +188,29 @@ async function inRule(rule: string, selector: string, head = '.selector'): Promi
   });
 }
 
-/** Whether an editor of the Styles pane has the focus. */
-const editing = () =>
-  frontend.evaluate(() => {
+/** Whether an editor of the Styles pane matching `selector` has the focus. */
+const focused = (selector: string) =>
+  frontend.evaluate(selector => {
     let active: Element | null = document.activeElement;
     while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-    return active instanceof HTMLElement && active.isContentEditable;
-  });
+    return active instanceof HTMLElement && active.isContentEditable && active.matches(selector);
+  }, selector);
+
+/** Whether an editor of the Styles pane has the focus. */
+const editing = () => focused('*');
 
 /**
  * Clicks `target` until its own editor has the focus: the editable element is `target`, holds
  * it or is in it, or, with `added`, is the empty name of a property being added. Not
  * any editor: the pane may keep the focus on the one a previous step left, and the keys meant
- * for the new one would go to it while that is still being opened (a frontend under load opens
- * it later than the click).
+ * for the new one would go to it while that is still being opened (it opens later than the click:
+ * the frontend is left to come to rest first).
  */
 async function edit(target: () => Promise<ElementHandle<Element>>, added = false) {
   await waitFor(async () => {
     const el = await target();
     await el.click();
-    await new Promise(r => setTimeout(r, 300));
+    await idle(frontend);
     return el.evaluate((el, added) => {
       let active: Element | null = el.ownerDocument.activeElement;
       while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
@@ -216,25 +221,75 @@ async function edit(target: () => Promise<ElementHandle<Element>>, added = false
   });
 }
 
+/**
+ * Waits until the editor that has the focus matches `selector` and holds `text`, its suggestion's
+ * greyed-out rest aside.
+ */
+const editorHolds = (text: string, selector = '*') =>
+  waitFor(() =>
+    frontend.evaluate(
+      (text, selector) => {
+        let active: Element | null = document.activeElement;
+        while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+        if (!(active instanceof HTMLElement) || !active.isContentEditable || !active.matches(selector)) return false;
+        const typed = active.cloneNode(true);
+        if (typed instanceof Element) for (const el of typed.querySelectorAll('.auto-complete-text')) el.remove();
+        return typed.textContent === text;
+      },
+      text,
+      selector
+    )
+  );
+
+/** Types `text` over what the editor that has the focus holds, all selected: each key once it shows the last. */
+async function keys(text: string, selector?: string) {
+  for (let i = 0; i < text.length; i++) {
+    await page.keyboard.type(text.charAt(i));
+    await editorHolds(text.slice(0, i + 1), selector);
+  }
+}
+
 /** Types `text` into the editor that has the focus, and commits it. */
 async function type(text: string) {
   await waitFor(editing);
-  // Its suggestions keep up with slow typing only.
-  await page.keyboard.down('Meta');
-  await page.keyboard.press('a');
-  await page.keyboard.up('Meta');
-  await page.keyboard.type(text, { delay: 40 });
+  await keys(text);
   await page.keyboard.press('Enter');
   // Committing moves on to the next property's editor: leave it.
-  await new Promise(r => setTimeout(r, 300));
+  await idle(frontend);
+  await page.keyboard.press('Escape');
+}
+
+/**
+ * Types `value` into the value editor that has the focus, and commits it once `property` computes
+ * to `computed`: the value as typed was applied, and its edit answered, before it is committed. The
+ * tests that hold those answers back cover committing earlier.
+ */
+async function typeValue(value: string, property: string, computed: string) {
+  await waitFor(() => focused('.value'));
+  await keys(value, '.value');
+  await waitFor(() =>
+    page.evaluate(
+      (property, computed) => {
+        const el = document.getElementById('e2e');
+        return !!el && getComputedStyle(el).getPropertyValue(property) === computed;
+      },
+      property,
+      computed
+    )
+  );
+  // The answer to that edit has reached the pane.
+  await idle(frontend);
+  await page.keyboard.press('Enter');
+  // Committing moves on to the next property's name, or a new one's: leave it.
+  await waitFor(() => focused('.webkit-css-property'));
   await page.keyboard.press('Escape');
 }
 
 test('the Styles pane edits a value, as written in the sheet', { skip }, async () => {
   await edit(() => find('.webkit-css-property', 'color'));
   await page.keyboard.press('Tab');
-  await type('blue');
-  await waitFor(async () => (await state('color')).computed === 'rgb(0, 0, 255)');
+  await typeValue('blue', 'color', 'rgb(0, 0, 255)');
+  assert.equal((await state('color')).computed, 'rgb(0, 0, 255)');
   assert.equal((await state('color')).text, '.e2e {\n  color: blue;\n  padding: 1px;\n}\n' + MORE);
 });
 
@@ -258,11 +313,10 @@ test('adding a property and removing it', { skip }, async () => {
   // A click past the last property starts a new one.
   await edit(() => inRule('.e2e', '.sidebar-pane-closing-brace'), true);
   // A colon, not Tab, ends the name: Tab would take the suggestion shown.
-  await page.keyboard.type('margin:', { delay: 40 });
-  await page.keyboard.type('3px', { delay: 40 });
-  await page.keyboard.press('Enter');
-  await page.keyboard.press('Escape');
-  await waitFor(async () => (await state('margin-top')).computed === '3px');
+  await keys('margin', '.webkit-css-property');
+  await page.keyboard.type(':');
+  await typeValue('3px', 'margin-top', '3px');
+  assert.equal((await state('margin-top')).computed, '3px');
   assert.match((await state('margin')).text, /margin: 3px;/);
   // An empty name removes it.
   await edit(() => find('.webkit-css-property', 'margin'));
@@ -279,6 +333,169 @@ test('adding a property and removing it', { skip }, async () => {
   await page.keyboard.press('Enter');
   await waitFor(async () => (await state('margin-top')).computed !== '3px');
   assert.doesNotMatch((await state('margin')).text, /margin: 3px/);
+});
+
+/** Holds back the answers to CSS.setStyleTexts until released, as if the page were slow to give them. */
+async function holdEdits() {
+  const held = await frontend.evaluateHandle(async () => {
+    // The built frontend has no type declarations; only this much of it is used.
+    type Events = { dispatchEventToListeners(type: string, data: unknown): void };
+    type Host = { InspectorFrontendHost: { InspectorFrontendHostInstance: { events: Events } } };
+    const src = document.querySelector<HTMLScriptElement>('script[type=module]')?.src ?? '';
+    const { InspectorFrontendHost }: Host = await (await import(src)).modules['core/host/host.js']();
+    const { events } = InspectorFrontendHost.InspectorFrontendHostInstance;
+    const edits = new Set<number>();
+    const onSent = (e: MessageEvent) => {
+      if (e.source !== window || typeof e.data !== 'string') return;
+      const { id, method }: { id: number; method: string } = JSON.parse(e.data);
+      if (method === 'CSS.setStyleTexts') edits.add(id);
+    };
+    parent.addEventListener('message', onSent);
+    const answers: (() => void)[] = [];
+    // Every answer from the page goes through this method of the host's events.
+    const dispatch = events.dispatchEventToListeners;
+    events.dispatchEventToListeners = (type, data) => {
+      const answer = () => dispatch.call(events, type, data);
+      if (typeof data === 'string' && edits.has(JSON.parse(data).id)) answers.push(answer);
+      else answer();
+    };
+    return {
+      count: () => answers.length,
+      release() {
+        parent.removeEventListener('message', onSent);
+        events.dispatchEventToListeners = dispatch;
+        for (const answer of answers) answer();
+      },
+    };
+  });
+  return {
+    /** Until the page has applied an edit whose answer is held. */
+    arrived: () => waitFor(() => held.evaluate(held => held.count() > 0)),
+    release: () => held.evaluate(held => held.release()),
+  };
+}
+
+/**
+ * Waits until the suggestions shown, if any, are for `text`. They follow the text a little later,
+ * and Enter and Tab accept the one selected: `black`, for `blue` typed over the list for `b`.
+ */
+const suggestionsFollow = (text: string) =>
+  waitFor(() =>
+    frontend.evaluate(text => {
+      const walk = (root: Document | ShadowRoot): Element | null => {
+        const found = root.querySelector('.suggest-box .selected .suggestion-title');
+        if (found) return found;
+        for (const el of root.querySelectorAll('*')) {
+          const inside = el.shadowRoot && walk(el.shadowRoot);
+          if (inside) return inside;
+        }
+        return null;
+      };
+      const selected = walk(document)?.textContent;
+      return selected === undefined || (text !== '' && selected.startsWith(text));
+    }, text)
+  );
+
+/**
+ * Types `value` in the value editor that has the focus, its first letter's edit left unanswered:
+ * the rest is typed once the page has applied that one.
+ */
+async function typeUnanswered(value: string) {
+  await waitFor(() => focused('.value'));
+  const held = await holdEdits();
+  await keys(value.charAt(0), '.value');
+  await held.arrived();
+  for (let i = 1; i < value.length; i++) {
+    await page.keyboard.type(value.charAt(i));
+    await editorHolds(value.slice(0, i + 1), '.value');
+  }
+  await suggestionsFollow(value);
+  return held;
+}
+
+/** Leaves the editor that has the focus with Escape, the first of which only closes its suggestions. */
+const cancel = () =>
+  waitFor(async () => {
+    if (!(await editing())) return true;
+    await page.keyboard.press('Escape');
+    return false;
+  });
+
+/** The names and values the Styles pane shows in the section of the rule `.e2e`. */
+const shown = async () =>
+  (await inRule('.e2e', '.sidebar-pane-closing-brace')).evaluate(brace => {
+    const lines: string[] = [];
+    const walk = (root: Element | ShadowRoot) => {
+      for (const li of root.querySelectorAll('li')) {
+        const [name, value] = ['.webkit-css-property', '.value'].map(part =>
+          li.querySelector(part)?.textContent.trim()
+        );
+        // A shorthand's longhands are not listed.
+        if (name !== undefined && !li.closest('ol.children')) lines.push(`${name}: ${value}`);
+      }
+      for (const el of root.querySelectorAll('*')) if (el.shadowRoot) walk(el.shadowRoot);
+    };
+    const section = brace.closest('.styles-section');
+    if (section) walk(section);
+    return lines;
+  });
+
+const rule = (...declarations: string[]) => `.e2e {\n${declarations.map(d => `  ${d};\n`).join('')}}\n` + MORE;
+
+test('Escape takes back a preview that is still unanswered', { skip }, async () => {
+  await edit(() => find('.webkit-css-property', 'color'));
+  await page.keyboard.press('Tab');
+  const held = await typeUnanswered('green');
+  await cancel();
+  await held.release();
+  await idle(frontend);
+  assert.equal((await state('color')).text, rule('color: blue', 'padding: 1px'));
+  assert.deepEqual(await shown(), ['color: blue', 'padding: 1px']);
+});
+
+test('Escape removes a new property whose preview is still unanswered', { skip }, async () => {
+  await edit(() => inRule('.e2e', '.sidebar-pane-closing-brace'), true);
+  await keys('margin', '.webkit-css-property');
+  await page.keyboard.type(':');
+  const held = await typeUnanswered('3px');
+  await cancel();
+  await held.release();
+  await idle(frontend);
+  assert.equal((await state('margin-top')).text, rule('color: blue', 'padding: 1px'));
+  assert.deepEqual(await shown(), ['color: blue', 'padding: 1px']);
+});
+
+test('Tab commits a value whose preview is still unanswered, and the next one', { skip }, async () => {
+  await edit(() => find('.webkit-css-property', 'color'));
+  await page.keyboard.press('Tab');
+  const color = await typeUnanswered('green');
+  await page.keyboard.press('Tab');
+  await color.release();
+  // On to the name of the next property, and its value.
+  await editorHolds('padding', '.webkit-css-property');
+  await page.keyboard.press('Tab');
+  const padding = await typeUnanswered('2px');
+  await page.keyboard.press('Tab');
+  await padding.release();
+  await editorHolds('', '.webkit-css-property');
+  await cancel();
+  await idle(frontend);
+  assert.equal((await state('color')).text, rule('color: green', 'padding: 2px'));
+  assert.deepEqual(await shown(), ['color: green', 'padding: 2px']);
+});
+
+test('Enter commits a value whose preview is still unanswered', { skip }, async () => {
+  await edit(() => find('.webkit-css-property', 'color'));
+  await page.keyboard.press('Tab');
+  const held = await typeUnanswered('blue');
+  await page.keyboard.press('Enter');
+  await held.release();
+  await editorHolds('padding', '.webkit-css-property');
+  await cancel();
+  await idle(frontend);
+  assert.equal((await state('color')).computed, 'rgb(0, 0, 255)');
+  assert.equal((await state('color')).text, rule('color: blue', 'padding: 2px'));
+  assert.deepEqual(await shown(), ['color: blue', 'padding: 2px']);
 });
 
 test('changing the selector writes it as typed', { skip }, async () => {
@@ -299,14 +516,12 @@ test('a new rule from the toolbar applies to the element', { skip }, async () =>
   await (await find('[aria-label="New style rule"]')).click();
   // The new rule's selector is being edited: keep it (Tab), then type a property.
   await waitFor(editing);
-  await new Promise(r => setTimeout(r, 300));
+  await idle(frontend);
   await page.keyboard.press('Tab');
-  await new Promise(r => setTimeout(r, 300));
-  await waitFor(editing);
-  await page.keyboard.type('outline-style:', { delay: 40 });
-  await page.keyboard.type('dotted', { delay: 40 });
-  await page.keyboard.press('Enter');
-  await page.keyboard.press('Escape');
-  await waitFor(async () => (await state('outline-style')).computed === 'dotted');
+  await editorHolds('', '.webkit-css-property');
+  await keys('outline-style', '.webkit-css-property');
+  await page.keyboard.type(':');
+  await typeValue('dotted', 'outline-style', 'dotted');
+  assert.equal((await state('outline-style')).computed, 'dotted');
   assert.deepEqual(errors, []);
 });

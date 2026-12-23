@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { get, linkedUrl } from '../../../../test-support/oopif/oopif-sides.ts';
 import { launchOopif, RawCdp } from '../../../../test-support/oopif/oopif.ts';
 import type { Env } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 
@@ -24,7 +25,7 @@ interface Client {
   events(): Promise<{ sessionId: string; method: string; params: unknown }[]>;
 }
 
-async function waitFor<T>(get: () => Promise<T | undefined>, timeout = 5000): Promise<T> {
+async function waitFor<T>(get: () => Promise<T | undefined>, timeout = WAIT_LIMIT): Promise<T> {
   const start = Date.now();
   for (;;) {
     const value = await get();
@@ -167,7 +168,8 @@ for (const [name, open] of [
       // One client's Runtime.enable is its own.
       await a.send('Runtime.enable', {}, sa);
       await waitFor(async () => ((await contexts(a, sa)) > 0 ? true : undefined));
-      await new Promise(r => setTimeout(r, 300));
+      // The iframe has reported its context by now: one for b would come on its session before this reply.
+      assert.match(await documentUrl(b, sb), /frame-link-child/);
       assert.equal(await contexts(b, sb), 0);
       await b.send('Runtime.enable', {}, sb);
       await waitFor(async () => ((await contexts(b, sb)) > 0 ? true : undefined));

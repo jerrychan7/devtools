@@ -4,6 +4,7 @@ import type { Protocol } from 'devtools-protocol';
 import type { ProtocolMapping } from 'devtools-protocol/types/protocol-mapping.js';
 import { diffSubset, launch, openPage, waitForBoth, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 type Commands = ProtocolMapping.Commands;
 
@@ -100,7 +101,7 @@ describe('DOMStorage', () => {
     );
     // Events reach the test asynchronously; Chrome does not report a synthetic event.
     let events = await t.ours.events('DOMStorage.domStorageItemAdded');
-    for (let i = 0; !events.length && i < 50; i++) {
+    for (const start = Date.now(); !events.length && Date.now() - start < WAIT_LIMIT;) {
       await new Promise(resolve => setTimeout(resolve, 100));
       events = await t.ours.events('DOMStorage.domStorageItemAdded');
     }

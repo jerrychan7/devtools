@@ -1,0 +1,59 @@
+diff --git a/front_end/panels/elements/StylePropertyTreeElement.ts b/front_end/panels/elements/StylePropertyTreeElement.ts
+index be39e01336..13be52028c 100644
+--- a/front_end/panels/elements/StylePropertyTreeElement.ts
++++ b/front_end/panels/elements/StylePropertyTreeElement.ts
+@@ -2452,6 +2452,8 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement {
+   private expandElement: Icon|null = null;
+   private originalPropertyText = '';
+   private hasBeenEditedIncrementally = false;
++  // Live previews not applied yet: `hasBeenEditedIncrementally` is only set once one is.
++  #pendingPreviews = 0;
+   private prompt: CSSPropertyPrompt|null = null;
+   private lastComputedValue: string|null = null;
+   private computedStyles: Map<string, string>|null = null;
+@@ -3589,8 +3591,13 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement {
+     this.prompt = new CSSPropertyPrompt(this, context.isEditingName, Array.from(this.#gridNames ?? []));
+     this.prompt.setAutocompletionTimeout(0);
+ 
+-    this.prompt.addEventListener(UI.TextPrompt.Events.TEXT_CHANGED, () => {
+-      void this.applyFreeFlowStyleTextEdit(context);
++    this.prompt.addEventListener(UI.TextPrompt.Events.TEXT_CHANGED, async () => {
++      this.#pendingPreviews++;
++      try {
++        await this.applyFreeFlowStyleTextEdit(context);
++      } finally {
++        this.#pendingPreviews--;
++      }
+     });
+ 
+     const invalidString = this.property.getInvalidStringForInvalidProperty();
+@@ -3788,7 +3795,7 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement {
+   editingCancelled(context: Context): void {
+     this.removePrompt();
+ 
+-    if (this.hasBeenEditedIncrementally) {
++    if (this.hasBeenEditedIncrementally || this.#pendingPreviews > 0) {
+       void this.applyOriginalStyle(context);
+     } else if (this.newProperty && this.treeOutline) {
+       this.treeOutline.removeChild(this);
+@@ -4030,7 +4037,8 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement {
+ 
+     const hasBeenEditedIncrementally = this.hasBeenEditedIncrementally;
+     styleText = styleText.replace(/[\xA0\t]/g, ' ').trim();  // Replace &nbsp; with whitespace.
+-    if (!styleText.length && majorChange && this.newProperty && !hasBeenEditedIncrementally) {
++    // `property` is only given to restore the original style: no preview of the new property was applied then.
++    if (!styleText.length && (majorChange || property) && this.newProperty && !hasBeenEditedIncrementally) {
+       // The user deleted everything and never applied a new property value via Up/Down scrolling/live editing, so remove the tree element and update.
+       this.parent?.removeChild(this);
+       return;
+@@ -4109,7 +4117,9 @@ export class StylePropertyTreeElement extends UI.TreeOutline.TreeElement {
+       this.#lastCommittedProperty = {name: newName, value: newValue};
+     }
+ 
+-    if (currentNode === this.node()) {
++    // Redrawing the section disconnects this element, and an edit still queued (the value committed, or the original
++    // one restored, before this preview was answered) would be dropped: leave the redraw to that edit.
++    if (currentNode === this.node() && !this.applyStyleThrottler.process) {
+       this.updatePane();
+     }
+ 

@@ -9,6 +9,7 @@ import { readFile } from 'node:fs/promises';
 import type { Page } from 'puppeteer-core';
 import { PROBE_BUNDLE, launch, openPage, setUpAndTearDown } from '../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../test-support/until.ts';
 
 declare global {
   interface Window {
@@ -111,6 +112,32 @@ function wrapScan(): void {
 async function wrappedBeforeGoto(page: Page): Promise<void> {
   await page.evaluateOnNewDocument(await readFile(PROBE_BUNDLE, 'utf8'));
   await page.evaluateOnNewDocument(wrapNatives);
+}
+
+/**
+ * Evaluates `expression` in a world of its own of the page (Chrome's), whose functions are not the wrapped ones:
+ * waiting there makes no call the wrappers record.
+ */
+async function apart(t: TestPage, expression: string): Promise<unknown> {
+  const { frameTree } = await t.chrome.send('Page.getFrameTree');
+  const { executionContextId } = await t.chrome.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id });
+  const { result, exceptionDetails } = await t.chrome.send('Runtime.evaluate', {
+    expression,
+    contextId: executionContextId,
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  assert.equal(exceptionDetails, undefined, exceptionDetails?.exception?.description);
+  return result.value;
+}
+
+/** Two frames of the page. */
+const FRAMES = 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))';
+
+/** Waits until `condition` holds in the world of `apart`, read again each frame. */
+async function untilApart(t: TestPage, condition: string, what: string): Promise<void> {
+  for (const start = Date.now(); !(await apart(t, `${FRAMES}.then(() => ${condition})`));)
+    if (Date.now() - start > WAIT_LIMIT) throw new Error(`timed out waiting for ${what}`);
 }
 
 let env: Env | undefined;
@@ -227,10 +254,13 @@ test('a rewrite the page keeps putting back is paced, with no call of the agent 
   });
   await watch(t, true);
   await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 7 } });
-  // The agent's frames and timers run meanwhile; the test waits in Node, which makes no call of the page's.
-  await new Promise(resolve => setTimeout(resolve, 400));
+  // The agent's frames and timers run meanwhile, till the rewrite was held and resumed.
+  for (const start = Date.now(); (await t.page.evaluate(() => window.__natRestores)) < 2;) {
+    if (Date.now() - start > WAIT_LIMIT) throw new Error('timed out waiting for the page to put its text back twice');
+    await apart(t, FRAMES);
+  }
   await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });
-  await new Promise(resolve => setTimeout(resolve, 100));
+  await apart(t, FRAMES);
   const seen = await watch(t, false);
   const restores = await t.page.evaluate(() => window.__natRestores);
   // The page did put its text back, so the rewrite was held and resumed, not made once.
@@ -279,13 +309,22 @@ test('the scan and the sheets of forced colors call no page wrapper', async () =
     document.body.insertAdjacentHTML('beforeend', '<p id="fc-added" style="color: rgb(4, 5, 6)">added</p>');
     window.__natWatch = true;
   });
-  // The test waits in Node, which makes no call of the page's.
-  await new Promise(resolve => setTimeout(resolve, 300));
+  await untilApart(
+    t,
+    "getComputedStyle(document.getElementById('fc-added')).color === 'rgb(255, 255, 255)'",
+    'forced colors'
+  );
+  await apart(t, FRAMES);
   const seen = await watch(t, false);
   const during = [await color('fc-kept'), await color('fc-added')];
   await watch(t, true);
   await t.ours.send('Emulation.setEmulatedMedia', { features: [] });
-  await new Promise(resolve => setTimeout(resolve, 100));
+  await untilApart(
+    t,
+    "getComputedStyle(document.getElementById('fc-added')).color === 'rgb(4, 5, 6)'",
+    'the page colors back'
+  );
+  await apart(t, FRAMES);
   const cleared = await watch(t, false);
   // Forced colors did paint: the kept element has its colour, the added one the palette's text.
   assert.deepEqual(during, ['rgb(1, 2, 3)', 'rgb(255, 255, 255)']);

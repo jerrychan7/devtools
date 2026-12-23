@@ -5,8 +5,9 @@ import { existsSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Page } from 'puppeteer-core';
-import { launch, setUpAndTearDown } from '../../support/browser.ts';
+import { drawn, launch, setUpAndTearDown } from '../../support/browser.ts';
 import type { Env } from '../../support/browser.ts';
+import { WAIT_LIMIT } from '../../../packages/devtools-anywhere/test-support/until.ts';
 
 const built = existsSync(new URL('../../../packages/devtools-frontend/dist/anywhere_app.html', import.meta.url));
 const skip = built ? false : 'run `pnpm --filter @devtools-anywhere/devtools-frontend build:frontend` first';
@@ -20,7 +21,7 @@ setUpAndTearDown(
   () => env?.close()
 );
 
-async function waitFor(check: () => Promise<boolean>, what: string, timeout = 15000): Promise<void> {
+async function waitFor(check: () => Promise<boolean>, what: string, timeout = WAIT_LIMIT): Promise<void> {
   const start = Date.now();
   while (!(await check())) {
     if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${what}`);
@@ -130,8 +131,9 @@ test('the info bar\'s "Don\'t show again" keeps it away after a reload, not the 
     await waitFor(async () => !(await hasText(page, KEPT_OPEN)), 'the info bar to close');
     await page.reload();
     await waitFor(() => hasLabel(page, 'Reload page'), 'the toolbar');
-    // The bar would go in a task after the toolbar.
-    await new Promise(r => setTimeout(r, 500));
+    // The bar would go in a task queued as the toolbar is made (anywhere_app.ts): this one is queued later.
+    await page.evaluate(() => new Promise(r => setTimeout(r)));
+    await drawn(page);
     assert.equal(await hasText(page, KEPT_OPEN), false);
     assert.equal(await hasLabel(page, 'Stop keeping DevTools open'), true);
   } finally {

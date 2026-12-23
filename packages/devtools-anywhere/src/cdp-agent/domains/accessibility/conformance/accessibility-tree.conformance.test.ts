@@ -90,9 +90,7 @@ for (const [file, setups] of files)
         // one. Ours keeps the slot as Chrome has it before (a details closed from the start, as
         // pages load it), so a comparison Chrome's tree changed under is made again on a new body.
         for (let round = 1; ; round++) {
-          await setBody(t, group.html);
-          const setup = setups[group.name];
-          if (setup) await t.page.evaluate(setup);
+          await setBody(t, group.html, setups[group.name]);
           const [ours, chrome] = await Promise.all([fullTree(t.ours), fullTree(t.chrome)]);
           // Then the nodes as getFullAXTree lists them, in Chrome's order, with the pseudo-elements
           // whose backend ids list markers and generated content carry. In the same test: setting

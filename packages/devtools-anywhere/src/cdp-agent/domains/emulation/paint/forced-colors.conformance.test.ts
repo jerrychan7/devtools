@@ -8,7 +8,9 @@ import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Frame } from 'puppeteer-core';
 import type { Env, Side, TestPage } from '../../../../../test-support/conformance.ts';
+import { frames } from '../../../../../test-support/waits.ts';
 import { agreement, decodePng, mismatches, type Box, type Pixels } from '../../../../../test-support/png-pixels.ts';
+import { PAGE_WAIT_LIMIT, WAIT_LIMIT } from '../../../../../test-support/until.ts';
 
 /** Per channel, how far a pixel may be from Chrome's and still count as the same (antialiasing, dithering). */
 const TOLERANCE = 2;
@@ -148,7 +150,11 @@ for (const scheme of ['light', 'dark'] as const)
         // The browser's scheme is set, whatever the system's: Chrome's palette follows it, so each test runs
         // under the light palette and the dark one.
         env = await launch([`--blink-settings=preferredColorScheme=${scheme === 'dark' ? 0 : 1}`]);
-        t = await openPage(env, ['DOM.attributeModified', 'DOM.attributeRemoved']);
+        // `__MO`: the browser's own constructor, taken in each frame before the probe hooks it. Its observers see the
+        // marks, as those a page made before the probe ran do.
+        t = await openPage(env, ['DOM.attributeModified', 'DOM.attributeRemoved'], page =>
+          page.evaluateOnNewDocument(() => Reflect.set(window, '__MO', window.MutationObserver))
+        );
         // Taller than the page and the elements the tests add below it, so that every element compared lies inside the
         // screenshot: png-pixels.ts throws on a box that does not.
         await t.page.setViewport({ width: 800, height: 1000 });
@@ -390,7 +396,58 @@ for (const scheme of ['light', 'dark'] as const)
       }
     });
 
-    test('a page that adds an element for each attribute change it sees does not loop with the marks', async ctx => {
+    /** A gradient, which forced colors take away: ours marks the element for it. */
+    const GRADIENT = '<i style="background: linear-gradient(red, blue)">i</i>';
+
+    /** What the page's observer in #loop made of the marks (see observed). */
+    interface Observed {
+      /** The gradients it added in the first two seconds, by the page's clock. */
+      added: number;
+      /** Those it added in those two seconds and, where the page is slow, until 120 frames had passed. */
+      inFrames: number;
+      /** The gradients left once it stopped answering. */
+      gradients: number;
+    }
+
+    /**
+     * Adds a gradient to #loop, whose observer (`__loop`: what stops it, and when it added each of its own) answers
+     * the mark of it, and lets it answer for two seconds and 120 frames. The scan's waits are frames, counted as the
+     * agent counts them (core/turn.ts: a frame, or 50 ms where none comes): a busy page has fewer in two seconds, so
+     * the least it adds is told by frames and the most by its clock, neither by when this process gets to ask.
+     */
+    async function observed(): Promise<Observed> {
+      const { from, times } = await t.page.evaluate(async html => {
+        const state = Reflect.get(window, '__loop') as { stop(): void; times: number[] };
+        const from = performance.now();
+        document.getElementById('loop')?.insertAdjacentHTML('beforeend', html);
+        for (let frames = 0; frames < 120 || performance.now() - from < 2000; frames++)
+          await new Promise(resolve => {
+            requestAnimationFrame(resolve);
+            setTimeout(resolve, 50);
+          });
+        state.stop();
+        return { from, times: state.times };
+      }, GRADIENT);
+      // The page adds no more: every gradient there is taken away, the held ones within the longest wait.
+      const left = () =>
+        t.page.evaluate(
+          () =>
+            Array.from(document.querySelectorAll('#loop i')).filter(
+              el => getComputedStyle(el).backgroundImage !== 'none'
+            ).length
+        );
+      const until = Date.now() + WAIT_LIMIT;
+      let gradients = await left();
+      while (gradients && Date.now() < until) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        gradients = await left();
+      }
+      return { added: times.filter(at => at - from < 2000).length, inFrames: times.length, gradients };
+    }
+    /** Chrome writes nothing the page sees, so the page adds nothing. */
+    const UNSEEN: Observed = { added: 0, inFrames: 0, gradients: 0 };
+
+    test('a page that sees the marks and adds an element for each does not loop with them', async ctx => {
       /** The page's observer adds a gradient to #loop for each attribute record there, up to `LIMIT` of them. */
       const LIMIT = 200;
       const loop = async (side: Side) => {
@@ -398,41 +455,19 @@ for (const scheme of ['light', 'dark'] as const)
           const box = document.createElement('div');
           box.id = 'loop';
           document.body.append(box);
-          let added = 0;
-          const observer = new MutationObserver(records => {
-            for (let i = 0; i < records.length && added < limit; i++) {
-              added++;
+          const times: number[] = [];
+          const observer = new (Reflect.get(window, '__MO') as typeof MutationObserver)(records => {
+            for (let i = 0; i < records.length && times.length < limit; i++) {
+              times.push(performance.now());
               box.insertAdjacentHTML('beforeend', '<i style="background: linear-gradient(red, blue)">i</i>');
             }
           });
           observer.observe(box, { attributes: true, subtree: true });
-          Reflect.set(window, '__loop', { stop: () => observer.disconnect(), added: () => added });
+          Reflect.set(window, '__loop', { stop: () => observer.disconnect(), times });
         }, LIMIT);
-        const images = () =>
-          t.page.evaluate(() =>
-            Array.from(document.querySelectorAll('#loop i'), el => getComputedStyle(el).backgroundImage)
-          );
         await side.send('Emulation.setEmulatedMedia', FORCED);
         try {
-          await t.page.evaluate(() =>
-            document
-              .getElementById('loop')
-              ?.insertAdjacentHTML('beforeend', '<i style="background: linear-gradient(red, blue)">i</i>')
-          );
-          await new Promise(resolve => setTimeout(resolve, 2000));
-          const added = await t.page.evaluate(() => {
-            const state = Reflect.get(window, '__loop') as { stop(): void; added(): number };
-            state.stop();
-            return state.added();
-          });
-          // The page adds no more: every gradient there is taken away, the held ones within the longest wait.
-          const start = Date.now();
-          let left = await images();
-          while (left.some(image => image !== 'none') && Date.now() - start < 3000) {
-            await new Promise(resolve => setTimeout(resolve, 50));
-            left = await images();
-          }
-          return { added, gradients: left.filter(image => image !== 'none').length };
+          return await observed();
         } finally {
           await t.page.evaluate(() => document.getElementById('loop')?.remove());
           await side.send('Emulation.setEmulatedMedia', CLEAR);
@@ -441,12 +476,12 @@ for (const scheme of ['light', 'dark'] as const)
       };
       const chrome = await loop(t.chrome);
       const ours = await loop(t.ours);
-      // Chrome writes nothing the page sees. Our marks are attributes, which this page answers: the scan waits
-      // longer each time, so the page adds a few elements in two seconds, not all it would.
+      // Our marks are attributes, which this page answers: after 64 answers the scan waits longer each time, so the
+      // page adds a few more in two seconds, not all it would.
       ctx.diagnostic(`answers in the observer's callback: ${ours.added} in two seconds`);
-      assert.deepEqual(chrome, { added: 0, gradients: 0 });
+      assert.deepEqual(chrome, UNSEEN);
       assert.equal(ours.gradients, 0);
-      assert.ok(ours.added >= 1 && ours.added <= 12, `the page added ${ours.added} elements`);
+      assert.ok(ours.inFrames >= 1 && ours.added <= 80, `the page added ${JSON.stringify(ours)}`);
     });
 
     test('an element slotted into a shadow tree keeps the colors of the element its slot is in', async () => {
@@ -477,9 +512,6 @@ for (const scheme of ['light', 'dark'] as const)
       assert.equal(chrome[0], 'rgb(0, 136, 0)');
     });
 
-    /** A gradient, which forced colors take away: ours marks the element for it. */
-    const GRADIENT = '<i style="background: linear-gradient(red, blue)">i</i>';
-
     /**
      * How a page answers a mark: in a microtask, a frame callback, a MessageChannel message, a scheduler.postTask()
      * callback, or a timer of that many ms.
@@ -487,24 +519,23 @@ for (const scheme of ['light', 'dark'] as const)
     type Answer = 'microtask' | 'frame' | 'message' | 'postTask' | number;
 
     /**
-     * A page whose observer answers each attribute record of #loop with one more gradient there, `how`, up to 500 of
-     * them: how many it has added two seconds after the first one, and how many gradients are left some time after it
-     * stopped answering.
+     * A page whose observer, one that sees the marks, answers each attribute record of #loop with one more gradient
+     * there, `how`, up to 500 of them.
      */
-    async function answers(side: Side, how: Answer): Promise<{ added: number; gradients: number }> {
+    async function answers(side: Side, how: Answer): Promise<Observed> {
       await t.page.evaluate(how => {
         const box = document.createElement('div');
         box.id = 'loop';
         document.body.append(box);
-        let added = 0;
+        const times: number[] = [];
         const add = () => {
-          if (added++ < 500)
+          if (times.push(performance.now()) <= 500)
             box.insertAdjacentHTML('beforeend', '<i style="background: linear-gradient(red, blue)">i</i>');
         };
         const channel = new MessageChannel();
         channel.port1.onmessage = add;
         const scheduler = Reflect.get(window, 'scheduler') as { postTask(task: () => void): Promise<void> };
-        const observer = new MutationObserver(records => {
+        const observer = new (Reflect.get(window, '__MO') as typeof MutationObserver)(records => {
           for (let i = 0; i < records.length; i++) {
             if (how === 'microtask') queueMicrotask(add);
             else if (how === 'frame') requestAnimationFrame(add);
@@ -514,29 +545,11 @@ for (const scheme of ['light', 'dark'] as const)
           }
         });
         observer.observe(box, { attributes: true, subtree: true });
-        Reflect.set(window, '__loop', { stop: () => observer.disconnect(), added: () => added });
+        Reflect.set(window, '__loop', { stop: () => observer.disconnect(), times });
       }, how);
       await side.send('Emulation.setEmulatedMedia', FORCED);
       try {
-        await t.page.evaluate(html => document.getElementById('loop')?.insertAdjacentHTML('beforeend', html), GRADIENT);
-        await new Promise(resolve => setTimeout(resolve, 2000));
-        const added = await t.page.evaluate(() => {
-          const state = Reflect.get(window, '__loop') as { stop(): void; added(): number };
-          state.stop();
-          return state.added();
-        });
-        // The page adds no more: every gradient there is taken away, the held ones within the longest wait.
-        const images = () =>
-          t.page.evaluate(() =>
-            Array.from(document.querySelectorAll('#loop i'), el => getComputedStyle(el).backgroundImage)
-          );
-        const start = Date.now();
-        let left = await images();
-        while (left.some(image => image !== 'none') && Date.now() - start < 3000) {
-          await new Promise(resolve => setTimeout(resolve, 50));
-          left = await images();
-        }
-        return { added, gradients: left.filter(image => image !== 'none').length };
+        return await observed();
       } finally {
         await t.page.evaluate(() => document.getElementById('loop')?.remove());
         await side.send('Emulation.setEmulatedMedia', CLEAR);
@@ -544,39 +557,38 @@ for (const scheme of ['light', 'dark'] as const)
       }
     }
 
-    test('a page that answers the marks in a microtask or a task of no delay is backed off', async ctx => {
+    /**
+     * The most answers from a microtask, a task or a frame in two seconds: about 71, and more where a slow machine
+     * runs two frames before a task, which starts the count again. A scan that did not wait would let the page add 500.
+     */
+    const MOST_ANSWERS = 200;
+
+    test('a page that sees the marks and answers them within a frame is backed off', async ctx => {
       const names = {
         microtask: 'a microtask',
         0: 'a timer of no delay',
         message: 'a message',
         postTask: 'postTask()',
+        frame: 'a frame callback',
       };
-      for (const how of ['microtask', 0, 'message', 'postTask'] as const) {
-        // Chrome writes nothing the page sees, so the page adds nothing. Ours marks, which this page answers in the
-        // turn of the mark: the scan waits longer each time.
-        assert.deepEqual(await answers(t.chrome, how), { added: 0, gradients: 0 });
+      for (const how of ['microtask', 0, 'message', 'postTask', 'frame'] as const) {
+        // Ours marks, which this page answers: after 64 answers the scan waits longer each time.
+        assert.deepEqual(await answers(t.chrome, how), UNSEEN);
         const ours = await answers(t.ours, how);
         ctx.diagnostic(`answers from ${names[how]}: ${ours.added} in two seconds`);
         assert.equal(ours.gradients, 0);
-        assert.ok(ours.added >= 1 && ours.added <= 12, `the page added ${ours.added} elements`);
+        assert.ok(ours.inFrames >= 1 && ours.added <= MOST_ANSWERS, `the page added ${JSON.stringify(ours)}`);
       }
     });
 
-    test('a page that answers the marks from a later frame or timer goes on at its own pace', async ctx => {
-      // docs/limitations.md says so: an answer from a later task of the page's is not told from an addition of its
-      // own, so it is marked at once, which the page answers again, about once a frame or once a timer.
-      for (const [how, most] of [
-        ['frame', 260],
-        [50, 45],
-      ] as const) {
-        assert.deepEqual(await answers(t.chrome, how), { added: 0, gradients: 0 });
-        const ours = await answers(t.ours, how);
-        ctx.diagnostic(
-          `answers from ${how === 'frame' ? 'a frame callback' : `a ${how} ms timer`}: ${ours.added} in two seconds`
-        );
-        assert.equal(ours.gradients, 0);
-        assert.ok(ours.added > 12 && ours.added <= most, `the page added ${ours.added} elements`);
-      }
+    test('a page that sees the marks and answers them from a later timer goes on at its own pace', async ctx => {
+      // docs/limitations.md says so: two frames without a mark end an exchange, so that each answer is marked at once,
+      // which the page answers again, about once a timer.
+      assert.deepEqual(await answers(t.chrome, 50), UNSEEN);
+      const ours = await answers(t.ours, 50);
+      ctx.diagnostic(`answers from a 50 ms timer: ${ours.added} in two seconds`);
+      assert.equal(ours.gradients, 0);
+      assert.ok(ours.inFrames > 12 && ours.added <= 45, `the page added ${JSON.stringify(ours)}`);
     });
 
     /** How a page adds gradients of its own: each step is run in turn, in one document. */
@@ -588,16 +600,17 @@ for (const scheme of ['light', 'dark'] as const)
      * seconds. Gives, per step, the most frames an element waited for its mark: 0 where it is marked in the frame it
      * was added in. An element left unmarked two seconds after the last step counts as Infinity.
      */
-    const waited = (frame: Frame, steps: Step[]): Promise<number[]> =>
-      frame.evaluate(
-        async (steps, html) => {
+    const waited = async (frame: Frame, steps: Step[]): Promise<number[]> => {
+      await frame.evaluate(
+        (steps, html) => {
           const MARK = 'data-devtools-anywhere-forced-colors';
           const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
           const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
           const box = document.createElement('div');
           box.id = 'bulk';
           document.body.append(box);
-          // The frame each element was added in, and the frames it waited: the marks are seen as they are written.
+          // The frame each element was added in, and the frames it waited: the marks are seen as they are written, by
+          // the browser's own constructor.
           let now = 0;
           let counting = true;
           const tick = () => {
@@ -607,7 +620,7 @@ for (const scheme of ['light', 'dark'] as const)
           requestAnimationFrame(tick);
           const born = new Map<Node, { at: number; step: number }>();
           const longest = steps.map(() => 0);
-          const marks = new MutationObserver(records => {
+          const marks = new (Reflect.get(window, '__MO') as typeof MutationObserver)(records => {
             for (const { target } of records) {
               const was = born.get(target);
               if (!was) continue;
@@ -621,41 +634,58 @@ for (const scheme of ['light', 'dark'] as const)
             box.insertAdjacentHTML('beforeend', html.repeat(count));
             for (let i = from; i < box.children.length; i++) born.set(box.children[i] as Node, { at: now, step });
           };
-          for (const [step, how] of steps.entries()) {
-            if (how === 'once') add(step, 2000);
-            else if (how === 'microtasks')
-              for (let i = 0; i < 20; i++) {
-                await Promise.resolve();
-                add(step, 100);
+          const run = async () => {
+            for (const [step, how] of steps.entries()) {
+              if (how === 'once') add(step, 2000);
+              else if (how === 'microtasks')
+                for (let i = 0; i < 20; i++) {
+                  await Promise.resolve();
+                  add(step, 100);
+                }
+              else if (how === 'timers')
+                await Promise.all(
+                  Array.from(
+                    { length: 20 },
+                    () => new Promise<void>(resolve => setTimeout(() => resolve(add(step, 100)), 0))
+                  )
+                );
+              else {
+                const [frames, count] = how === 'frames-100' ? [20, 100] : [180, 1];
+                for (let i = 0; i < frames; i++) {
+                  await nextFrame();
+                  add(step, count);
+                }
               }
-            else if (how === 'timers')
-              await Promise.all(
-                Array.from(
-                  { length: 20 },
-                  () => new Promise<void>(resolve => setTimeout(() => resolve(add(step, 100)), 0))
-                )
-              );
-            else {
-              const [frames, count] = how === 'frames-100' ? [20, 100] : [180, 1];
-              for (let i = 0; i < frames; i++) {
-                await nextFrame();
-                add(step, count);
-              }
+              // The next step follows at once, as a page's own work does: after a frame, so that each step's first
+              // addition is in a task of its own.
+              await nextFrame();
             }
-            // The next step follows at once, as a page's own work does: after a frame, so that each step's first
-            // addition is in a task of its own.
-            await nextFrame();
-          }
-          for (let i = 0; i < 20 && born.size; i++) await pause(100);
-          counting = false;
-          marks.disconnect();
-          for (const { step } of born.values()) longest[step] = Infinity;
-          box.remove();
-          return longest;
+            for (let i = 0; i < 20 && born.size; i++) await pause(100);
+            counting = false;
+            marks.disconnect();
+            for (const { step } of born.values()) longest[step] = Infinity;
+            box.remove();
+            return longest;
+          };
+          Reflect.set(window, '__waited', run());
         },
         steps,
         GRADIENT
       );
+      // Waited for 10 frames at a time: the steps take some 400 frames, each of them slow with thousands of gradients to
+      // paint, so on a slow machine more in all than one command may last.
+      for (;;) {
+        const longest = await frame.evaluate(async () => {
+          let left = 10;
+          const later = new Promise<null>(resolve => {
+            const tick = () => (left-- ? requestAnimationFrame(tick) : resolve(null));
+            tick();
+          });
+          return Promise.race([Reflect.get(window, '__waited') as Promise<number[]>, later]);
+        });
+        if (longest) return longest;
+      }
+    };
 
     /** The document of the fixture's iframe. */
     const inner = (): Frame => {
@@ -697,29 +727,54 @@ for (const scheme of ['light', 'dark'] as const)
     });
 
     /**
-     * Starts a page in `frame` whose observer answers each mark in #held with one more gradient, in the turn of the
-     * mark, up to 500: the scan of that document is held for longer and longer. Gives what stops it and counts.
+     * Starts a page in `frame` whose observer, one that sees the marks, answers each in #held with one more gradient at
+     * once, up to 500: after 64 answers the scan of that document is held, for longer and longer. Waits for `times`
+     * answers, and with `last` ends them there, with the last one, whose wait then runs. Gives what stops the page and counts, once the last answer is marked: what is added to the document while that
+     * one is held is held with it, the additions of whatever is measured there next too.
      */
-    const answering = async (frame: Frame): Promise<() => Promise<number>> => {
-      await frame.evaluate(html => {
-        const box = document.createElement('div');
-        box.id = 'held';
-        document.body.append(box);
-        let added = 0;
-        const observer = new MutationObserver(() => {
-          if (added++ < 500) box.insertAdjacentHTML('beforeend', html);
-        });
-        observer.observe(box, { attributes: true, subtree: true });
-        Reflect.set(window, '__held', { observer, added: () => added });
-        box.insertAdjacentHTML('beforeend', html);
-      }, GRADIENT);
+    const answering = async (frame: Frame, times: number, last = false): Promise<() => Promise<number>> => {
+      await frame.evaluate(
+        (html, times, last, limit) => {
+          const box = document.createElement('div');
+          box.id = 'held';
+          document.body.append(box);
+          let added = 0;
+          return new Promise<void>((resolve, reject) => {
+            const observer = new (Reflect.get(window, '__MO') as typeof MutationObserver)(() => {
+              if (added++ < 500) box.insertAdjacentHTML('beforeend', html);
+              if (added !== times) return;
+              if (last) observer.disconnect();
+              resolve();
+            });
+            observer.observe(box, { attributes: true, subtree: true });
+            Reflect.set(window, '__held', { observer, added: () => added });
+            box.insertAdjacentHTML('beforeend', html);
+            setTimeout(
+              () => reject(new Error(`Waited ${limit} ms for ${times} answers to the marks: ${added}`)),
+              limit
+            );
+          });
+        },
+        GRADIENT,
+        times,
+        last,
+        PAGE_WAIT_LIMIT
+      );
       return () =>
-        frame.evaluate(() => {
+        frame.evaluate(async limit => {
           const state = Reflect.get(window, '__held') as { observer: MutationObserver; added(): number };
           state.observer.disconnect();
+          const unmarked = () =>
+            document.querySelectorAll('#held i:not([data-devtools-anywhere-forced-colors])').length;
+          const until = performance.now() + limit;
+          while (unmarked()) {
+            if (performance.now() > until)
+              throw new Error(`Waited ${limit} ms for the last answers' marks: ${unmarked()} left`);
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
           document.getElementById('held')?.remove();
           return state.added();
-        });
+        }, PAGE_WAIT_LIMIT);
     };
 
     test('a document that answers the marks does not hold the scan of another, nor the next forced colors', async ctx => {
@@ -730,24 +785,22 @@ for (const scheme of ['light', 'dark'] as const)
           [inner(), t.page.mainFrame(), 'the page, while the iframe answers'],
           [t.page.mainFrame(), inner(), 'the iframe, while the page answers'],
         ] as const) {
-          const stop = await answering(answerer);
-          // The answers have doubled the wait a few times by now.
-          await new Promise(resolve => setTimeout(resolve, 500));
+          // The 65th answer is held for a frame, and each after it for twice as many: the last one's is 16 frames.
+          const stop = await answering(answerer, 69);
           const steps: Step[] = ['microtasks', 'frames-100', 'frames-1'];
-          const frames = await waited(other, steps);
+          const most = await waited(other, steps);
           const added = await stop();
-          ctx.diagnostic(`${name}: ${steps.map((step, i) => `${step} ${frames[i]}`).join(', ')}; ${added} answers`);
+          ctx.diagnostic(`${name}: ${steps.map((step, i) => `${step} ${most[i]}`).join(', ')}; ${added} answers`);
           for (const [i, step] of steps.entries())
-            assert.ok((frames[i] ?? Infinity) <= MOST, `${name}: ${step} waited ${frames[i]} frames`);
-          assert.ok(added >= 1 && added <= 14, `the answering document added ${added} elements`);
+            assert.ok((most[i] ?? Infinity) <= MOST, `${name}: ${step} waited ${most[i]} frames`);
+          assert.ok(added >= 69 && added <= 80, `the answering document added ${added} elements`);
         }
         // A wait still running when forced colors end is not the next run's: the page answers, which holds the scan
-        // for frames, and forced colors are set again before those have passed.
-        const stop = await answering(t.page.mainFrame());
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        await t.page.evaluate(() =>
-          (Reflect.get(window, '__held') as { observer: MutationObserver }).observer.disconnect()
-        );
+        // for frames, and forced colors are set again before those have passed. It answers no more after the 71st
+        // time, whose wait is the longest, 64 frames.
+        // The page answered in the round before: a few frames without a mark start the count again.
+        await frames(t.page, 4);
+        const stop = await answering(t.page.mainFrame(), 71, true);
         await t.ours.send('Emulation.setEmulatedMedia', CLEAR);
         await t.ours.send('Emulation.setEmulatedMedia', FORCED);
         const [again] = await waited(t.page.mainFrame(), ['microtasks']);

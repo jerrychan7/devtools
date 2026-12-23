@@ -3,10 +3,34 @@
  * writes into the page (the emulation's rewrites of attributes) are not changes of the page's:
  * {@link quietMutations} keeps them out of what these observers see, after giving them the
  * changes the page made so far.
+ *
+ * The page's own observers are kept from the marks the agent puts on elements (HIDDEN_ATTRIBUTES), as the page could
+ * answer one with a change that is marked in turn: the probe's hook of `MutationObserver` gives their records to
+ * {@link dropMarks} first. The attributes' names are ours, so a record of one is told by its name alone; a page that
+ * writes such an attribute itself gets no record of that either. The emulation's rewrites of the page's own attributes
+ * are not kept from it: the value the page reads did change.
  */
 import { takeRecords } from '../natives';
+import { HIDDEN_ATTRIBUTES } from './nodes';
 
 type Deliver = (records: MutationRecord[]) => void;
+
+/** Whether a mark was ever written: until then no record is looked at. */
+let marked = false;
+
+/** To be called before a mark is written: {@link dropMarks} takes out the records of marks from then on. */
+export const willMark = (): void => void (marked = true);
+
+/** Takes the records of the agent's marks out of `records`, in place: the array and the order stay the browser's. */
+export function dropMarks(records: MutationRecord[]): void {
+  if (!marked) return;
+  let kept = 0;
+  for (const record of records) {
+    const name = record.attributeName;
+    if (name === null || !HIDDEN_ATTRIBUTES.includes(name)) records[kept++] = record;
+  }
+  records.length = kept;
+}
 
 const sinks = new Map<MutationObserver, Deliver>();
 

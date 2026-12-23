@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, waitForBoth, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -35,12 +36,7 @@ const parsed = async (side: Side, query: string) =>
 
 /** Waits until `side` has reported the script added with `query`. */
 async function waitParsed(side: Side, query: string) {
-  for (let i = 0; i < 50; i++) {
-    const event = await parsed(side, query);
-    if (event) return event;
-    await new Promise(r => setTimeout(r, 100));
-  }
-  throw new Error(`timed out waiting for scriptParsed of resource.js?${query}`);
+  return until(() => parsed(side, query), `scriptParsed of resource.js?${query}`);
 }
 
 test('scripts loaded before enable are reported', async () => {
@@ -81,9 +77,10 @@ test('inline scripts are not reported', async () => {
     document.head.append(s);
   });
   // Chrome reports a script-inserted inline script with an empty URL; we cannot locate it, so leave it out.
-  for (let i = 0; i < 50 && !(await t.chrome.events('Debugger.scriptParsed')).some(e => e.url === ''); i++)
-    await new Promise(r => setTimeout(r, 100));
-  assert.ok((await t.chrome.events('Debugger.scriptParsed')).some(e => e.url === ''));
+  await until(
+    async () => (await t.chrome.events('Debugger.scriptParsed')).some(e => e.url === ''),
+    "Chrome's scriptParsed of the inline script"
+  );
   await addScript('after-inline');
   await waitParsed(t.ours, 'after-inline');
   const urls = (await t.ours.events('Debugger.scriptParsed')).map(e => e.url);

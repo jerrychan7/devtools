@@ -246,6 +246,8 @@ export class SheetRegistry {
         listeners.add(onLoaded);
         continue;
       }
+      // Known to be missing: asking again would only make another failing request.
+      if (this.#loadingFailed(sheet)) continue;
       let readable = true;
       try {
         void sheet.cssRules;
@@ -452,6 +454,16 @@ export class SheetRegistry {
     return this.isInspector(sheet) ? 'inspector' : 'regular';
   }
 
+  /**
+   * Whether the file of the sheet was answered with an error (a 404): its sheet is empty then. Not
+   * told for one from another origin without CORS: its status is hidden from the page.
+   */
+  #loadingFailed(sheet: CSSStyleSheet): boolean {
+    if (!sheet.href || this.isUnreadable(sheet) || this.rulesOf(sheet).length) return false;
+    const entries = this.realmOf(sheet).performance.getEntriesByName(sheet.href, 'resource');
+    return ((entries.at(-1) as PerformanceResourceTiming | undefined)?.responseStatus ?? 0) >= 400;
+  }
+
   header(sheet: CSSStyleSheet): Protocol.CSS.CSSStyleSheetHeader {
     // What the page wrote through the styles it took counts for isMutable (at most once a microtask).
     settle();
@@ -486,7 +498,7 @@ export class SheetRegistry {
       isMutable: constructed || rulesChanged(sheet),
       isConstructed: constructed,
       // Like Chrome, for constructed sheets and those of files.
-      ...((constructed || !!sheet.href) && { loadingFailed: false }),
+      ...((constructed || !!sheet.href) && { loadingFailed: this.#loadingFailed(sheet) }),
       startLine: 0,
       startColumn: 0,
       length: text.length,

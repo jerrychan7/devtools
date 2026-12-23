@@ -9,6 +9,7 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -92,7 +93,7 @@ async function highlight(side: Side, id: string | null) {
 
 /** Waits for our overlay to have drawn something: inspector-overlay.js loads on the first draw. */
 async function drawn() {
-  for (let i = 0; i < 100; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     await frames();
     if ((await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls())).length) return;
   }

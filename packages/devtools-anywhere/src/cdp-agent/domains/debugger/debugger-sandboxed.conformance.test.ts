@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import type { Env } from '../../../../../../tests/support/browser.ts';
 import { launchOopif } from '../../../../test-support/oopif/oopif.ts';
 import { chromeSide, get, type MergedSide, oursSide } from '../../../../test-support/oopif/merged-sides.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let ours: MergedSide | undefined;
@@ -47,7 +48,7 @@ async function sandboxedContext(side: MergedSide): Promise<unknown> {
 /** The probe's scriptParsed in the sandboxed frame's context, waited for. */
 async function probeParsed(side: MergedSide): Promise<Record<string, unknown>> {
   const contextId = await sandboxedContext(side);
-  for (let i = 0; i < 50; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     const event = (await side.events()).find(
       e =>
         e.method === 'Debugger.scriptParsed' &&

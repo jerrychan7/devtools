@@ -14,6 +14,8 @@ import {
 import type { Env, EventName, TestPage } from '../../../../test-support/conformance.ts';
 import { fixtureUrl, launchOopif } from '../../../../test-support/oopif/oopif.ts';
 import { chromeSide, get, type MergedSide, oursSide } from '../../../../test-support/oopif/merged-sides.ts';
+import { until } from '../../../../test-support/waits.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 for (const key of ['id', 'parentId', 'parentFrameId']) VOLATILE.add(key);
 
@@ -60,7 +62,7 @@ async function recorded() {
 async function sameLoader(marker: string) {
   for (const side of [t.ours, t.chrome]) {
     let sent: Protocol.Network.RequestWillBeSentEvent | undefined;
-    for (let i = 0; i < 100 && !sent; i++) {
+    for (const start = Date.now(); !sent && Date.now() - start < WAIT_LIMIT;) {
       sent = (await side.events('Network.requestWillBeSent')).find(e => e.request.url.includes(marker));
       if (!sent) await new Promise(r => setTimeout(r, 20));
     }
@@ -191,9 +193,9 @@ describe('a sandboxed iframe merged into the page', () => {
     return side.send('Runtime.evaluate', { contextId: get(created?.params['context'], 'id'), expression });
   }
 
-  /** Polls `get` till it gives a value, for up to 5 s; undefined if it never does. */
+  /** Polls `get` till it gives a value, for up to WAIT_LIMIT; undefined if it never does. */
   async function poll<T>(get: () => Promise<T | undefined>): Promise<T | undefined> {
-    for (let i = 0; i < 100; i++) {
+    for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
       const value = await get();
       if (value !== undefined) return value;
       await new Promise(r => setTimeout(r, 50));
@@ -235,13 +237,17 @@ describe('a sandboxed iframe merged into the page', () => {
       const within = async () =>
         (await pageEventsOf(side, id, from)).filter(e => e.method === 'Page.navigatedWithinDocument');
       await poll(async () => ((await within()).length > 0 ? true : undefined));
-      // A while longer, for any second report.
-      await new Promise(r => setTimeout(r, 200));
-      const events = await within();
+      // A second report of it would come before that of a navigation made after it.
+      await inFrame(side, `history.pushState(null, '', '#after')`);
+      const events = await until(
+        within,
+        seen => seen.some(e => String(e.params['url']).endsWith('#after')),
+        'the report of #after'
+      );
       results.push(events.map(e => ({ url: e.params['url'], type: e.params['navigationType'] })));
     }
     assert.deepEqual(results[0], results[1]);
-    assert.equal(results[1]?.length, 1);
+    assert.equal(results[1]?.length, 2);
     assert.match(String(results[1]?.[0]?.url), /#pushed$/);
   });
 
@@ -291,6 +297,21 @@ describe('a sandboxed iframe merged into the page', () => {
         void window.__client.send('Page.disable');
       }, { once: true })`,
     });
+    // Another client in the page, told of the navigation after this one would be: it waits for the URL too.
+    const witness = (read: string) => async () =>
+      get(get(await ours.send('Runtime.evaluate', { expression: read }), 'result'), 'value');
+    await ours.send('Runtime.evaluate', {
+      awaitPromise: true,
+      expression: `(async () => {
+        const session = window.DevtoolsAnywhere.createCdpSession();
+        window.__pageWitness = { session, urls: [] };
+        session.onMessage(m => {
+          const { method, params } = JSON.parse(m);
+          if (method === 'Page.frameNavigated') window.__pageWitness.urls.push(params.frame.url);
+        });
+        await session.call('Page.enable', {});
+      })()`,
+    });
     await inFrame(ours, `location.href = ${JSON.stringify(childUrl('4'))}`);
     const at = await poll(async () => {
       const value = get(
@@ -300,8 +321,13 @@ describe('a sandboxed iframe merged into the page', () => {
       return typeof value === 'number' ? value : undefined;
     });
     assert.ok(at !== undefined, 'disabled');
-    // Past the longest wait for the URL (twice merged.ts's URL_TIMEOUT): as in Chrome, nothing.
-    await new Promise(r => setTimeout(r, 2500));
+    // Once the witness is told, with the URL: as in Chrome, nothing for the client that disabled Page.
+    await until(
+      witness('window.__pageWitness.urls.join()'),
+      urls => String(urls).endsWith('n=4'),
+      'the witness to be told of the navigation'
+    );
+    await witness('window.__pageWitness.session.reset()')();
     const later = (await ours.events()).slice(at).filter(e => e.method.startsWith('Page.'));
     assert.deepEqual(later, []);
     await ours.send('Page.enable');

@@ -10,6 +10,7 @@ import type { ElementHandle, Frame, JSHandle, Page } from 'puppeteer-core';
 import { launch, setUpAndTearDown } from '../../support/browser.ts';
 import type { Env } from '../../support/browser.ts';
 import { UI_ENTRIES } from './ui-entries.ts';
+import { waitFor } from '../../support/real-frontend.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const BUNDLE = path.join(root, 'packages/devtools-anywhere/dist/devtools-anywhere.iife.js');
@@ -41,18 +42,6 @@ setUpAndTearDown(
   },
   () => env?.close()
 );
-
-async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Promise<NonNullable<T>> {
-  const start = Date.now();
-  for (;;) {
-    const value = await Promise.resolve()
-      .then(get)
-      .catch(() => null);
-    if (value) return value;
-    if (Date.now() - start > timeout) throw new Error('timed out');
-    await new Promise(r => setTimeout(r, 100));
-  }
-}
 
 // Layer 1: the domains registered by a real agent, from its session's handlers.
 test('every domain the agent carries out has an entry', async () => {
@@ -210,7 +199,7 @@ for (const [domain, entry] of Object.entries(UI_ENTRIES)) {
       await waitFor(async () => {
         if (entry.expand) await expandTrees(element);
         return shows(element, entry.selector, entry.text);
-      }, 8000);
+      });
     } catch {
       const shown = await element.evaluate(el => el?.textContent?.replace(/\s+/g, ' ').slice(0, 300));
       assert.fail(
@@ -250,7 +239,7 @@ for (const [domain, entry] of Object.entries(UI_ENTRIES)) {
           }, click);
           for (const text of texts) if (lines.includes(text)) seen.add(text);
           return seen.size === texts.length;
-        }, 8000);
+        });
       } catch {
         assert.fail(`${entry.view} shows ${[...seen].join(', ') || 'none'} of ${texts.join(', ')}`);
       }

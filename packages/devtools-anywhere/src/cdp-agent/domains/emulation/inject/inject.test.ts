@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Page } from 'puppeteer-core';
 import { launch, setUpAndTearDown, type Env } from '../../../../../test-support/conformance.ts';
+import { frames } from '../../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 
@@ -14,6 +15,9 @@ setUpAndTearDown(
   },
   () => env?.close()
 );
+
+/** The frames a scan of new elements may be held for (two, inject.ts), and one more. */
+const HELD = 3;
 
 /** A page with the test bundle, a paragraph, a shadow root with a span, and a same-origin iframe. */
 async function open(): Promise<Page> {
@@ -208,7 +212,7 @@ test('an injected style is taken back out of a shadow root that leaves the page,
       const host: unknown = Reflect.get(window, 'host');
       if (host instanceof HTMLElement) document.body.append(host);
     });
-    await page.evaluate(() => new Promise(r => setTimeout(r, 0)));
+    await frames(page, HELD);
     assert.equal(await adopted(), 1);
     await page.evaluate(() => window.__devtoolsAnywhereTest.emulation.injectOwnStyle('own', null));
     assert.equal(await adopted(), 0);
@@ -234,14 +238,14 @@ test('a scan visits the elements of every tree, then those added, until it is st
     await page.evaluate(() => {
       document.body.insertAdjacentHTML('beforeend', '<i id="added">added</i>');
     });
-    await page.evaluate(() => new Promise(r => setTimeout(r, 0)));
+    await frames(page, HELD);
     assert.equal((await scanned()).filter(x => x === 'added').length, 1);
     await page.evaluate(() => window.__devtoolsAnywhereTest.emulation.scanElements('ids', null));
     await page.evaluate(() => {
       Reflect.set(window, 'scanned', []);
       document.body.insertAdjacentHTML('beforeend', '<i id="after-stop">after</i>');
     });
-    await page.evaluate(() => new Promise(r => setTimeout(r, 0)));
+    await frames(page, HELD);
     assert.deepEqual(await scanned(), []);
   } finally {
     await page.close();

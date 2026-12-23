@@ -52,7 +52,7 @@ export function installProbe(): Probe {
   const socketListeners = new Set<(record: SocketRecord) => void>();
 
   const shadowRootListeners = new Set<(root: ShadowRoot) => void>();
-  const animationListeners = new Set<(animation: Animation) => void>();
+  const animationListeners = new Set<(changed: Animation | AnimationEffect) => void>();
   const hooked = new WeakSet<Console>();
   /** Records, and other windows' probes, taken into this one. */
   const adopted = new WeakSet<object>();
@@ -144,6 +144,7 @@ export function installProbe(): Probe {
       hookShadowRoots(probe.shadowRoots, shadowRootListeners, win);
       hookAnimations(animationListeners, win);
       hookMedia(win, media);
+      hookObservers(probe, win);
     },
     shadowRoots: new WeakMap(),
     onShadowRoot(listener) {
@@ -193,6 +194,7 @@ export function installProbe(): Probe {
   // the wrapper is given the converted ones (media.ts).
   hookMedia(w, media);
   hookModelContext(probe.tools);
+  hookObservers(probe, w);
 
   let seq = 0;
   const sink: NetworkSink = {
@@ -361,7 +363,7 @@ function hookShadowRoots(
  * `getAnimations()` never lists (no target, a target out of the document, finished or cancelled
  * before anyone looked) are in Chrome's Animations panel too. Nothing is kept here.
  */
-function hookAnimations(listeners: Set<(animation: Animation) => void>, w: Window & typeof globalThis) {
+function hookAnimations(listeners: Set<(changed: Animation | AnimationEffect) => void>, w: Window & typeof globalThis) {
   const ctor = w.Animation;
   const proto = w.Element.prototype;
   const animate = proto.animate;
@@ -393,11 +395,17 @@ function hookAnimations(listeners: Set<(animation: Animation) => void>, w: Windo
         tell(self);
       },
     });
-  for (const name of ['play', 'pause', 'cancel', 'reverse', 'finish', 'updatePlaybackRate']) {
-    const f: unknown = Reflect.get(animProto, name);
-    if (typeof f === 'function') Reflect.set(animProto, name, after(f));
-  }
-  for (const name of ['currentTime', 'startTime', 'playbackRate']) {
+  // An effect given another timing or other keyframes is told of itself: it does not name its animation.
+  for (const [proto, names] of [
+    [animProto, 'play pause cancel reverse finish updatePlaybackRate'],
+    [w.AnimationEffect?.prototype, 'updateTiming'],
+    [w.KeyframeEffect?.prototype, 'setKeyframes'],
+  ] as const)
+    for (const name of names.split(' ')) {
+      const f: unknown = proto && Reflect.get(proto, name);
+      if (typeof f === 'function') Reflect.set(proto, name, after(f));
+    }
+  for (const name of ['currentTime', 'startTime', 'playbackRate', 'effect']) {
     const own = Object.getOwnPropertyDescriptor(animProto, name);
     if (own?.set) Object.defineProperty(animProto, name, { ...own, set: after(own.set) });
   }
@@ -408,6 +416,42 @@ function hookAnimations(listeners: Set<(animation: Animation) => void>, w: Windo
   });
   Object.defineProperty(animProto, 'constructor', { value: proxy });
   w.Animation = proxy;
+}
+
+// ---- mutation observers ----
+
+/** Has the agent take the records of its own writes out of those the page's observers get (Probe.onRecords). */
+function hookObservers(probe: Probe, w: Window & typeof globalThis) {
+  const ctor = w.MutationObserver;
+  const proto = ctor.prototype;
+  const RealmProxy = w.Proxy;
+  const value = hide(w, ctor, {
+    construct(target, args, newTarget) {
+      const [callback, ...rest] = args;
+      // Of the window's own realm, as the browser reports the callback's errors to that window.
+      if (typeof callback === 'function')
+        args = [
+          new RealmProxy(callback, {
+            apply(f, self, given) {
+              probe.onRecords?.(given[0]);
+              if (given[0].length) Reflect.apply(f, self, given);
+            },
+          }),
+          ...rest,
+        ];
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+  for (const name of ['MutationObserver', 'WebKitMutationObserver'])
+    if (Reflect.get(w, name) === ctor) Reflect.set(w, name, value);
+  Object.defineProperty(proto, 'constructor', { value });
+  proto.takeRecords = hide(w, proto.takeRecords, {
+    apply(f, self, args) {
+      const records = Reflect.apply(f, self, args);
+      probe.onRecords?.(records);
+      return records;
+    },
+  });
 }
 
 // ---- WebMCP ----

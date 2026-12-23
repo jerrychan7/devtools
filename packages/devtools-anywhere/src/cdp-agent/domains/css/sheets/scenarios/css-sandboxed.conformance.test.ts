@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import type { Env } from '../../../../../../../../tests/support/browser.ts';
 import { launchOopif } from '../../../../../../test-support/oopif/oopif.ts';
 import { chromeSide, get, type MergedSide, oursSide } from '../../../../../../test-support/oopif/merged-sides.ts';
+import { WAIT_LIMIT } from '../../../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let ours: MergedSide | undefined;
@@ -79,7 +80,7 @@ async function setUp(side: MergedSide): Promise<SetUp> {
       "getComputedStyle(document.getElementById('target')).color"
   );
   let added;
-  for (let i = 0; i < 50 && !added; i++, await new Promise(r => setTimeout(r, 100)))
+  for (const start = Date.now(); !added && Date.now() - start < WAIT_LIMIT; await new Promise(r => setTimeout(r, 100)))
     added = (await side.events()).findLast(
       e => e.method === 'CSS.styleSheetAdded' && get(e.params['header'], 'frameId') === frameId
     );

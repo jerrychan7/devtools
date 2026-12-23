@@ -9,6 +9,8 @@ import { startRemoteServer, type RemoteServer } from '@devtools-anywhere/remote-
 import { startServer } from '../../playground/server.ts';
 import { launch, setUpAndTearDown } from '../support/browser.ts';
 import type { Env } from '../support/browser.ts';
+import { waitFor } from '../support/real-frontend.ts';
+import { WAIT_LIMIT } from '../../packages/devtools-anywhere/test-support/until.ts';
 
 let env: Env | undefined;
 let remote: RemoteServer | undefined;
@@ -29,18 +31,6 @@ setUpAndTearDown(
 );
 
 const KEY = 'devtools-anywhere:emulation';
-
-async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Promise<NonNullable<T>> {
-  const start = Date.now();
-  for (;;) {
-    const value = await Promise.resolve()
-      .then(get)
-      .catch(() => null);
-    if (value) return value;
-    if (Date.now() - start > timeout) throw new Error('timed out');
-    await new Promise(r => setTimeout(r, 100));
-  }
-}
 
 /** A stand-in remote DevTools client. */
 class Client {
@@ -188,25 +178,28 @@ test('restored from the back/forward cache, the page does not see the copy eithe
     await page.evaluate(k => sessionStorage.setItem(k, JSON.stringify({ timeZone: 'Asia/Tokyo' })), KEY);
     await page.reload();
     const first = await page.evaluate(() => (window as unknown as { __first: { timeZone: string } }).__first.timeZone);
-    await page.evaluate(() => {
-      addEventListener('pageshow', e =>
-        Reflect.set(window, '__restored', [e.persisted, sessionStorage.getItem('devtools-anywhere:emulation')])
+    // Chrome says why when it does not use the cache.
+    const session = await page.createCDPSession();
+    await session.send('Page.enable');
+    const notUsed: string[] = [];
+    session.on('Page.backForwardCacheNotUsed', e =>
+      notUsed.push(...e.notRestoredExplanations.map(r => `${r.type}: ${r.reason}`))
+    );
+    // Only the window that comes back from the cache still has it.
+    await page.evaluate(k => {
+      const shown = new Promise(resolve =>
+        addEventListener('pageshow', e => resolve([e.persisted, sessionStorage.getItem(k)]))
       );
-    });
-    // Away and back, until the browser restores it from the cache (a busy browser may evict it).
-    let restored: unknown;
-    for (let i = 0; i < 3; i++) {
-      await page.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/fixture.html?away' + i);
-      await page.goBack();
-      restored = await page.evaluate(() => Reflect.get(window, '__restored'));
-      if (Array.isArray(restored) && restored[0] === true) break;
-      if (!restored)
-        await page.evaluate(() => {
-          addEventListener('pageshow', e =>
-            Reflect.set(window, '__restored', [e.persisted, sessionStorage.getItem('devtools-anywhere:emulation')])
-          );
-        });
-    }
+      Reflect.set(window, '__restored', shown);
+    }, KEY);
+    await page.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/fixture.html?away');
+    await page.goBack();
+    assert.ok(
+      await page.evaluate(() => '__restored' in window),
+      `not restored from the back/forward cache: ${notUsed.join(', ') || 'Chrome gave no reason'}`
+    );
+    const restored = await page.evaluate(() => Reflect.get(window, '__restored') as Promise<unknown>);
+    await session.detach();
     const seen = await seesKey(page);
     // A new document again (not from the cache): its first script still gets it.
     await page.goto(url + '&again');
@@ -220,8 +213,11 @@ test('restored from the back/forward cache, the page does not see the copy eithe
   }
 });
 
-/** What a tab opened on `target` sees of its opener's time zone and locale: at once, live, after the opener reloads. */
-async function openedOn(ours: boolean, target: string, tag: string) {
+/**
+ * What a tab opened on `target` sees of its opener's time zone and locale: at once, live, after the opener reloads.
+ * `shares`: whether it is to have the opener's, waited for; if not, it is given some time to take them wrongly.
+ */
+async function openedOn(ours: boolean, target: string, tag: string, shares: boolean) {
   assert.ok(env);
   const d = await drive(ours, env.baseUrl, tag);
   await d.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' });
@@ -236,7 +232,7 @@ async function openedOn(ours: boolean, target: string, tag: string) {
   await tab.waitForFunction(() => document.readyState === 'complete');
   const settled = async (expected: string) => {
     // Ours hears it by message: given a few hellos to arrive. Chrome's are there at once.
-    await waitFor(async () => (await zone(tab)) === expected || null, 5000).catch(() => {});
+    await waitFor(async () => (await zone(tab)) === expected || null, shares ? WAIT_LIMIT : 5000).catch(() => {});
     return [await zone(tab), await tab.evaluate(() => Intl.DateTimeFormat().resolvedOptions().locale)];
   };
   const out: unknown[] = [await settled('Asia/Tokyo')];
@@ -257,25 +253,35 @@ test('a tab of the same site, another origin, shares its opener’s time zone an
   assert.ok(other);
   // The same host, another port.
   const target = other.url.replace('127.0.0.1', new URL(env?.baseUrl ?? '').hostname);
-  const chrome = await openedOn(false, target, 'site-chrome');
+  const chrome = await openedOn(false, target, 'site-chrome', true);
   assert.deepEqual(chrome[1], ['Europe/Berlin', 'de-DE']);
-  assert.deepEqual(await openedOn(true, target, 'site-ours'), chrome);
+  assert.deepEqual(await openedOn(true, target, 'site-ours', true), chrome);
 });
 
 test('a tab of another site does not', async () => {
   assert.ok(other && env);
   const host = new URL(env.baseUrl).hostname === 'localhost' ? '127.0.0.1' : 'localhost';
   const target = other.url.replace(new URL(other.url).hostname, host);
-  const chrome = await openedOn(false, target, 'cross-chrome');
+  const chrome = await openedOn(false, target, 'cross-chrome', false);
   assert.notEqual((chrome[0] as string[])[0], 'Asia/Tokyo');
-  assert.deepEqual(await openedOn(true, target, 'cross-ours'), chrome);
+  assert.deepEqual(await openedOn(true, target, 'cross-ours', false), chrome);
 });
 
 /** The page's frame: in shell mode, the shell's page iframe (the frontend's is elsewhere); else the main frame. */
 const pageFrame = (page: Page): Frame =>
   page.frames().find(f => f !== page.mainFrame() && f.url().includes('/tests/e2e/pages/')) ?? page.mainFrame();
 
-/** What a tab of the same origin the page opens sees of its time zone: at once (its first script), then live. */
+/** A target the remote server lists. */
+interface Listed {
+  id: string;
+  url: string;
+  webSocketDebuggerUrl: string;
+}
+
+/**
+ * What a tab of the same origin the page opens sees of its time zone: at once (its first script), then live, with
+ * the opener's own; then both again once the tab has reloaded.
+ */
 async function openedInShell(ours: boolean, tag: string) {
   assert.ok(env && remote);
   const at = new URL(remote.url).origin;
@@ -284,16 +290,21 @@ async function openedInShell(ours: boolean, tag: string) {
     ours
       ? `${base}/tests/e2e/pages/inspect/remote-page.html?local&panel&reload-settings&${t}&remote=${encodeURIComponent(at + '/')}`
       : `${base}/tests/e2e/pages/probe/first-script.html?reload-settings&${t}`;
+  /** The remote server's targets of this test, once `ready`. */
+  const targets = (ready: (all: Listed[]) => boolean) =>
+    waitFor(async () => {
+      const list: Listed[] = await (await fetch(`${at}/json/list`)).json();
+      const own = list.filter(t => t.url.includes(tag));
+      return ready(own) ? own : null;
+    });
   const page = await env.browser.newPage();
   await page.goto(url(tag));
   let send: (method: string, params: object) => Promise<unknown>;
   let close: () => unknown;
   if (ours) {
     await page.waitForFunction(() => !!document.querySelector('#devtools-anywhere-page'));
-    const listed = await waitFor(async () => {
-      const list: { url: string; webSocketDebuggerUrl: string }[] = await (await fetch(`${at}/json/list`)).json();
-      return list.find(t => t.url.includes(tag));
-    });
+    const [listed] = await targets(own => own.length > 0);
+    assert.ok(listed);
     const client = await Client.connect(listed.webSocketDebuggerUrl);
     await waitFor(
       async () => !JSON.stringify(await client.call('Runtime.evaluate', { expression: '1' })).includes('"error"')
@@ -321,23 +332,41 @@ async function openedInShell(ours: boolean, tag: string) {
   const first = await (
     await frame()
   ).evaluate(() => (window as unknown as { __first: { timeZone: string } }).__first.timeZone);
-  await send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Berlin' });
-  await waitFor(async () => (await zone(await frame())) === 'Europe/Berlin' || null, 5000).catch(() => {});
-  const live = await zone(await frame());
+  /** The tab's target, one of its own as in Chrome: the opener's stays the opener's. */
+  const ownTarget = async () => {
+    const opened = (t: { url: string }) => t.url.includes(`${tag}-opened`);
+    const own = await targets(all => all.some(opened) && all.some(t => !opened(t)));
+    return own.find(opened)?.id;
+  };
+  const target = ours && (await ownTarget());
+  // Shared, not told by message: there once the command is answered, as in Chrome.
+  const both = async (timezoneId: string) => {
+    await send('Emulation.setTimezoneOverride', { timezoneId });
+    return [await zone(await frame()), await zone(pageFrame(page))];
+  };
+  const live = await both('Europe/Berlin');
+  await tab.reload();
+  await frame();
+  if (ours) assert.equal(await ownTarget(), target, 'the reloaded tab keeps its target');
+  const reloaded = await both('Europe/Paris');
   await send('Emulation.setTimezoneOverride', { timezoneId: '' });
   await tab.close();
   await close();
   await page.close();
-  return [first, live];
+  return [first, live, reloaded];
 }
 
 test('in shell mode, a tab the page opens of its origin has its time zone at once and live, as in Chrome', async () => {
   const chrome = await openedInShell(false, 'shell-chrome');
-  assert.deepEqual(chrome, ['Asia/Tokyo', 'Europe/Berlin']);
+  assert.deepEqual(chrome, ['Asia/Tokyo', ['Europe/Berlin', 'Europe/Berlin'], ['Europe/Paris', 'Europe/Paris']]);
   assert.deepEqual(await openedInShell(true, 'shell-ours'), chrome);
 });
 
-/** The times (ms after the open) of our messages the opener at `openerUrl` hears in 6s from a tab with the agent it opens. */
+/**
+ * The times (ms after the open) of our messages the opener at `openerUrl` hears from a tab with the agent it
+ * opens, until 6 s after that tab's first may have come: its agent says hello as it starts. The seconds are the
+ * opener's own, as the agent paces its hellos (opener-link.ts) with nothing else to tell by.
+ */
 async function hellosTo(openerUrl: string, tag: string) {
   assert.ok(env && remote);
   const page = await env.browser.newPage();
@@ -358,9 +387,22 @@ async function hellosTo(openerUrl: string, tag: string) {
     `${env.baseUrl}/tests/e2e/pages/inspect/remote-page.html?local&${tag}&remote=${encodeURIComponent(new URL(remote.url).origin + '/')}`
   );
   const tab = await created;
-  await new Promise(r => setTimeout(r, 6000));
-  const seen = await page.evaluate(() => Reflect.get(window, '__seen') as number[]);
-  await tab?.close();
+  assert.ok(tab);
+  await tab.waitForFunction(() => 'DevtoolsAnywhere' in window && document.readyState === 'complete', { polling: 50 });
+  // What the tab said while it loaded has come before this.
+  const heard = page.evaluate(
+    () => new Promise<void>(r => addEventListener('message', e => e.data === 'fence' && r()))
+  );
+  await page.evaluate(() => 0);
+  await tab.evaluate(() => (opener as Window).postMessage('fence', '*'));
+  await heard;
+  const seen = await page.evaluate(async () => {
+    const all = Reflect.get(window, '__seen') as number[];
+    const until = (all[0] ?? performance.now()) + 6000;
+    while (performance.now() < until) await new Promise(r => setTimeout(r, until - performance.now()));
+    return all.filter(t => t <= until);
+  });
+  await tab.close();
   await page.close();
   return seen.map(t => t - opened);
 }
@@ -396,7 +438,7 @@ test('hosts of several labels: shared within a registrable domain, not across a 
      * The opened tab's time zone, the cookies the opener wrote through the page's cookie setter other
      * than our probe's, and the warnings Chrome logged in the opener.
      */
-    const openedFrom = async (ours: boolean, opener: string, target: string, tag: string) => {
+    const openedFrom = async (ours: boolean, opener: string, target: string, tag: string, shares: boolean) => {
       const page = await dotted.browser.newPage();
       await page.evaluateOnNewDocument(() => {
         const writes: string[] = [];
@@ -443,7 +485,7 @@ test('hosts of several labels: shared within a registrable domain, not across a 
       const tab = await created;
       assert.ok(tab);
       await tab.waitForFunction(() => document.readyState === 'complete');
-      await waitFor(async () => (await zone(tab)) === 'Asia/Tokyo' || null, 4000).catch(() => {});
+      await waitFor(async () => (await zone(tab)) === 'Asia/Tokyo' || null, shares ? WAIT_LIMIT : 4000).catch(() => {});
       // The opener's, which tells the site of each message heard (the tab's first document cannot be hooked from here).
       const writes = await page.evaluate(() => Reflect.get(window, '__cookieWrites') as string[]);
       // Ours tells the site with a cookie of its own, set and removed through the page's setter (docs/limitations.md).
@@ -462,14 +504,19 @@ test('hosts of several labels: shared within a registrable domain, not across a 
       await page.close();
       return out;
     };
-    const cases: [string, string][] = [
-      [`http://a.example.com:${port(a)}`, `http://b.example.com:${port(b)}`],
-      [`http://a.github.io:${port(a)}`, `http://b.github.io:${port(b)}`],
+    /** The opener, the tab opened, and whether that has the opener's time zone. */
+    const cases: [string, string, boolean][] = [
+      [`http://a.example.com:${port(a)}`, `http://b.example.com:${port(b)}`, true],
+      [`http://a.github.io:${port(a)}`, `http://b.github.io:${port(b)}`, false],
     ];
     const chrome: unknown[] = [];
-    for (const [i, [opener, target]] of cases.entries()) {
-      chrome.push(await openedFrom(false, opener, target, `dotted-chrome-${i}`));
-      assert.deepEqual(await openedFrom(true, opener, target, `dotted-ours-${i}`), chrome[i], `${opener} → ${target}`);
+    for (const [i, [opener, target, shares]] of cases.entries()) {
+      chrome.push(await openedFrom(false, opener, target, `dotted-chrome-${i}`, shares));
+      assert.deepEqual(
+        await openedFrom(true, opener, target, `dotted-ours-${i}`, shares),
+        chrome[i],
+        `${opener} → ${target}`
+      );
     }
     // Chrome: example.com is a registrable domain, github.io a public suffix.
     assert.equal((chrome[0] as string[])[0], 'Asia/Tokyo');

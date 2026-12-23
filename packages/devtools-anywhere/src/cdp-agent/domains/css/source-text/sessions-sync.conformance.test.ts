@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -113,12 +114,12 @@ async function sheetWith(css: (cls: string) => string): Promise<string> {
   return cls;
 }
 
-/** Calls `client.events` until `event` is among what they returned, or 5s pass; returns all of it. */
+/** Calls `client.events` until `event` is among what they returned, or WAIT_LIMIT passes; returns all of it. */
 async function eventsUntil(client: Client, event: string): Promise<string[]> {
   const all: string[] = [];
   for (const start = Date.now(); ;) {
     all.push(...(await client.events()));
-    if (all.includes(event) || Date.now() - start > 5000) return all;
+    if (all.includes(event) || Date.now() - start > WAIT_LIMIT) return all;
     await new Promise(r => setTimeout(r, 20));
   }
 }

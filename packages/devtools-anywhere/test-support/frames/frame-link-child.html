@@ -4,15 +4,23 @@
     <title>frame link child</title>
     <script>
       // The probe, with its own panel, and data-parent-origins and data-frame-origins from the query
-      // (`parentOrigins`, `frameOrigins`).
+      // (`parentOrigins`, `frameOrigins`), and data-bundle (`bundle`).
       const query = new URLSearchParams(location.search);
       const origins = query.get('parentOrigins');
       const frameOrigins = query.get('frameOrigins');
+      // With `tellTop`, the top page is told once the agent's script, which the probe loads after the page's load, has run.
+      if (query.get('tellTop') !== null)
+        document.addEventListener(
+          'load',
+          e => e.target.src?.endsWith('/devtools-anywhere.iife.js') && top.postMessage('agent loaded', '*'),
+          true
+        );
       document.write(
         '<script src="/packages/devtools-anywhere/dist-test/probe.iife.js"' +
           ' data-devtools-frontend-url="/tests/e2e/frontends/fake-frontend.html"' +
           (origins === null ? '' : ` data-parent-origins="${origins}"`) +
           (frameOrigins === null ? '' : ` data-frame-origins="${frameOrigins}"`) +
+          (query.get('bundle') === null ? '' : ` data-bundle="${query.get('bundle')}"`) +
           '></' +
           'script>'
       );

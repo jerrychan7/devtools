@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { diffSubset, launch, openPage, VOLATILE, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, EventName, EventParams, TestPage } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 type DomNode = Protocol.DOM.Node;
 
@@ -110,13 +111,11 @@ test('CSS.setEffectivePropertyValueForNode on an element without a style fails c
 
 /** Waits until our side has emitted at least `count` events of `method`. */
 async function oursEvents<E extends EventName>(page: TestPage, method: E, count = 1): Promise<EventParams<E>[]> {
-  const start = Date.now();
-  for (;;) {
-    const events = await page.ours.events(method);
-    if (events.length >= count) return events;
-    if (Date.now() - start > 5000) throw new Error(`timed out waiting for ${method}: ${events.length}`);
-    await new Promise(r => setTimeout(r, 20));
-  }
+  return until(
+    () => page.ours.events(method),
+    events => events.length >= count,
+    `${count} ${method}`
+  );
 }
 
 test('a subtree moved elsewhere has its children sent again', async () => {
@@ -337,7 +336,7 @@ test('Overlay.highlightNode follows its element when the page scrolls', async ()
   await t.ours.send('Overlay.enable');
   await t.ours.send('Overlay.highlightNode', { nodeId, highlightConfig: {} });
   // Drawn once inspector-overlay.js has loaded.
-  for (let i = 0; i < 100 && !(await boxes()).length; i++)
+  for (const start = Date.now(); !(await boxes()).length && Date.now() - start < WAIT_LIMIT;)
     await t.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
   const before = await boxes();
   assert.equal(before.length, 4);

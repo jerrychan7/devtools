@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, waitForBoth, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../test-support/conformance.ts';
+import { PAGE_WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -13,12 +14,17 @@ setUpAndTearDown(
     env = await launch();
     t = await openPage(env, ['ServiceWorker.workerRegistrationUpdated', 'ServiceWorker.workerVersionUpdated']);
     scope = env.baseUrl + '/packages/devtools-anywhere/test-support/assets/';
-    await t.page.evaluate(async scope => {
-      await navigator.serviceWorker.register(scope + 'sw.js', { scope });
-      const reg = await navigator.serviceWorker.getRegistration(scope);
-      // Waits for it to activate, which the worker does at once.
-      while (!reg?.active) await new Promise(resolve => setTimeout(resolve, 50));
-    }, scope);
+    await t.page.evaluate(
+      async (scope, limit) => {
+        await navigator.serviceWorker.register(scope + 'sw.js', { scope });
+        const reg = await navigator.serviceWorker.getRegistration(scope);
+        // Waits for it to activate, which the worker does at once.
+        for (const start = Date.now(); !reg?.active; await new Promise(resolve => setTimeout(resolve, 50)))
+          if (Date.now() - start > limit) throw new Error('timed out waiting for the worker to be active');
+      },
+      scope,
+      PAGE_WAIT_LIMIT
+    );
   },
   () => env?.close()
 );

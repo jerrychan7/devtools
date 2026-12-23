@@ -9,6 +9,8 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { frames as framesOf } from '../../../../test-support/waits.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -92,7 +94,7 @@ const frames = () => t.page.evaluate(() => new Promise(r => requestAnimationFram
 
 /** What our overlay drew last, once it drew `count` calls (inspector-overlay.js loads first). */
 async function drawn(count: number): Promise<[string, Record<string, unknown>][]> {
-  for (let i = 0; i < 100; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     await frames();
     const calls = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
     if (calls.length === count) return calls as [string, Record<string, unknown>][];
@@ -405,10 +407,16 @@ test('elements with no style in Blink are not listed, as in Chrome', async () =>
 
 /**
  * A large container (a body set as one, thousands of descendants) is looked through again for its
- * querying descendants once the page changed, in chunks of a few ms per frame, so with no long
- * task, and one added is drawn once the search is complete.
+ * querying descendants once the page changed, in chunks of a few ms per frame, and one added is
+ * drawn once the search is complete. A frame held up longer than an overlay hidden is given up on
+ * (200 ms) does not have it looked through all at once: on a machine where that takes as long, each
+ * frame's search would hold up the next, for good.
+ *
+ * What is measured is our own work, by the elements looked at in each frame (the search asks each
+ * for its slot), not the main thread's long tasks: those are also the page's own style, layout and
+ * drawing, and other processes' taking the processor.
  */
-test('looking again for the querying descendants of a large container takes no long task', async () => {
+test('looking again for the querying descendants of a large container is spread over frames', async () => {
   await t.page.evaluate(() => {
     const big = document.createElement('div');
     big.id = 'big';
@@ -424,34 +432,54 @@ test('looking again for the querying descendants of a large container takes no l
     });
   await show(true);
   await drawn(1);
-  const count = async () => {
-    const [call] = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
-    const list = Reflect.get(Object(call?.[1]), 'queryingDescendants');
-    return Array.isArray(list) ? list.length : -1;
-  };
-  const before = await count();
-  const longest = await t.page.evaluate(
+  const { before, after, total, most } = await t.page.evaluate(
     () =>
-      new Promise<number>(resolve => {
-        let max = 0;
-        const observer = new PerformanceObserver(list => {
-          for (const entry of list.getEntries()) max = Math.max(max, entry.duration);
+      new Promise<{ before: number; after: number; total: number; most: number }>(resolve => {
+        const big = document.getElementById('big');
+        const slot = Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot');
+        if (!big || !slot) throw new Error('no container, or no assignedSlot');
+        const inFrame = new Set<Element>();
+        const all = new Set<Element>();
+        let most = 0;
+        Object.defineProperty(Element.prototype, 'assignedSlot', {
+          ...slot,
+          get(this: Element) {
+            if (this !== big && big.contains(this)) inFrame.add(this);
+            return slot.get?.call(this);
+          },
         });
-        observer.observe({ type: 'longtask' });
+        const listed = () => {
+          const [call] = window.__devtoolsAnywhereTest.overlay.drawnCalls();
+          const list: unknown = Reflect.get(Object(call?.[1]), 'queryingDescendants');
+          return Array.isArray(list) ? list.length : -1;
+        };
+        const before = listed();
         const p = document.createElement('p');
         p.className = 'q';
-        document.getElementById('big')?.append(p);
-        setTimeout(() => {
-          observer.disconnect();
-          resolve(max);
-        }, 3000);
+        big.append(p);
+        const start = performance.now();
+        let frames = 0;
+        // Until the element added is in the list drawn.
+        requestAnimationFrame(function frame() {
+          for (const el of inFrame) all.add(el);
+          most = Math.max(most, inFrame.size);
+          inFrame.clear();
+          if (listed() <= before && performance.now() - start < 60_000) {
+            requestAnimationFrame(frame);
+            // A slow frame, before the search and once it is under way.
+            if (++frames === 1 || frames === 4) for (const from = performance.now(); performance.now() - from < 300;);
+            return;
+          }
+          Object.defineProperty(Element.prototype, 'assignedSlot', slot);
+          resolve({ before, after: listed(), total: all.size, most });
+        });
       })
   );
-  const after = await count();
   await show(false);
   await t.page.evaluate(() => document.getElementById('big')?.remove());
   assert.deepEqual([before, after], [200, 201]);
-  assert.equal(longest, 0, `a long task of ${longest} ms`);
+  assert.equal(total, 8001, 'the elements looked at, all told');
+  assert.ok(most < 4000, `${most} elements of 8001 were looked at in one frame`);
 });
 
 /**
@@ -489,7 +517,8 @@ test('a descendant that comes to query the container, or stops, is drawn on the 
       await persistent(['#c1'])(side, true);
       if (side === t.ours) await drawn(1);
       else await frames();
-      await t.page.evaluate(() => new Promise(r => setTimeout(r, 100)));
+      // Ours lists again no sooner than four times as long as its last search took: within these frames.
+      await framesOf(t.page, 6);
       if (side === t.chrome) shots.push(await shot());
       await t.page.evaluate(`(${change.toString()})()`);
       await frames();

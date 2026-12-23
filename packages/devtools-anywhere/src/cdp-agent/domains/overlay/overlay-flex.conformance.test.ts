@@ -8,6 +8,7 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -129,7 +130,7 @@ const frames = () => t.page.evaluate(() => new Promise(r => requestAnimationFram
 
 /** The call our overlay's drawing layer made last, once it made one named `name`. */
 async function drawn(name: string): Promise<Record<string, unknown>> {
-  for (let i = 0; i < 100; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     await frames();
     const [call] = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
     if (call?.[0] === name) return call[1] as Record<string, unknown>;
@@ -392,7 +393,7 @@ test("a scroller's flex container box leaves out its classic scrollbars, as in C
         flexNodeHighlightConfigs: [{ nodeId: find(ourRoot) ?? 0, flexContainerHighlightConfig: FLEX }],
       });
       let ours: Record<string, unknown> | undefined;
-      for (let i = 0; i < 100 && !ours; i++) {
+      for (const start = Date.now(); !ours && Date.now() - start < WAIT_LIMIT;) {
         await page.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
         const [call] = await page.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
         if (call?.[0] === 'drawFlexContainerHighlight') ours = call[1] as Record<string, unknown>;

@@ -338,7 +338,7 @@ test("ending the emulation gives back the text of the page's rules, as the CSSOM
 });
 
 test('the insets reach a shadow tree and a same-origin frame', async () => {
-  await t.page.evaluate(() => {
+  await t.page.evaluate(async () => {
     const host = document.createElement('div');
     host.id = 'sa-host';
     host.attachShadow({ mode: 'open' }).innerHTML =
@@ -347,9 +347,10 @@ test('the insets reach a shadow tree and a same-origin frame', async () => {
     const frame = document.createElement('iframe');
     frame.id = 'sa-frame';
     frame.srcdoc = '<style>#f { padding-top: env(safe-area-inset-top, 4px) }</style><div id="f">f</div>';
+    const loaded = new Promise(r => frame.addEventListener('load', r, { once: true }));
     document.body.appendChild(frame);
+    await loaded;
   });
-  await t.page.evaluate(() => new Promise(r => setTimeout(r, 100)));
   const read = () =>
     t.page.evaluate(() => {
       const inner = document.getElementById('sa-host')?.shadowRoot?.getElementById('inner');

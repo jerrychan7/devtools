@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../../../test-support/conformance.ts';
+import { settled } from '../../../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -132,7 +133,7 @@ test('sheets of new shadow roots and newly adopted sheets are announced', async 
   });
   // Ours notices adopted sheets when it next looks at styles.
   await t.ours.send('CSS.getMatchedStylesForNode', { nodeId: await nodeId(t.ours, 'sh-in') });
-  await new Promise(r => setTimeout(r, 200));
+  await settled(t);
   const pick = async (side: Side) => (await side.events('CSS.styleSheetAdded')).map(e => e.header.isConstructed).sort();
   assert.deepEqual(await pick(t.ours), await pick(t.chrome));
 });
@@ -201,7 +202,6 @@ test('a custom element defined after CSS.enable brings the rules of its shadow t
       }
     );
   });
-  await new Promise(r => setTimeout(r, 100));
   for (const id of ['sh-late', 'sh-late-in']) {
     const [o, c] = await matched(id);
     assert.deepEqual(o, c);
@@ -223,7 +223,7 @@ test('sheets of shadow roots attached out of tree order are announced in tree or
     first.attachShadow({ mode: 'open' }).innerHTML = '<style>.order-1 {}</style>';
   });
   await t.ours.send('CSS.getMatchedStylesForNode', { nodeId: await nodeId(t.ours, 'sh-in') });
-  await new Promise(r => setTimeout(r, 200));
+  await settled(t);
   // The shorter sheet is .order-1 (on each side: the two count lengths differently).
   const order = async (side: Side) => {
     const lengths = (await side.events('CSS.styleSheetAdded')).map(e => e.header.length);
@@ -241,7 +241,7 @@ test('a <style> put in the shadow tree of a connected host, a task after attachS
   // Ours has listed the shadow roots again by the time the root is attached.
   await t.ours.send('CSS.getMatchedStylesForNode', { nodeId: await nodeId(t.ours, 'sh-in') });
   await t.page.evaluate(() => document.getElementById('sh-connected')?.attachShadow({ mode: 'open' }));
-  await new Promise(r => setTimeout(r, 100));
+  await settled(t);
   for (const side of [t.ours, t.chrome]) await side.clear();
   // No request in between: only watching the new shadow tree sees the <style>.
   await t.page.evaluate(() => {
@@ -249,7 +249,7 @@ test('a <style> put in the shadow tree of a connected host, a task after attachS
     if (!root) throw new Error('no shadow root');
     root.innerHTML = '<style>.sh-connected-in {}</style>';
   });
-  await new Promise(r => setTimeout(r, 200));
+  await settled(t);
   const count = async (side: Side) => (await side.events('CSS.styleSheetAdded')).length;
   assert.equal(await count(t.ours), 1);
   assert.equal(await count(t.ours), await count(t.chrome));

@@ -2,6 +2,7 @@ import { hideAdopted, quietly } from '../../../core/nodes/adopted';
 import { frames } from '../../../core/frames/frames';
 import { isCssom, isShadowRoot, realmOf } from '../../../core/realm';
 import { FORCE_ATTRIBUTE } from '../../../core/nodes/nodes';
+import { willMark } from '../../../core/nodes/own-mutations';
 import { microtask, nativeCall } from '../../../core/natives';
 import { ownStyle } from '../sheets/watch/cssom-watch';
 
@@ -119,6 +120,7 @@ class SharedForcedPseudoClasses {
   /** Puts the marker attribute in line with what is forced on `el`. */
   private mark(el: Element) {
     const classes = this.forced.get(el);
+    willMark();
     if (classes) nativeCall(el, 'setAttribute', FORCE_ATTRIBUTE, [...classes].join(' '));
     else nativeCall(el, 'removeAttribute', FORCE_ATTRIBUTE);
   }

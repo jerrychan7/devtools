@@ -35,6 +35,7 @@ import {
   run,
   useOopif,
 } from '../../../../../test-support/oopif/sandboxed-overlay.ts';
+import { PAGE_WAIT_LIMIT, WAIT_LIMIT } from '../../../../../test-support/until.ts';
 
 useOopif();
 
@@ -116,7 +117,7 @@ async function oursDrawn(side: MergedSide): Promise<[string, Record<string, unkn
 
 /** Waits for our overlay to draw `count` calls at least (inspector-overlay.js loads first, the iframe's agent answers). */
 async function oursDrawnAtLeast(side: MergedSide, count: number) {
-  for (let i = 0; i < 100; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     await settle(side);
     const calls = await oursDrawn(side);
     if (calls.length >= count) return calls;
@@ -186,7 +187,7 @@ async function isolate(side: MergedSide, mask: typeof NONE) {
 
 /** Waits for our overlay to draw the isolated element, and a frame more for its resizers. */
 async function oursMasked(side: MergedSide) {
-  for (let i = 0; i < 100; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     const calls = await oursDrawnAtLeast(side, 1);
     if (calls.some(([name]) => name === 'drawIsolatedElementHighlight')) return settle(side);
   }
@@ -314,9 +315,13 @@ test("a sandboxed iframe's persistent overlays go when it reloads, as in Chrome"
       contextId: await childContext(side),
     });
     const all = { x: 0, y: 0, width: blank.width, height: blank.height };
-    // Until the page shows no overlay again, or for 5s at most.
+    // Until the page shows no overlay again, or for WAIT_LIMIT at most.
     let left = Infinity;
-    for (let i = 0; i < 50 && left; i++, await new Promise(r => setTimeout(r, 100))) {
+    for (
+      const start = Date.now();
+      left && Date.now() - start < WAIT_LIMIT;
+      await new Promise(r => setTimeout(r, 100))
+    ) {
       await settle(side);
       left = mismatches(await shot(side), blank, all, 48);
     }
@@ -360,7 +365,7 @@ test("a sandboxed iframe's agent not answering for its overlays holds up neither
           window.__client.send('Overlay.setShowGridOverlays', ${JSON.stringify(grids)}),
           window.__client.send('Overlay.setShowFlexOverlays', { flexNodeHighlightConfigs: [] }),
         ]).then(() => true),
-        new Promise(r => setTimeout(() => r(false), 5000)),
+        new Promise(r => setTimeout(() => r(false), ${PAGE_WAIT_LIMIT})),
       ])`,
     });
     // Its ids checked, the request for their data unanswered: once it answers again, they are drawn.
@@ -369,7 +374,11 @@ test("a sandboxed iframe's agent not answering for its overlays holds up neither
     await settle(side);
     await unanswered(side, '');
     let calls: [string, Record<string, unknown>][] = [];
-    for (let i = 0; i < 40 && !calls.length; i++, await new Promise(r => setTimeout(r, 100)))
+    for (
+      const start = Date.now();
+      !calls.length && Date.now() - start < WAIT_LIMIT;
+      await new Promise(r => setTimeout(r, 100))
+    )
       calls = await oursDrawn(side);
     await side.send('Overlay.disable');
     return {
@@ -568,7 +577,8 @@ test("the grid and flex parts of a sandboxed iframe's node's highlight are Blink
     });
     // The flex's highlight replaces the grid's: wait for its flexInfo.
     let f;
-    for (let i = 0; i < 100 && !Array.isArray(get(f, 'flexInfo')); i++) f = await oursHighlight(side);
+    for (const start = Date.now(); !Array.isArray(get(f, 'flexInfo')) && Date.now() - start < WAIT_LIMIT;)
+      f = await oursHighlight(side);
     return {
       grid: geometry(g),
       flex: rounded(get(get(get(f, 'flexInfo'), '0'), 'containerBorder')),
@@ -661,7 +671,7 @@ test("the iframe's agent draws the persistent overlays its own clients ask for, 
           // As in Chrome, nothing is drawn before Overlay.enable.
           await send('Overlay.enable');
           await send('Overlay.setShowIsolatedElements', { isolatedElementHighlightConfigs: [{ nodeId, isolationModeHighlightConfig: { maskColor: { r: 0, g: 0, b: 0, a: 0.5 } } }] });
-          for (let i = 0; i < 100 && !masked(); i++) await new Promise(r => setTimeout(r, 50));
+          for (const start = Date.now(); !masked() && Date.now() - start < ${PAGE_WAIT_LIMIT};) await new Promise(r => setTimeout(r, 50));
           resolve({ nodeId, masked: masked() });
         })();
       })`,

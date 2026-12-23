@@ -45,11 +45,16 @@ function keyOf(change: Exclude<StorageWrite, { buckets: true } | { pending: bool
 export function registerStorageTracking(session: CdpSession, storageKey: string) {
   let trackBuckets = false;
   let trackIdb = false;
-  let trackCache = false;
+  /**
+   * Set while Cache Storage is tracked, a new object each time that begins: what was read for an
+   * earlier one is not compared. `last`: the last snapshot with the caches' contents, read since
+   * then. `ready`: once the first one is there (or could not be read).
+   */
+  let cacheTracking: { last?: Snapshot; ready?: Promise<void> } | undefined;
   const origin = location.origin;
   const ours = (key: { storageKey?: string; origin?: string }) =>
     key.storageKey === storageKey || key.origin === origin;
-  const active = () => trackBuckets || trackIdb || trackCache;
+  const active = () => trackBuckets || trackIdb || !!cacheTracking;
 
   /** Bucket ids by bucket name (`''`: the default one): numbers as in Chrome, a new one for a bucket made again. */
   const ids = new Map<string, string>();
@@ -110,17 +115,18 @@ export function registerStorageTracking(session: CdpSession, storageKey: string)
   const deleted = new Set<string>();
   const at = (bucket: string) => ({ origin, storageKey, bucketId: idOf(bucket) });
   const sendList = async (list: 'idb' | 'cache', bucket: string) => {
-    if ((list === 'idb' ? !trackIdb : !trackCache) || deleted.has(bucket)) return;
+    if ((list === 'idb' ? !trackIdb : !cacheTracking) || deleted.has(bucket)) return;
     await sendBucket(bucket);
     session.emit(list === 'idb' ? 'Storage.indexedDBListUpdated' : 'Storage.cacheStorageListUpdated', at(bucket));
   };
   const sendCache = (bucket: string, cacheName: string) => {
-    if (trackCache && !deleted.has(bucket))
+    if (cacheTracking && !deleted.has(bucket))
       session.emit('Storage.cacheStorageContentUpdated', { ...at(bucket), cacheName });
   };
 
   // ---- writes elsewhere: snapshots ----
 
+  /** The last one the buckets and databases were compared with; the caches have their own (`cacheTracking`). */
   let snapshot: Snapshot | undefined;
   /**
    * The changes the hooks reported since the last snapshot, which it must not report again, with
@@ -169,6 +175,25 @@ export function registerStorageTracking(session: CdpSession, storageKey: string)
     }
   };
 
+  /** Drops the marks of what the hooks reported up to `before`, a count of `writes`. */
+  const forget = (before: number, which: (key: string) => boolean) => {
+    for (const [key, at] of reported) if (at <= before && which(key)) reported.delete(key);
+  };
+
+  /**
+   * Reads what the caches hold as their tracking begins, to compare the later snapshots with. It is
+   * kept whatever this window writes meanwhile: a write it may lack is one the hooks report after
+   * the read began, whose mark stays until a snapshot has it. A check may have been first.
+   */
+  async function readCaches(tracking: NonNullable<typeof cacheTracking>) {
+    const before = writes;
+    const now = await takeSnapshot(true).catch(() => undefined);
+    // Without it, the first check that can read them gives the contents to compare with.
+    if (!now || tracking !== cacheTracking || tracking.last) return;
+    tracking.last = now;
+    forget(before, key => key.startsWith('cache|'));
+  }
+
   /** Compares the buckets with the last snapshot and reports what changed; the first one is only kept. */
   async function check() {
     if (checking) {
@@ -182,7 +207,9 @@ export function registerStorageTracking(session: CdpSession, storageKey: string)
       do {
         again = false;
         const before = writes;
-        const now = await takeSnapshot(trackCache).catch(() => undefined);
+        const tracking = cacheTracking;
+        const lastCaches = tracking?.last;
+        const now = await takeSnapshot(!!tracking).catch(() => undefined);
         if (!now || !active()) break;
         // Read while a write of this window was in flight, it may have it or not, and the hook
         // reports it once done: it is read again when none is. Read while the hooks reported a
@@ -199,12 +226,15 @@ export function registerStorageTracking(session: CdpSession, storageKey: string)
         }
         const last = snapshot;
         snapshot = now;
-        if (last) {
-          for (const change of diff(last, now)) {
-            if (!reported.has(keyOf(change))) inTurn(() => report(change));
-          }
+        // Since the read began, Cache Storage may have come to be tracked, or `readCaches` have read
+        // the caches, maybe later than this did: they are not compared then, and the marks of the
+        // hooks' reports on them stay for the next snapshot.
+        const sameCaches = tracking === cacheTracking && lastCaches === tracking?.last;
+        for (const change of diff(last ?? now, now, sameCaches ? lastCaches : undefined)) {
+          if (!reported.has(keyOf(change))) inTurn(() => report(change));
         }
-        for (const [key, at] of reported) if (at <= before) reported.delete(key);
+        if (sameCaches && tracking) tracking.last = now;
+        forget(before, key => sameCaches || !key.startsWith('cache|'));
       } while (again && ++rounds < 5);
     } finally {
       checking = false;
@@ -282,23 +312,37 @@ export function registerStorageTracking(session: CdpSession, storageKey: string)
       reported.clear();
     }
   };
-  const track = (set: (on: boolean) => void, on: boolean) => (key: { storageKey?: string; origin?: string }) => {
-    // Other storage keys are not the page's to see: tracking them succeeds without events.
-    if (!ours(key)) return;
-    set(on);
-    update();
-  };
+  const track =
+    (set: (on: boolean) => void | Promise<void>, on: boolean) => (key: { storageKey?: string; origin?: string }) => {
+      // Other storage keys are not the page's to see: tracking them succeeds without events.
+      if (ours(key)) return set(on);
+    };
   // A client that goes leaves nothing tracked: the next one starts afresh.
   session.onReset(() => {
-    trackBuckets = trackIdb = trackCache = false;
+    trackBuckets = trackIdb = false;
+    cacheTracking = undefined;
     sent.clear();
     ids.clear();
     deleted.clear();
     nextId = 1;
     update();
   });
-  const idb = (on: boolean) => (trackIdb = on);
-  const cache = (on: boolean) => (trackCache = on);
+  const idb = (on: boolean) => {
+    trackIdb = on;
+    update();
+  };
+  /**
+   * Answers once the caches' contents are read, so that every write after the answer is told, as in
+   * Chrome: one made elsewhere before it may be in what was read.
+   */
+  const cache = (on: boolean) => {
+    if (!on) cacheTracking = undefined;
+    const begins = on && !cacheTracking;
+    if (begins) cacheTracking = {};
+    update();
+    if (begins && cacheTracking) cacheTracking.ready = readCaches(cacheTracking);
+    return cacheTracking?.ready;
+  };
 
   session.register('Storage', {
     async setStorageBucketTracking(params: Protocol.Storage.SetStorageBucketTrackingRequest) {

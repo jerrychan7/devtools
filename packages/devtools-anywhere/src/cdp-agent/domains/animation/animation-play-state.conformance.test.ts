@@ -1,15 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PROBE_BUNDLE, openPage } from '../../../../test-support/conformance.ts';
-import {
-  EVENTS,
-  env,
-  sleep,
-  until,
-  fence,
-  reports,
-  onEachSide,
-} from '../../../../test-support/animation-conformance.ts';
+import { EVENTS, env, until, fence, reports, onEachSide } from '../../../../test-support/animation-conformance.ts';
 
 describe('Animation, play state changes', () => {
   /** Runs each step in the page, and takes what each side reported after it. */
@@ -54,15 +46,19 @@ describe('Animation, play state changes', () => {
   test("the panel's pause is reported with a cancel, its play with an update, as in Chrome", async () => {
     const [chrome, ours] = await onEachSide(async (t, side) => {
       await t.page.evaluate(() => {
-        document.body.appendChild(document.createElement('div')).animate({ opacity: [0, 1] }, 10000);
+        const div = document.body.appendChild(document.createElement('div'));
+        Reflect.set(window, '__panel', div.animate({ opacity: [0, 1] }, 100000));
       });
-      // Sleeps, not fences: Chrome reports the play's new start time a while after a fence's start.
-      await sleep(300);
+      await until(async () => (await side.events('Animation.animationStarted'))[0], 'the start');
+      await fence(t, side);
       await reports(side);
       const out: Record<string, string[]> = {};
       const step = async (name: string, send: () => Promise<unknown>) => {
         await send();
-        await sleep(250);
+        // The pause or the play is taken by a later frame, which gives the new start time: only then
+        // does the fence's own update come after the one for it.
+        await t.page.evaluate(() => (Reflect.get(window, '__panel') as Animation).ready.then(() => undefined));
+        await fence(t, side);
         out[name] = (await reports(side)).map(r => r.split(' ').slice(0, 2).join(' '));
       };
       const animations = ['1'];
@@ -73,40 +69,62 @@ describe('Animation, play state changes', () => {
       await step('pause again', () => side.send('Animation.setPaused', { animations, paused: true }));
       return out;
     });
-    assert.deepEqual(chrome['pause'], ['Canceled 1']);
+    assert.deepEqual(chrome, {
+      pause: ['Canceled 1'],
+      'seek paused': [],
+      play: ['Updated 1'],
+      'seek running': ['Updated 1'],
+      'pause again': ['Canceled 1'],
+    });
     assert.deepEqual(ours, chrome);
   });
 
   test('getCurrentTime: null once cancelled, the time since the start once finished, as in Chrome', async () => {
     const [chrome, ours] = await onEachSide(async (t, side) => {
       await t.page.evaluate(() => {
-        const add = () => document.body.appendChild(document.createElement('div'));
-        add().animate({ opacity: [0, 1] }, 100);
-        Reflect.set(window, '__r', add().animate({ opacity: [0, 1] }, 10000));
-        Reflect.set(window, '__c', add().animate({ opacity: [0, 1] }, 10000));
+        const make = (duration: number) =>
+          document.body.appendChild(document.createElement('div')).animate({ opacity: [0, 1] }, duration);
+        Reflect.set(window, '__made', [make(100), make(10000), make(10000)]);
       });
-      await sleep(400);
+      await until(async () => (await side.events('Animation.animationStarted'))[2], 'the starts');
       await t.page.evaluate(() => {
-        (Reflect.get(window, '__r') as Animation).playbackRate = -2;
-        (Reflect.get(window, '__c') as Animation).cancel();
+        const [, reversed, canceled] = Reflect.get(window, '__made') as [Animation, Animation, Animation];
+        reversed.playbackRate = -2;
+        canceled.cancel();
       });
-      await sleep(300);
-      const time = async (id: string) => (await side.send('Animation.getCurrentTime', { id })).currentTime;
-      const [finished, reversed, canceled] = [await time('1'), await time('2'), await time('3')];
-      const page = await t.page.evaluate(() => Number((Reflect.get(window, '__r') as Animation).currentTime));
+      /** The time since the start of the first two, by the page's timeline, and their current time. */
+      const read = () =>
+        t.page.evaluate(() =>
+          (Reflect.get(window, '__made') as Animation[]).slice(0, 2).map(a => ({
+            since: Number(document.timeline.currentTime) - Number(a.startTime),
+            current: Number(a.currentTime),
+            state: a.playState,
+          }))
+        );
+      // By the page's timeline, not the clock: both are finished, and well past their end.
+      const before = await until(async () => {
+        const now = await read();
+        return now.every(a => a.state === 'finished' && a.since >= 200) ? now : undefined;
+      }, 'both animations to be finished, 200ms or more after their start');
+      const times: (number | null)[] = [];
+      for (const id of ['1', '2', '3']) times.push((await side.send('Animation.getCurrentTime', { id })).currentTime);
+      const after = await read();
       return {
-        // About 700ms after the start of each.
-        finished: Math.round(finished / 100),
-        // The rate left out: the time since the start, not the page's current time.
-        reversed: Math.round(reversed / 100),
-        reversedPage: Math.round(page / 100),
-        canceled,
+        // The time since the start, past the end and with the rate left out: between the page's own
+        // just before and just after (within 1ms, for rounding), however far apart those are.
+        sinceStart: before.map(({ since }, i) => {
+          const time = Number(times[i]);
+          return (time >= since - 1 && time <= Number(after[i]?.since) + 1) || { time, before, after };
+        }),
+        // The page's current time stops at the end, or at 0 in reverse.
+        page: before.map(({ current }) => current),
+        canceled: times[2],
       };
     });
-    assert.equal(chrome.canceled, null);
-    assert.ok(chrome.finished >= 6, `finished at ${chrome.finished}`);
+    assert.deepEqual(chrome, { sinceStart: [true, true], page: [100, 0], canceled: null });
     assert.deepEqual(ours, chrome);
   });
+
   test("the page's rate before the start or while paused, a long pending one and a scroll-driven pause, as in Chrome", async () => {
     const [chrome, ours] = await steps([
       [

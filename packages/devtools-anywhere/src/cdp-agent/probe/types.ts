@@ -295,9 +295,10 @@ export interface Probe extends CopyHolder {
   onShadowRoot(listener: (root: ShadowRoot) => void): () => void;
   /**
    * Subscribes to animations being made with `animate()` or `new Animation()`, played, paused,
-   * cancelled, reversed, finished, or given a rate or a time.
+   * cancelled, reversed, finished, or given a rate, a time or an effect; and to effects given another
+   * timing or other keyframes, which are told of themselves.
    */
-  onAnimation(listener: (animation: Animation) => void): () => void;
+  onAnimation(listener: (changed: Animation | AnimationEffect) => void): () => void;
   /**
    * `Animation.prototype`'s own `play`, `pause` and accessors of `playbackRate` and `currentTime`,
    * taken before the probe's hooks and any the page added later: the Animation domain's changes are
@@ -331,6 +332,12 @@ export interface Probe extends CopyHolder {
    * media.ts). Hooked with the probe, in every window it hooks. Undefined from an older probe.
    */
   media?: { set(rewrite: ((text: string) => string) | null): void } | undefined;
+  /**
+   * Takes the records of the agent's own writes out of `records`, in place, before a mutation observer of the page's
+   * gets them (its callback, which is not called when none are left, or `takeRecords()`); set by the agent. Asked in
+   * every window the probe hooks. An older probe does not ask it.
+   */
+  onRecords?: ((records: MutationRecord[]) => void) | undefined;
   /** Event listeners currently registered with addEventListener, per target. */
   listeners: WeakMap<EventTarget, ListenerRecord[]>;
   /** URLs of devtools-anywhere's own resources (bundle, frontend), left out of the Network panel. */

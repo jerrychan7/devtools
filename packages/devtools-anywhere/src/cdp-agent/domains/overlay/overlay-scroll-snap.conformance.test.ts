@@ -12,6 +12,8 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, mismatches, newMismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { frames as framesOf } from '../../../../test-support/waits.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -114,7 +116,7 @@ const frames = () => t.page.evaluate(() => new Promise(r => requestAnimationFram
 
 /** What our overlay drew last, once it drew `count` calls (inspector-overlay.js loads first). */
 async function drawn(count: number): Promise<[string, Record<string, unknown>][]> {
-  for (let i = 0; i < 100; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     await frames();
     const calls = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
     if (calls.length === count) return calls as [string, Record<string, unknown>][];
@@ -562,7 +564,8 @@ test('an element that becomes a snap area, or stops, is drawn on the next frame 
       await persistent(['#s1', '#s6', '#none', '#empty'])(side, true);
       if (side === t.ours) await drawn(2);
       else await frames();
-      await t.page.evaluate(() => new Promise(r => setTimeout(r, 100)));
+      // Ours lists again no sooner than four times as long as its last search took: within these frames.
+      await framesOf(t.page, 6);
       shots.push(await shot());
       await t.page.evaluate(`(${change.toString()})()`);
       await frames();

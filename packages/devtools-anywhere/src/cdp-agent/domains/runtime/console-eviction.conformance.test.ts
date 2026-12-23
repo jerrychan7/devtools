@@ -27,7 +27,7 @@ test('a console entry dropped past 1000 messages keeps its object handles', asyn
   await t.chrome.clear();
   await t.ours.clear();
   await t.page.evaluate('for (let i = 0; i < 1100; i++) console.log({ i })');
-  const [ours, chrome] = await waitForBoth(t, 'Runtime.consoleAPICalled', 1100, 20000);
+  const [ours, chrome] = await waitForBoth(t, 'Runtime.consoleAPICalled', 1100);
   const first = ours[0]?.args[0]?.objectId;
   const chromeFirst = chrome[0]?.args[0]?.objectId;
   assert.ok(first && chromeFirst);

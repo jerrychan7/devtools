@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { diffSubset, launch, openPage, setUpAndTearDown, waitForBoth } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -50,6 +51,14 @@ const ourErrorCode = (method: string, params: object) =>
       ),
     method,
     params
+  );
+
+/** Waits until `side` has reported a binding's call with `payload`: those made before it have come too. */
+const called = (side: Side, payload: string) =>
+  until(
+    async () => (await side.events('Runtime.bindingCalled')).map(e => e.payload),
+    payloads => payloads.includes(payload),
+    `the binding's call with ${payload}`
   );
 
 const topFrameId = async (side: Side) => (await side.send('Page.getFrameTree')).frameTree.frame.id;
@@ -151,7 +160,7 @@ describe('bindings', () => {
         await valueIn(side, 'conformanceReport("a", "b")', id),
         await valueIn(side, 'conformanceReport("hello")', id),
       ];
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await called(side, 'hello');
       return { seen, calls: await calls(side, 'conformanceReport', id) };
     });
     assert.deepEqual(ours, chrome);
@@ -169,11 +178,12 @@ describe('bindings', () => {
         call: await valueIn(side, `${name}("main")`),
         page: await t.page.evaluate(name => typeof (window as unknown as Record<string, unknown>)[name], name),
       });
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await valueIn(side, `${name}("end")`);
+      await called(side, 'end');
       seen.push((await side.events('Runtime.bindingCalled')).map(e => e.payload));
     }
     assert.deepEqual(seen.slice(0, 2), seen.slice(2));
-    assert.deepEqual(seen[1], ['main']);
+    assert.deepEqual(seen[1], ['main', 'end']);
   });
 
   test('removeBinding leaves the function, whose calls are no longer reported', async () => {
@@ -193,7 +203,7 @@ describe('bindings', () => {
         executionContextName: 'conformance-removed',
       });
       await valueIn(side, 'conformanceRemoved("back")', id);
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await called(side, 'back');
       return { seen, calls: await calls(side, 'conformanceRemoved', id) };
     });
     assert.deepEqual(ours, chrome);
@@ -276,7 +286,7 @@ describe('a scroll listener in a world, as the Animations panel adds it', () => 
       await side.clear();
     });
     await t.page.evaluate(() => document.getElementById('scroller')?.scrollTo(0, 0));
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await waitForBoth(t, 'Runtime.bindingCalled');
     const [oursAfter, chromeAfter] = await both(side =>
       calls(side, '__conformance_scroll__', objects[side === t.ours ? 0 : 1].id)
     );
@@ -562,12 +572,24 @@ describe('sessions', () => {
       await side.clear();
       await side.send('Runtime.addBinding', { name });
       await other.send('Runtime.addBinding', { name });
-      await t.page.evaluate(name => (window as unknown as Record<string, (s: string) => void>)[name]?.('both'), name);
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await t.page.evaluate(name => {
+        const binding = (window as unknown as Record<string, (s: string) => void>)[name];
+        binding?.('both');
+        binding?.('end');
+      }, name);
+      await called(side, 'end');
+      await until(
+        () => other.seen(),
+        seen => seen.includes('end'),
+        "the second session's report"
+      );
       result.push([(await side.events('Runtime.bindingCalled')).map(e => e.payload), await other.seen()]);
     }
     assert.deepEqual(result[0], result[1]);
-    assert.deepEqual(result[0], [['both'], ['both']]);
+    assert.deepEqual(result[0], [
+      ['both', 'end'],
+      ['both', 'end'],
+    ]);
   });
 
   test('a world of a name has the same id in every session', async () => {
@@ -619,7 +641,7 @@ describe('worlds of iframes', () => {
     );
     const [ours, chrome] = await both(async (side: Side) => {
       const old = ids[side === t.ours ? 0 : 1];
-      const deadline = Date.now() + 5000;
+      const deadline = Date.now() + WAIT_LIMIT;
       let next: Protocol.Runtime.ExecutionContextDescription | undefined;
       while (!next && Date.now() < deadline) {
         next = (await side.events('Runtime.executionContextCreated')).find(

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { settled } from '../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -245,7 +246,7 @@ const labelOf = (n: DomNode) => {
 
 /** The DOM mutation events of one side, in order per kind, with node ids as labels. */
 async function mutations(side: Side, labels: Map<number, string>) {
-  await new Promise(r => setTimeout(r, 100));
+  await settled(t, { sides: [side] });
   const name = (id: number | undefined) => (id ? (labels.get(id) ?? `?${id}`) : null);
   const learn = (n: DomNode) => {
     labels.set(n.nodeId, labelOf(n));

@@ -6,7 +6,6 @@ import type { Protocol } from 'devtools-protocol';
 import {
   EVENTS,
   env,
-  sleep,
   until,
   reset,
   fence,
@@ -70,7 +69,9 @@ describe('Animation', () => {
           Math.abs(Number(animation?.startTime) - page.startTime) < 1,
           `${side} ${name} starts at the page's time`
         );
-        assert.ok(Number(animation?.currentTime) >= 0 && Number(animation?.currentTime) < 50, `${side} ${name}`);
+        // Not later than the page's, read since: how long a frame takes is the machine's.
+        const time = Number(animation?.currentTime);
+        assert.ok(time >= 0 && time <= page.currentTime, `${side} ${name} at ${time} of ${page.currentTime}`);
       }
     }
     assert.equal(ours.get('ak')?.source?.iterations, undefined, 'infinite iterations are left out');
@@ -277,6 +278,9 @@ describe('Animation', () => {
       await side.send('Animation.setPaused', { animations: ids, paused: false });
       const resumed = await stateOf(t, name);
       await side.send('Animation.releaseAnimations', { animations: ids });
+      // Chrome reports the resume with an update 50ms after it runs, if not released by then: one
+      // that came before the release is right, and none may come after it (the fence is waited for).
+      await side.clear();
       const releasedError = await side.send('Animation.getCurrentTime', { id: animation.id }).then(
         () => 'none',
         () => 'error'
@@ -308,7 +312,7 @@ describe('Animation', () => {
         releasedError,
         released,
         className: remoteObject.className,
-        // The domain's own changes are no updates.
+        // Since the release.
         updated: (await updatesOf(side, animation.id)).length,
       });
     }
@@ -347,15 +351,22 @@ describe('Animation', () => {
         async () => (await side.events('Animation.animationStarted')).find(e => e.animation.name === 'r3'),
         'r3'
       );
-      /** Each animation's current time, by id, and the time on the page's clock. */
+      /**
+       * Each animation's current time in a frame, by id, and the time on the page's clock. Not the frame's
+       * own time: Chrome slows that down with the animations.
+       */
       const read = () =>
-        t.page.evaluate(() => ({
-          now: performance.now(),
-          times: Object.fromEntries(document.getAnimations().map(a => [a.id, Number(a.currentTime)])),
-        }));
+        t.page.evaluate(async () => {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          const now = performance.now();
+          return { now, times: Object.fromEntries(document.getAnimations().map(a => [a.id, Number(a.currentTime)])) };
+        });
       const before = await read();
-      await sleep(600);
-      const after = await read();
+      // By the page's clock: however long it really took, the rates are measured over that time.
+      const after = await until(async () => {
+        const later = await read();
+        return later.now - before.now >= 600 ? later : undefined;
+      }, "600ms to pass on the page's clock");
       await side.send('Animation.disable');
       assert.deepEqual(await side.send('Animation.getPlaybackRate'), { playbackRate: 1 });
       const wall = after.now - before.now;

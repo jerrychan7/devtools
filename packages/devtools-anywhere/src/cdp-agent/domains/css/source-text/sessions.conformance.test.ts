@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../../test-support/conformance.ts';
 import { matched } from '../../../../../test-support/css-source.ts';
+import { until } from '../../../../../test-support/until.ts';
 
 let env: Env | undefined;
 /** A call the other client makes. */
@@ -110,30 +111,22 @@ setUpAndTearDown(
       await side.send('CSS.enable');
     }
     // Each client has heard of the sheet before what it heard so far is dropped.
-    for (const { otherText } of sides) await until(otherText, x => x.includes('.s1'));
+    for (const { otherText } of sides) await until(otherText, x => x.includes('.s1'), 'the sheet');
     // And of the @import's sheet, added once it has loaded.
     await until(
       () => a.page.evaluate(() => (Reflect.get(window, '__secondIds') as string[]).length),
-      n => n >= 2
+      n => n >= 2,
+      'our second client to hear of two sheets'
     );
     await until(
       async () => ids.length,
-      n => n >= 2
+      n => n >= 2,
+      "Chrome's second client to hear of two sheets"
     );
     for (const { other } of sides) await other();
   },
   () => env?.close()
 );
-
-/** Calls `get` until `ok` holds of what it returns, or 5s pass; returns the last of it. */
-async function until<T>(get: () => Promise<T>, ok: (value: T) => boolean): Promise<T> {
-  const start = Date.now();
-  for (;;) {
-    const value = await get();
-    if (ok(value) || Date.now() - start > 5000) return value;
-    await new Promise(r => setTimeout(r, 20));
-  }
-}
 
 /** `get` as a call returning all that its calls so far returned. */
 function gathered<T>(get: () => Promise<T[]>): () => Promise<T[]> {
@@ -163,8 +156,12 @@ test("one client's edit: unlike Chrome, the other is sent styleSheetChanged and 
     // Ours waits for the event and the text; Chrome's other client hears nothing, and what it
     // would have heard is in once a call of its own (getStyleSheetText) has come back.
     const isOurs = side === sides[0]?.side;
-    const text = await until(otherText, x => !isOurs || x.includes('color: blue'));
-    const events = await until(gathered(other), e => !isOurs || e.includes('CSS.styleSheetChanged'));
+    const text = await until(otherText, x => !isOurs || x.includes('color: blue'), "the other client's new text");
+    const events = await until(
+      gathered(other),
+      e => !isOurs || e.includes('CSS.styleSheetChanged'),
+      "the other client's change event"
+    );
     return { events, otherText: text };
   });
   assert.deepEqual(chrome, { events: [], otherText: CSS });
@@ -199,7 +196,10 @@ test('setStyleSheetText keeps the sheet, replaces its rules: those the page held
       };
     });
     // Chrome's events come in after the call has returned.
-    return { objects, other: await until(gathered(other), e => e.includes('CSS.styleSheetRemoved')) };
+    return {
+      objects,
+      other: await until(gathered(other), e => e.includes('CSS.styleSheetRemoved'), "the other client's removal"),
+    };
   });
   // The other client is told of the sheet removed (the @import's), and with ours, of the change.
   assert.deepEqual(ours.objects, chrome.objects);
@@ -214,8 +214,12 @@ test("after another client's setStyleSheetText, this one serves the new text (Ch
     const text = '.s1 { color: olive }\n.s3 { top: 3px }';
     await side.send('CSS.setStyleSheetText', { styleSheetId: sheet, text });
     const isOurs = side === sides[0]?.side;
-    const after = await until(otherText, x => !isOurs || x === text);
-    const events = await until(gathered(other), e => !isOurs || e.includes('CSS.styleSheetChanged'));
+    const after = await until(otherText, x => !isOurs || x === text, "the other client's new text");
+    const events = await until(
+      gathered(other),
+      e => !isOurs || e.includes('CSS.styleSheetChanged'),
+      "the other client's change event"
+    );
     return { kept: after === before, isNew: after === text, changed: events.includes('CSS.styleSheetChanged') };
   });
   assert.deepEqual(chrome, { kept: true, isNew: false, changed: false });
@@ -270,7 +274,8 @@ test("the other client's addRule: this one takes the text and is sent styleSheet
   });
   const changed = await until(
     () => side.events('CSS.styleSheetChanged'),
-    e => e.some(x => x.styleSheetId === sheet)
+    e => e.some(x => x.styleSheetId === sheet),
+    'the change of the sheet'
   );
   assert.ok(changed.some(e => e.styleSheetId === sheet));
   assert.equal(

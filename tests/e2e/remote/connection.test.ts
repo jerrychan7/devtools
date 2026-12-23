@@ -7,6 +7,7 @@ import type { Page } from 'puppeteer-core';
 import type { Protocol } from 'devtools-protocol';
 import { launch, setUpAndTearDown } from '../../support/browser.ts';
 import type { Env } from '../../support/browser.ts';
+import { WAIT_LIMIT } from '../../../packages/devtools-anywhere/test-support/until.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const BUNDLE = path.join(root, 'packages/devtools-anywhere/dist/devtools-anywhere.iife.js');
@@ -46,7 +47,7 @@ const received = () =>
     if (!frontend) throw new Error('no frontend frame');
     return frontend.received || [];
   });
-async function waitFor(predicate: (messages: ReceivedMessage[]) => boolean, timeout = 3000) {
+async function waitFor(predicate: (messages: ReceivedMessage[]) => boolean, timeout = WAIT_LIMIT) {
   const start = Date.now();
   for (;;) {
     const messages = await received();
@@ -196,12 +197,14 @@ test("a new frontend's first messages wait until the previous one's session has 
     () =>
       new Promise<unknown>(resolve => {
         const session = window.__session;
-        // A slow Runtime.disable: the previous session's reset comes late.
+        // A slow Runtime.disable: the previous session's reset comes only once the new frontend's
+        // first message has.
+        const asked = new Promise<void>(r => {
+          addEventListener('message', e => String(e.data).includes('"id":201') && setTimeout(r));
+        });
         const call = session.call.bind(session);
         session.call = (method, params) =>
-          method === 'Runtime.disable'
-            ? new Promise(r => setTimeout(r, 300)).then(() => call(method, params))
-            : call(method, params);
+          method === 'Runtime.disable' ? asked.then(() => call(method, params)) : call(method, params);
         const first = document.createElement('iframe');
         document.body.appendChild(first);
         const disconnect = window.DevtoolsAnywhere.connectFrontend(session, first, location.origin);

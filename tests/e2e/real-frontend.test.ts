@@ -5,7 +5,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ElementHandle, Frame, JSHandle, Page } from 'puppeteer-core';
 import type { Env } from '../support/browser.ts';
-import { built, frontendHelpers, openRealFrontend, skip, waitFor, setUpAndTearDown } from '../support/real-frontend.ts';
+import {
+  built,
+  frontendHelpers,
+  idle,
+  openRealFrontend,
+  sentCommands,
+  skip,
+  waitFor,
+  setUpAndTearDown,
+} from '../support/real-frontend.ts';
 
 let env: Env | undefined;
 let page: Page;
@@ -215,6 +224,8 @@ test('the Sources panel shows source and Watch, without breakpoints or pausing c
   const addWatch = async () =>
     // asElement() is typed as a handle to any Node; the page function returns an Element or null.
     (await query('[aria-label="Add watch expression"]')).asElement() as ElementHandle<Element> | null;
+  // At rest first: a pane still being laid out moves the button between finding where it is and the click.
+  await idle(frontend);
   await (await waitFor(async () => laidOut(await addWatch()))).click();
   // As in Chrome, adding a watch expression starts editing it: its prompt takes the focus. That
   // prompt is clicked (other prompts may be in the DOM), which also gives the frontend's frame the keys.
@@ -227,9 +238,16 @@ test('the Sources panel shows source and Watch, without breakpoints or pausing c
         return active?.matches('.text-prompt[contenteditable]') ? active : null;
       })
     ).asElement() as ElementHandle<Element> | null;
-  await (await waitFor(async () => laidOut(await prompt()))).click();
+  await waitFor(prompt);
+  await idle(frontend);
+  const editing = await waitFor(async () => laidOut(await prompt()));
+  await editing.click();
   await frontend.page().keyboard.type('document.title');
-  await frontend.page().keyboard.press('Enter');
+  // Leaving the prompt commits it. Not Enter: once suggestions are shown, 250 ms after the first key, it takes
+  // the one selected and the prompt goes on being edited.
+  await editing.evaluate(el => {
+    if (el instanceof HTMLElement) el.blur();
+  });
   await waitFor(async () => (await text()).includes('document.title: "real frontend"'));
 
   // Clicking a line number sets no breakpoint.
@@ -237,7 +255,7 @@ test('the Sources panel shows source and Watch, without breakpoints or pausing c
     // asElement() is typed as a handle to any Node; the page function returns an Element or null.
     (await query('.cm-lineNumbers .cm-gutterElement:nth-child(2)')).asElement() as ElementHandle<Element> | null;
   await (await waitFor(async () => laidOut(await lineNumber()))).click();
-  await new Promise(r => setTimeout(r, 500));
+  await idle(frontend);
   assert.equal(await (await query('.cm-breakpoint')).evaluate(el => el === null), true);
   const breakpoints = await frontend.evaluate(async () => {
     const {
@@ -267,7 +285,7 @@ test('every panel opens without uncaught errors', { skip }, async () => {
     await waitFor(() => panelShowing(panel));
   }
   // Panels load lazily: errors from their first round trips come a little later.
-  await new Promise(r => setTimeout(r, 1000));
+  await idle(frontend);
   assert.deepEqual(errors, []);
 });
 
@@ -352,7 +370,9 @@ test('the screencast is off by default and shows the page when turned on', { ski
     });
   });
   const frames = () => frontend.evaluate(() => window.__screencastFrames);
-  await new Promise(r => setTimeout(r, 1000));
+  // Not asked for since the frontend opened: its first frame would come at once.
+  await idle(frontend);
+  assert.ok(!(await sentCommands(frontend)).includes('Page.startScreencast'), 'off by default');
   assert.equal(await frames(), 0);
   const toggle = await frontend.evaluateHandle(() => {
     const find = (root: Document | ShadowRoot): Element | null => {
@@ -380,10 +400,16 @@ test('the screencast is off by default and shows the page when turned on', { ski
   await button.click();
   await waitFor(async () => ((await frames()) ?? 0) > 0);
   await button.click();
-  // A frame already on its way may still come; none after that.
-  await new Promise(r => setTimeout(r, 500));
+  // A frame already on its way may still come, until Page.stopScreencast is answered; none after that.
+  await waitFor(async () => {
+    const sent = await sentCommands(frontend);
+    return sent.lastIndexOf('Page.stopScreencast') > sent.lastIndexOf('Page.startScreencast');
+  });
+  await idle(frontend);
   const stopped = await frames();
-  await new Promise(r => setTimeout(r, 1500));
+  // On the page's own clock, as the agent paces the frames (screencast.ts, 500 ms at the least).
+  await page.evaluate(() => new Promise(r => setTimeout(r, 1500)));
+  await idle(frontend);
   assert.equal(await frames(), stopped, 'turned off');
 
   // snapDOM was loaded for the frames, but the Network panel does not list it.
@@ -878,12 +904,36 @@ test("the Accessibility pane shows the selected node's role and name", { skip },
     })
   );
   await showView('accessibility.view');
-  await waitFor(async () => {
+  const computed = async () => {
     const lines = await shownText();
     const at = lines.indexOf('Computed properties');
-    const shown = lines.slice(at, at + 30);
-    return at >= 0 && shown.includes('"hello"') && shown.includes('heading');
-  });
+    return at < 0 ? [] : lines.slice(at, at + 30);
+  };
+  const shows = async (name: string) => {
+    const shown = await computed();
+    return shown.includes(`"${name}"`) && shown.includes('heading');
+  };
+  await waitFor(() => shows('hello'));
+
+  // It asks for the node's tree when that may have changed, not on each answer (accessibility-pane-asks-once.patch).
+  await idle(frontend);
+  const setLabel = (label: string | null) =>
+    page.evaluate(label => {
+      const heading = document.querySelector('#real-frontend-marker');
+      if (!heading) throw new Error('no heading');
+      if (label === null) heading.removeAttribute('aria-label');
+      else heading.setAttribute('aria-label', label);
+    }, label);
+  await setLabel('renamed');
+  await waitFor(() => shows('renamed'));
+  await setLabel(null);
+  await waitFor(() => shows('hello'));
+  // An ancestor's change too.
+  await page.evaluate(() => document.body.setAttribute('aria-hidden', 'true'));
+  await waitFor(async () => !(await shows('hello')) && (await shownText()).includes('Computed properties'));
+  await page.evaluate(() => document.body.removeAttribute('aria-hidden'));
+  await waitFor(() => shows('hello'));
+  await idle(frontend);
 });
 
 // Last: it reloads the page into shell mode and back.
@@ -966,6 +1016,14 @@ test('the toolbar keeps DevTools open across reloads, and reloads the page', { s
     // asElement() is typed as a handle to any Node; the page function returns an Element or null.
     return handle.asElement() as ElementHandle<Element> | null;
   };
+  /**
+   * Clicks a button of a frontend that has just loaded. Not with the mouse: its info bars slide in
+   * above the toolbar, which moves the button away between finding where it is and the click.
+   */
+  const press = async (label: string) =>
+    (await waitFor(() => button(label))).evaluate(b => {
+      if (b instanceof HTMLElement) b.click();
+    });
   const inShell = () => page.evaluate(() => !!document.getElementById('devtools-anywhere-page'));
 
   assert.ok(await button('Reload page'), 'the reload button');
@@ -974,7 +1032,7 @@ test('the toolbar keeps DevTools open across reloads, and reloads the page', { s
   await (await waitFor(() => button('Keep DevTools open'))).click();
   await (await waitFor(() => button('Cancel'))).click();
   await waitFor(async () => !(await button('Reload and keep open')));
-  await new Promise(r => setTimeout(r, 500));
+  await idle(await waitFor(() => page.frames().find(f => f.url().includes('anywhere_app.html'))));
   assert.equal(await inShell(), false);
   // Confirming with "Don't ask again" checked enters shell mode.
   await (await waitFor(() => button('Keep DevTools open'))).click();
@@ -994,16 +1052,16 @@ test('the toolbar keeps DevTools open across reloads, and reloads the page', { s
     frontend = await waitFor(() => page.frames().find(f => f.url().includes('anywhere_app.html')));
     return (await text()).includes('DevTools stays open across reloads');
   });
-  await (await waitFor(() => button('Stop keeping DevTools open'))).click();
+  await press('Stop keeping DevTools open');
   await waitFor(async () => !(await inShell()));
   // Asked not to, the dialog is skipped the next time.
-  await (await waitFor(() => button('Keep DevTools open'))).click();
+  await press('Keep DevTools open');
   await waitFor(inShell);
   assert.equal(await button('Reload and keep open'), null);
   await waitFor(async () => {
     frontend = await waitFor(() => page.frames().find(f => f.url().includes('anywhere_app.html')));
     return (await text()).includes('DevTools stays open across reloads');
   });
-  await (await waitFor(() => button('Stop keeping DevTools open'))).click();
+  await press('Stop keeping DevTools open');
   await waitFor(async () => !(await inShell()));
 });

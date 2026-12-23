@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { PAGE_WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 const pages: Record<'root' | 'inner', TestPage | undefined> = { root: undefined, inner: undefined };
@@ -43,7 +44,7 @@ setUpAndTearDown(
       pages[which] = t;
       await t.page.setViewport({ width: 800, height: 600 });
       await t.page.evaluate(
-        (body, zoomRoot) =>
+        (body, zoomRoot, limit) =>
           new Promise(resolve => {
             if (zoomRoot) document.documentElement.style.zoom = '1.5';
             document.body.style.minHeight = '2000px';
@@ -71,12 +72,13 @@ setUpAndTearDown(
                 return el instanceof HTMLIFrameElement && el.contentDocument?.getElementById(inner);
               });
             // A document that never comes in place fails the cases in it, not the setup.
-            const until = Date.now() + 5000;
+            const until = Date.now() + limit;
             const wait = () => (loaded() || Date.now() > until ? done() : setTimeout(wait, 20));
             wait();
           }),
         BODY,
-        which === 'root'
+        which === 'root',
+        PAGE_WAIT_LIMIT
       );
     }
   },

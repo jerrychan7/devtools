@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, waitForBoth, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { settled } from '../../../../test-support/waits.ts';
 
 const CHILD = '/packages/devtools-anywhere/test-support/frames/frame-child.html';
 
@@ -54,14 +55,16 @@ async function navigations(side: Side) {
 
 /**
  * Runs `script` with `win` the window of the top page or the iframe; once both sides reported
- * `count` navigations and a little more time passed (for any reported twice), compares them.
+ * `count` navigations and the handler of an intercepted one settled, with the events that come
+ * then (for any reported twice), compares them.
  */
 async function run(where: 'top' | 'f', script: string, count: number) {
   await both(side => side.clear());
   const win = where === 'top' ? 'window' : "document.querySelector('#f').contentWindow";
   await t.page.evaluate(`(win => { ${script} })(${win})`);
   await waitForBoth(t, 'Page.navigatedWithinDocument', count);
-  await new Promise(resolve => setTimeout(resolve, 300));
+  await t.page.evaluate(`${win}.navigation.transition?.finished.catch(() => {})`);
+  await settled(t, { sides: [t.chrome] });
   const [ours, chrome] = await both(navigations);
   assert.deepEqual(ours, chrome);
   return ours;

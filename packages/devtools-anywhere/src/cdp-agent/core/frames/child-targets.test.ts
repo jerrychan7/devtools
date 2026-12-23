@@ -1,7 +1,7 @@
 // askChild, the agent's own commands to an iframe's agent (the Input domain's forwarding, the
 // Target domain's questions): what the iframe's agent answered, its error, or one of askChild's
 // own when the link closes or the agent does not answer. A stand-in link, bundled for Node.
-import { before, test } from 'node:test';
+import { before, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,4 +123,119 @@ test('the link to the parent tells whether it merges this page into the parent',
   assert.equal(targets.parentMerged, false);
   targets.setParent(parent);
   assert.equal(targets.parentMerged, false);
+});
+
+/** Targets with one, its iframe's link closed (`leave`), its end recorded; timers are the test's. */
+function between() {
+  const targets = new ChildTargets();
+  const link = linkAnswering(() => undefined);
+  const owner = Object.assign(new EventTarget(), { isConnected: true }) as unknown as Element;
+  Object.assign(link, { owner });
+  let ended = 0;
+  targets.onGone(() => ended++);
+  targets.addChild(link);
+  return {
+    targets,
+    owner,
+    leave: () => link.close(),
+    load: () => owner.dispatchEvent(new Event('load')),
+    ended: () => ended,
+  };
+}
+
+/** Runs `body` with setTimeout's clock in the test's hands. */
+const timed = (body: (tick: (ms: number) => void) => void) => () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    body(ms => mock.timers.tick(ms));
+  } finally {
+    mock.timers.reset();
+  }
+};
+const LONG = 3_600_000;
+
+for (const first of ['the old link closes', 'the next document is expected'])
+  test(
+    `a target waits for an expected agent with no limit, ${first} first; then as before once it is not coming`,
+    timed(tick => {
+      const { targets, owner, leave, load, ended } = between();
+      if (first === 'the old link closes') leave();
+      targets.expect(owner, 1);
+      if (first !== 'the old link closes') leave();
+      tick(LONG);
+      load();
+      tick(LONG);
+      assert.equal(ended(), 0);
+      // The bundle failed to load: the document has loaded, and no agent will come.
+      targets.unexpect(owner, 1, true);
+      tick(1999);
+      assert.equal(ended(), 0);
+      tick(1);
+      assert.equal(ended(), 1);
+    })
+  );
+
+test(
+  'an expected document that leaves gives the next one the time a link leaves it',
+  timed(tick => {
+    const { targets, owner, leave, load, ended } = between();
+    leave();
+    targets.expect(owner, 1);
+    tick(LONG);
+    targets.unexpect(owner, 1, false);
+    tick(9999);
+    assert.equal(ended(), 0);
+    load();
+    tick(2000);
+    assert.equal(ended(), 1);
+  })
+);
+
+test(
+  'an expected document that leaves after the next one is expected does not end the wait for it',
+  timed(tick => {
+    const { targets, owner, leave, ended } = between();
+    leave();
+    targets.expect(owner, 1);
+    targets.expect(owner, 2);
+    targets.unexpect(owner, 1, false);
+    tick(LONG);
+    assert.equal(ended(), 0);
+  })
+);
+
+test(
+  "another document's load ends the wait for one that left without a word",
+  timed(tick => {
+    const { targets, owner, leave, load, ended } = between();
+    leave();
+    targets.expect(owner, 1);
+    load();
+    load();
+    tick(2000);
+    assert.equal(ended(), 1);
+  })
+);
+
+test(
+  'what was expected before a link does not hold the target once that link closes',
+  timed(tick => {
+    const { targets, owner, leave, ended } = between();
+    leave();
+    targets.expect(owner, 1);
+    const next = linkAnswering(() => undefined);
+    Object.assign(next, { owner });
+    targets.addChild(next);
+    next.close();
+    tick(10_000);
+    assert.equal(ended(), 1);
+  })
+);
+
+test('ending the target ends the wait too', () => {
+  const { targets, owner, leave, ended } = between();
+  leave();
+  targets.expect(owner, 1);
+  targets.end(owner);
+  assert.equal(ended(), 1);
 });

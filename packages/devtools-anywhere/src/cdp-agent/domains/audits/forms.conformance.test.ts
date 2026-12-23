@@ -2,6 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 setUpAndTearDown(
@@ -31,8 +32,9 @@ async function formIssues(side: Side): Promise<string[]> {
 /**
  * Runs each step's script on a fresh page, then waits until Chrome and ours each report exactly
  * the step's list as their distinct form issues so far. Chrome reports them in batches and again
- * on later scans, so this polls; it fails with what each side had if they do not match within 5
- * seconds, or if either reports more within the second after.
+ * on later scans, so this polls, failing with what each side had if they do not match in time. Then
+ * an input added to the page, once both have reported it, shows that they scanned the page again
+ * and found no more. It is put first in the page, as a scan reports only so many issues.
  */
 async function expectSteps(steps: [script: string, expected: string[]][]) {
   assert.ok(env);
@@ -40,22 +42,33 @@ async function expectSteps(steps: [script: string, expected: string[]][]) {
   try {
     await t.chrome.send('Audits.enable');
     await t.ours.send('Audits.enable');
-    for (const [script, expected] of steps) {
+    for (const [index, [script, expected]] of steps.entries()) {
       await t.page.evaluate(script);
       const want = [...expected].sort();
       let chrome: string[] = [];
       let ours: string[] = [];
+      const fences = (issues: string[]) => issues.filter(issue => issue.includes(' fence-'));
+      const others = (issues: string[]) => issues.filter(issue => !issue.includes(' fence-'));
       const same = () =>
         JSON.stringify(chrome) === JSON.stringify(want) && JSON.stringify(ours) === JSON.stringify(want);
-      for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
-        chrome = await formIssues(t.chrome);
-        ours = await formIssues(t.ours);
+      for (const start = Date.now(); Date.now() - start < WAIT_LIMIT; await new Promise(r => setTimeout(r, 50))) {
+        chrome = others(await formIssues(t.chrome));
+        ours = others(await formIssues(t.ours));
         if (same()) break;
       }
       if (same()) {
-        await new Promise(r => setTimeout(r, 1000));
-        chrome = await formIssues(t.chrome);
-        ours = await formIssues(t.ours);
+        const fence = `fence-${index}`;
+        await t.page.evaluate(
+          k => document.body.insertAdjacentHTML('afterbegin', `<form><input data-k="${k}"></form>`),
+          fence
+        );
+        const [all, own] = await until(
+          async () => [await formIssues(t.chrome), await formIssues(t.ours)] as const,
+          sides => sides.every(issues => fences(issues).some(issue => issue.includes(` ${fence} `))),
+          `the issue of ${fence} on both sides`
+        );
+        chrome = others(all);
+        ours = others(own);
       }
       assert.deepEqual(chrome, want, 'Chrome');
       assert.deepEqual(ours, want, 'ours');
@@ -353,7 +366,7 @@ describe('Audits form issues', () => {
       ];
       let chrome: string[] = [];
       let ours: string[] = [];
-      for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
+      for (const start = Date.now(); Date.now() - start < WAIT_LIMIT; await new Promise(r => setTimeout(r, 50))) {
         chrome = await formIssues(t.chrome);
         ours = await formIssues(t.ours);
         if (JSON.stringify([chrome, ours]) === JSON.stringify([want, want])) break;
@@ -371,16 +384,32 @@ describe('Audits form issues', () => {
     try {
       await t.ours.send('Audits.enable');
       const before = await t.page.evaluate(() => window.__ours.length);
-      // The change schedules a scan; the reset comes before it runs.
-      await t.page.evaluate(() => {
+      // A second session scans for the same change, as long after it: enabled later, it scans last.
+      await t.page.evaluate(async () => {
+        const other = window.DevtoolsAnywhere.createCdpSession();
+        const forms: string[] = [];
+        Reflect.set(window, '__otherForms', forms);
+        other.onMessage(m => {
+          const type = JSON.parse(m).params?.issue?.details.genericIssueDetails?.errorType;
+          if (type) forms.push(type);
+        });
+        await other.call('Audits.enable');
+      });
+      // The change schedules a scan, in a microtask; the reset comes before it runs.
+      await t.page.evaluate(async () => {
         document.body.insertAdjacentHTML('beforeend', '<input data-k="r1">');
+        await Promise.resolve();
         window.__session.reset();
       });
-      await new Promise(r => setTimeout(r, 500));
+      await until(
+        () => t.page.evaluate(() => Reflect.get(window, '__otherForms') as string[]),
+        forms => forms.includes('FormEmptyIdAndNameAttributesForInputError'),
+        "the second session's scan"
+      );
       assert.deepEqual(await t.page.evaluate(n => window.__ours.slice(n).map(m => m.method), before), []);
       // Enabling again finds it, as a first enable would.
       await t.ours.send('Audits.enable');
-      for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
+      for (const start = Date.now(); Date.now() - start < WAIT_LIMIT; await new Promise(r => setTimeout(r, 50))) {
         if ((await formIssues(t.ours)).length) break;
       }
       assert.deepEqual(await formIssues(t.ours), ['FormEmptyIdAndNameAttributesForInputError r1 ']);

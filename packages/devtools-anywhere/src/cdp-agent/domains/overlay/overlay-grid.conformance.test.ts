@@ -8,6 +8,7 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -115,7 +116,7 @@ const frames = () => t.page.evaluate(() => new Promise(r => requestAnimationFram
 
 /** What our overlay drew last, once it drew `count` calls (inspector-overlay.js loads first). */
 async function drawn(count: number): Promise<[string, Record<string, unknown>][]> {
-  for (let i = 0; i < 100; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     await frames();
     const calls = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
     if (calls.length === count) return calls as [string, Record<string, unknown>][];
@@ -362,6 +363,7 @@ test("subgrids in scrolled, zoomed, transformed parents, or through display: con
     rule?.style.setProperty('grid-template-columns', '32px 10px');
   });
   await ourGrid('cached');
+  // The authored value is read again a second after it was (KEEP_MS, grid-layout.ts), which nothing tells.
   await new Promise(r => setTimeout(r, 1100));
   assert.equal(differ(data(await ourGrid('cached')), data(await chromeGrid('cached')), 'cached, edited'), null);
 });
@@ -425,7 +427,7 @@ test("a scroller's grid leaves out its classic scrollbars as in Chrome, on the l
         gridNodeHighlightConfigs: [{ nodeId: ids[1] ?? 0, gridHighlightConfig: GRID }],
       });
       let ours: unknown;
-      for (let i = 0; i < 100 && !ours; i++) {
+      for (const start = Date.now(); !ours && Date.now() - start < WAIT_LIMIT;) {
         await page.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
         ours = (await page.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls()))[0]?.[1];
       }

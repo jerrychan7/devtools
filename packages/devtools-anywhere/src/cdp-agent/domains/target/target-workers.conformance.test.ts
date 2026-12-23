@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import type { CDPSession, Page } from 'puppeteer-core';
 import { CDP_BUNDLE, launch, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env } from '../../../../test-support/conformance.ts';
+import { PAGE_WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 type Json = Record<string, unknown>;
 interface Event {
@@ -138,17 +139,18 @@ async function oursSide(env: Env): Promise<WSide> {
       const sessionId = onWorker ? await workerSession() : undefined;
       if (onWorker) assert.ok(sessionId, 'no worker session');
       const reply = await page.evaluate(
-        async (message: Json) => {
+        async (message: Json, limit: number) => {
           const w = window as unknown as { __msgs: Json[]; __session: { dispatch(m: string): Promise<void> } };
           await w.__session.dispatch(JSON.stringify(message));
-          for (let i = 0; i < 200; i++) {
+          for (const start = Date.now(); Date.now() - start < limit;) {
             const found = w.__msgs.find(m => m['id'] === message['id'] && m['sessionId'] === message['sessionId']);
             if (found) return found;
             await new Promise(r => setTimeout(r, 25));
           }
           return { error: { message: 'no reply' } };
         },
-        { id, method, params, ...(sessionId && { sessionId }) }
+        { id, method, params, ...(sessionId && { sessionId }) },
+        PAGE_WAIT_LIMIT
       );
       const error = reply['error'] as Json | undefined;
       if (error) throw new Error(`Protocol error (${method}): ${String(error['message'])}`);
@@ -179,17 +181,6 @@ setUpAndTearDown(
 
 const sides = () => [chrome, ours];
 
-/** Polls until `get` gives something truthy, or fails after `timeout` ms. */
-async function until<T>(get: () => Promise<T>, what: string, timeout = 5000): Promise<NonNullable<T>> {
-  const start = Date.now();
-  for (;;) {
-    const value = await get();
-    if (value) return value as NonNullable<T>;
-    if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${what}`);
-    await new Promise(r => setTimeout(r, 50));
-  }
-}
-
 /** The same `run` on both sides; returns [chrome, ours]. */
 async function both<T>(run: (side: WSide) => Promise<T>): Promise<[T, T]> {
   return [await run(chrome), await run(ours)];
@@ -217,7 +208,7 @@ describe('dedicated workers', () => {
   before(async () => {
     for (const side of sides()) {
       await side.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-      await until(async () => (await side.events('Target.attachedToTarget')).length, 'the worker target');
+      await until(async () => (await side.events('Target.attachedToTarget')).length > 0, 'the worker target');
     }
   });
 
@@ -645,7 +636,7 @@ describe('dedicated workers', () => {
       }, 'the new worker');
       const targetId = (created['targetInfo'] as Json)['targetId'];
       await side.page.evaluate(() => (window as unknown as { other: Worker }).other.terminate());
-      await until(async () => (await side.events('Target.targetDestroyed')).length, 'the destroyed worker');
+      await until(async () => (await side.events('Target.targetDestroyed')).length > 0, 'the destroyed worker');
       // Its events on the page's session, in order.
       const lines: string[] = [];
       for (const method of [
@@ -670,7 +661,10 @@ describe('dedicated workers', () => {
     const [a, b] = await both(async side => {
       await side.clear();
       await side.ask('close');
-      const detached = await until(async () => (await side.events('Target.detachedFromTarget')).length, 'the detach');
+      const detached = await until(
+        async () => (await side.events('Target.detachedFromTarget')).length || undefined,
+        'the detach'
+      );
       return detached;
     });
     assert.deepEqual(b, a);
@@ -902,19 +896,37 @@ test("an iframe with the probe of its own: its earliest worker, a target of the 
     const page = await env.browser.newPage();
     await page.goto(pageUrl(env, ours ? '' : '?chrome'));
     const received = await attachClient(page, ours, false);
-    await page.evaluate(
-      query =>
-        new Promise<void>(resolve => {
-          const frame = document.createElement('iframe');
-          frame.src = `worker-frame.html${query}`;
-          frame.onload = () => resolve();
-          document.body.append(frame);
-        }),
-      ours ? '' : '?chrome'
+    // Chrome's side hung twice on CI, not reproduced here: a step that fails says which it was, and
+    // what the client had been told by then.
+    const at = <T>(step: string, run: Promise<T>) =>
+      run.catch((e: unknown) => {
+        const told = received.map(m => {
+          const info = (m['params'] as Json | undefined)?.['targetInfo'] as Json | undefined;
+          return info ? `${String(m['method'])} (${String(info['title'])})` : String(m['method']);
+        });
+        const side = ours ? 'ours' : "Chrome's";
+        throw new Error(`${side} side, ${step}: ${String(e)}; told: ${told.join(', ') || 'nothing'}`, { cause: e });
+      });
+    await at(
+      "the iframe's load",
+      page.evaluate(
+        query =>
+          new Promise<void>(resolve => {
+            const frame = document.createElement('iframe');
+            frame.src = `worker-frame.html${query}`;
+            frame.onload = () => resolve();
+            document.body.append(frame);
+          }),
+        ours ? '' : '?chrome'
+      )
     );
-    const answer = await page.evaluate(
-      () =>
-        ((document.querySelector('iframe') as HTMLIFrameElement).contentWindow as unknown as { answer: unknown }).answer
+    const answer = await at(
+      "its worker's answer",
+      page.evaluate(
+        () =>
+          ((document.querySelector('iframe') as HTMLIFrameElement).contentWindow as unknown as { answer: unknown })
+            .answer
+      )
     );
     const event = await until(
       async () =>

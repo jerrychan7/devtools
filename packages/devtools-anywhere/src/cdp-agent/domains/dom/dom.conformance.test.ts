@@ -110,13 +110,12 @@ describe('DOM', () => {
     // The frontend asks again once it has them: Chrome sends nothing new.
     await t.chrome.clear();
     await t.ours.clear();
+    // (On both sides, a request's events come before its reply.)
     await request();
-    await new Promise(r => setTimeout(r, 200));
     assert.deepEqual(await counts(), [0, 0]);
     // Deeper: like Chrome, one event per parent whose children the client lacks (head, body).
     await request({ depth: 2 });
     await waitForBoth(t, 'DOM.setChildNodes');
-    await new Promise(r => setTimeout(r, 200));
     const [ours, chrome] = await Promise.all([
       t.ours.events('DOM.setChildNodes'),
       t.chrome.events('DOM.setChildNodes'),

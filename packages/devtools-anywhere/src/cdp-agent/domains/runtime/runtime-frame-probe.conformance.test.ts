@@ -5,6 +5,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../test-support/conformance.ts';
+import { until } from '../../../../test-support/until.ts';
 
 const PROBE = '/packages/devtools-anywhere/dist/probe.iife.js';
 const OTHER = '/packages/devtools-anywhere/test-support/frames/frame-other.html';
@@ -52,10 +53,6 @@ async function reported(side: Side, kind: Kind): Promise<string[]> {
   return (await side.events('Network.requestWillBeSent')).map(e => new URL(e.request.url).search.slice(1));
 }
 
-async function until(check: () => Promise<boolean>) {
-  for (let i = 0; i < 50 && !(await check()); i++) await new Promise(r => setTimeout(r, 100));
-}
-
 /**
  * Has the frame log, or request, two end markers after what it did, waits for the second on each
  * side, and returns what each side reported of `names` and the markers, in order. A report of
@@ -79,7 +76,11 @@ async function settle(
   const keep = new Set([...names, end1, end2]);
   const result: Record<string, string[]> = {};
   for (const [name, side] of Object.entries(sides)) {
-    await until(async () => (await reported(side, kind)).includes(end2));
+    await until(
+      () => reported(side, kind),
+      seen => seen.includes(end2),
+      `${name}'s report of ${end2}`
+    );
     result[name] = (await reported(side, kind)).filter(key => keep.has(key));
   }
   return { result, expected: [...names, end1, end2] };

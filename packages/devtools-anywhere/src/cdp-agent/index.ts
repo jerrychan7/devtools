@@ -1,4 +1,5 @@
 import type { Context } from './core/context';
+import { dropMarks } from './core/nodes/own-mutations';
 import { ShadowRootTracker } from './core/nodes/shadow-roots';
 import { type Frame, frames } from './core/frames/frames';
 import { mergedFrames, NS_STRIDE, nsPrefix } from './core/frames/merged-frames';
@@ -39,7 +40,7 @@ import { registerStubs } from './domains/stubs';
 import { registerTarget } from './domains/target/target';
 import { registerWebMcp } from './domains/webmcp/webmcp';
 import { installProbe, keep } from './probe';
-import type { Probe } from './probe/types';
+import { PROBE_KEY, type Probe } from './probe/types';
 
 export { CdpError, CdpSession, END_SESSION_CALLS, type Handler } from './core/session';
 export { installProbe } from './probe';
@@ -139,6 +140,9 @@ function hookFrames(probe: Probe) {
     // One frame that cannot be hooked does not keep the others from it.
     try {
       probe.hookWindow(realmOf(frame.document));
+      // A document that loaded a probe itself keeps that one's hooks: they ask it.
+      const own: Probe | undefined = Reflect.get(realmOf(frame.document), PROBE_KEY);
+      if (own) own.onRecords = dropMarks;
       hookFrameNetwork(probe, frames, frame);
       // Its dedicated workers, targets of the page's, of this frame (domains/target/workers.ts).
       probe.workers?.hookWindow(realmOf(frame.document), () => frame.id);
@@ -173,6 +177,7 @@ export function createCdpSession(options: CdpSessionOptions = {}): CdpSession {
     socketEvents: Infinity,
   });
   keep(probe.logs, MAX_CONSOLE_MESSAGES);
+  probe.onRecords = dropMarks;
   hookFrames(probe);
   const view = viewProbe(probe);
   const session = new CdpSession();

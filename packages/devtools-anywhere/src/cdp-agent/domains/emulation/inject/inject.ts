@@ -2,7 +2,7 @@ import { disconnect, nativeCall, newObserver, observe, takeRecords } from '../..
 import { hideAdopted } from '../../../core/nodes/adopted';
 import { closestOwn } from '../../../core/nodes/nodes';
 import { documentOf, isElement, realmOf } from '../../../core/realm';
-import { afterFrames, inTurn, MAX_WAIT, task, turnOf } from '../../../core/turn';
+import { afterFrames } from '../../../core/turn';
 import { ownCall } from '../../css/sheets/watch/cssom-watch';
 import { followTrees, pageTrees, type Tree } from './trees';
 
@@ -14,21 +14,28 @@ import { followTrees, pageTrees, type Tree } from './trees';
  * devtools-anywhere's own elements. The queries and the observer are the browser's own (core/natives.ts), not
  * what the page may have put over them; a sheet is made by the constructor its document's window has.
  *
- * Pacing. A visit may write to the page (a mark on the element), which the page's own mutation observers see. A
- * page that answers such a write by adding elements, in the same turn of its script (core/turn.ts: at once, in a
- * microtask or in a timer of no delay), would have them visited and written at once, which it answers again, and no
- * task ever ends. So the elements a document gets in the turn of a scan's last write there are held for frames
- * before they are visited: each batch held so waits twice the frames of the one before, from two frames up to
- * MAX_WAIT frames, and the answers that come while a batch is held join it, with no longer a wait.
+ * Answers. A visit may write a mark on the element. The page's mutation observers get no record of it (dropMarks,
+ * core/nodes/own-mutations.ts, through the probe's hook of `MutationObserver`), so the page has nothing to answer.
  *
- * An addition in a turn of the page's own is visited at once and ends the doubling; one that comes so while a visit
- * is held ends the doubling too (the next batch waits two frames again), but is visited with what is held, after the
- * frames that batch still waits. So a page that adds elements on its own, some of them in
- * the turn of a write by chance (a frame callback of the page's that runs after the one a held visit ran in), has
- * them held for two frames at most. An answer from a later task of the page's (a frame callback, a timer with a
- * delay) is not told from an addition of its own, and is visited at once: such a page goes on adding at its own pace
- * (docs/limitations.md). The pace is kept per document, so that a frame answering the marks does not hold the scan
- * of another.
+ * Some observers still see the marks: one made before the probe ran, or by a constructor the probe has not hooked (an
+ * iframe's before its load event, or one taken from an iframe just made). A page that answers a mark there by adding
+ * elements would have them marked at once, which it answers again, and no task ever ends. So the rounds of such an
+ * exchange are counted, per document: a round is an addition that comes after a mark, before two frames have passed
+ * with no mark. After MAX_ROUNDS of them, or MAX_MARKS marks in them (each mark may be answered by several elements),
+ * the next addition is held, for one frame, then two, and so on doubling up to MAX_WAIT.
+ *
+ * A page that adds elements on its own makes such rounds too, one a frame or one a microtask, and time does not tell
+ * the two apart. Holding does: nothing is marked meanwhile, so a page that answers marks adds nothing, while one that
+ * adds on its own goes on. An addition that comes after a frame of the hold therefore ends it: all that is held is
+ * visited at once and the count starts again. So a page that adds elements in every frame has one wait two frames at
+ * most, now and then; to wait for longer, a page must have added right after each of a run of marks, and nothing while
+ * they were held.
+ *
+ * A page that answers each mark with several elements doubles them each round. From the third hold in a row on, what is
+ * held is therefore visited in parts, MAX_MARKS marks at a time with a hold between, until a part goes unanswered. So
+ * the marks between two holds are bounded, and a hold ends in a frame, never in the task it began in: the page's task
+ * always ends, and it goes on running. The count is per document, so that a frame answering the marks does not hold
+ * the scan of another.
  */
 
 /** A sheet injected by name: its text, and per tree the function that takes it out again. */
@@ -39,7 +46,7 @@ interface Injection {
   into: Map<Tree, () => void>;
 }
 
-/** What a scan does with an element: it returns true where it wrote to the page (see the pacing note). */
+/** What a scan does with an element: it returns true where it wrote to the page (see the note on answers). */
 export type Visit = (el: Element) => boolean | void;
 
 /** A scan by name: its visit, and the elements it has visited (each is visited once by a scan). */
@@ -54,24 +61,109 @@ const scans = new Map<string, Scan>();
 let observer: MutationObserver | null = null;
 const observed = new Set<Tree>();
 let stopFollowing: (() => void) | null = null;
-/**
- * How the visits of the elements added to a document are paced: the turn of the scans' last write there, the frames
- * of the next wait, and the elements added while a visit is held (null while none is), which are visited when it
- * runs. They are held weakly: the page may have dropped them by then.
- */
+/** What the scans are given to visit: an element added, or a tree new to them; each with what is below it. */
+type Added = Element | Tree;
+
+/** The exchange of marks and additions in a document (see the note on answers). */
 interface Pace {
-  wroteIn: number;
+  /** A scan has marked something since the last addition: the next one may answer it. */
+  marked: boolean;
+  /** The additions that came after a mark, and the marks written since the first of them. */
+  rounds: number;
+  marks: number;
+  /** The frames since the last mark, while nothing is held. */
+  quiet: number;
+  /** The frames of the last hold; 0 before the first. */
   wait: number;
-  held: WeakRef<Element>[] | null;
+  /** What is held (weakly: the page may have dropped it by the time it is visited), and for how many frames so far. */
+  held: WeakRef<Added>[] | null;
+  frames: number;
+  /** What is held is the rest of a part visited, and the page has added nothing since: its marks went unanswered. */
+  unanswered: boolean;
 }
 
-/** The pace of each document; a new map once the last scan stops, which drops the waits and what is held. */
+/** The rounds, and the marks in them, after which an addition is held. */
+const MAX_ROUNDS = 64;
+const MAX_MARKS = 1024;
+/** The frames of a hold from which on what is held is visited in parts. */
+const IN_PARTS = 4;
+/** The frames without a mark that end the rounds. */
+const QUIET = 2;
+/** The most frames an addition is held for. */
+const MAX_WAIT = 64;
+
+/** The pace of each document marked in the last frames; a new map once the last scan stops, which drops what is held. */
 let paces = new WeakMap<Document, Pace>();
 
-function paceOf(doc: Document): Pace {
+/** Notes a mark written in `doc`, and counts the frames from its first one. */
+function noteMark(doc: Document): void {
   let pace = paces.get(doc);
-  if (!pace) paces.set(doc, (pace = { wroteIn: -1, wait: 1, held: null }));
-  return pace;
+  if (!pace) {
+    pace = { marked: true, rounds: 0, marks: 0, quiet: 0, wait: 0, held: null, frames: 0, unanswered: false };
+    paces.set(doc, pace);
+    countFrames(doc, pace);
+  }
+  pace.marked = true;
+  pace.marks++;
+  pace.quiet = 0;
+}
+
+/** Counts the frames of `pace`: ends the hold that has waited its frames, and the rounds that have gone quiet. */
+function countFrames(doc: Document, pace: Pace): void {
+  afterFrames(1, () => {
+    // The scans stopped since (and may run again): the ones that run now have visited what was held, or will.
+    if (paces.get(doc) !== pace) return;
+    if (!pace.held && ++pace.quiet >= QUIET) return void paces.delete(doc);
+    countFrames(doc, pace);
+    if (pace.held && ++pace.frames >= pace.wait) visitHeld(pace);
+  });
+}
+
+/** Visits what `pace` holds: all of it, or a part of it with what is left held on (see the note on answers). */
+function visitHeld(pace: Pace, inParts = pace.wait >= IN_PARTS && !pace.unanswered): void {
+  const held = pace.held ?? [];
+  pace.held = null;
+  pace.quiet = pace.marks = 0;
+  let i = 0;
+  while (i < held.length && !(inParts && pace.marks > MAX_MARKS)) {
+    const root = held[i++]?.deref();
+    if (root) visitAdded([root]);
+  }
+  pace.unanswered = i < held.length;
+  // An answer to this part may take until the next frame: only an addition after that is the page's own.
+  if (pace.unanswered) hold(pace, held.slice(i), -1);
+}
+
+/** Holds `held` for twice the frames of the last hold; `frames` is where their count starts. */
+function hold(pace: Pace, held: WeakRef<Added>[], frames = 0): void {
+  pace.wait = Math.min(MAX_WAIT, pace.wait * 2 || 1);
+  pace.frames = frames;
+  pace.held = held;
+}
+
+/** Visits what `doc` got, at once, or later where it may be answering the marks (see the note on answers). */
+function take(doc: Document, added: Added[]): void {
+  const pace = paces.get(doc);
+  if (!pace) return visitAdded(added);
+  if (pace.held) {
+    for (const root of added) pace.held.push(new WeakRef(root));
+    pace.unanswered = false;
+    if (pace.frames <= 0) return;
+    // Nothing was marked for a frame, and the page still adds: on its own.
+    pace.rounds = pace.wait = 0;
+    pace.marked = false;
+    return visitHeld(pace, false);
+  }
+  if (pace.marked) {
+    pace.marked = false;
+    if (!pace.rounds++) pace.marks = 0;
+    if (pace.rounds > MAX_ROUNDS || pace.marks > MAX_MARKS)
+      return hold(
+        pace,
+        added.map(root => new WeakRef(root))
+      );
+  }
+  visitAdded(added);
 }
 
 /**
@@ -90,13 +182,13 @@ export function injectOwnStyle(name: string, css: string | null): void {
  * Calls `visit` once for each element of the page, in every tree: those there now, and those added
  * later (through a mutation observer). `null` stops it. Setting a `visit` (replacing the one before)
  * visits the elements there now again, each once for that visit. devtools-anywhere's own elements are
- * never visited. A visit that writes to the page returns true: the elements the page adds in answer are
- * visited some frames later (see the pacing note).
+ * never visited. A visit that writes to the page returns true: a page that keeps answering that by adding
+ * elements has them visited some frames later (see the note on answers).
  */
 export function scanElements(name: string, visit: Visit | null): void {
   if (!visit) {
     scans.delete(name);
-    // The next scans start with no wait, and with nothing held: a hold that is still to run finds its pace gone.
+    // The next scans start with nothing counted or held: the frames still to come find their pace gone.
     if (!scans.size) paces = new WeakMap();
   } else {
     // The trees observed already get the new visit now; the trees sync finds new get every scan.
@@ -113,7 +205,7 @@ export function scanElements(name: string, visit: Visit | null): void {
 function visitElement(el: Element, scan: Scan): void {
   if (closestOwn(el) || scan.seen.has(el)) return;
   scan.seen.add(el);
-  if (scan.visit(el) === true) paceOf(documentOf(el)).wroteIn = turnOf();
+  if (scan.visit(el) === true) noteMark(documentOf(el));
 }
 
 /** Visits each element of `root` and below for `scan`. */
@@ -172,58 +264,34 @@ function sync(): void {
   for (const tree of fresh) {
     observed.add(tree);
     observe(watching, tree, OBSERVED);
-    for (const scan of scans.values()) visitAll(tree, scan);
   }
+  takeAll(fresh);
 }
 
-/** Visits `added`, elements added to the trees, and what is below them, for each scan. */
-function visitAdded(added: Element[]): void {
-  for (const el of added)
+/** Visits each of `added`, and what is below it, for each scan. */
+function visitAdded(added: Added[]): void {
+  for (const root of added)
     for (const scan of scans.values()) {
-      visitElement(el, scan);
-      visitAll(el, scan);
+      if (isElement(root)) visitElement(root, scan);
+      visitAll(root, scan);
     }
 }
 
-/**
- * The elements added to the trees are visited for each scan: at once, or, where their document got them in the turn
- * of a scan's last write there, after a wait that doubles with each such answer (see the pacing note).
- */
+/** Gives the scans the elements added to the trees, those of each document together (take). */
 function onRecords(records: MutationRecord[]): void {
-  const byDocument = new Map<Document, Element[]>();
-  for (const record of records) {
-    const added = Array.from(record.addedNodes).filter(isElement);
-    if (!added.length) continue;
-    const doc = documentOf(record.target);
-    const before = byDocument.get(doc);
-    if (before) before.push(...added);
-    else byDocument.set(doc, added);
-  }
-  for (const [doc, added] of byDocument) {
-    const pace = paceOf(doc);
-    const answer = inTurn(pace.wroteIn);
-    if (!answer) pace.wait = 1;
-    // A visit is held already: it takes these too, when it runs.
-    if (pace.held) pace.held.push(...added.map(el => new WeakRef(el)));
-    else if (!answer) visitAdded(added);
-    else hold(doc, pace, added);
-  }
+  takeAll(records.flatMap(record => Array.from(record.addedNodes).filter(isElement)));
 }
 
-/** Holds the visit of `added`, the answer of `doc` to a write, for twice the frames of the wait before. */
-function hold(doc: Document, pace: Pace, added: Element[]): void {
-  pace.wait = Math.min(MAX_WAIT, pace.wait * 2);
-  const batch = (pace.held = added.map(el => new WeakRef(el)));
-  // The visit runs in a task of its own after the frames, not in the frame callback: what the page's frame
-  // callbacks add after that one would be in the turn of its writes.
-  afterFrames(pace.wait, () =>
-    task(() => {
-      // The scans stopped since (and may run again): the ones that run now have visited these, or will.
-      if (paces.get(doc) !== pace) return;
-      pace.held = null;
-      visitAdded(batch.map(ref => ref.deref()).filter(el => el !== undefined));
-    })
-  );
+/** Gives the scans `added`, the parts of each document together (take). */
+function takeAll(added: Added[]): void {
+  const byDocument = new Map<Document, Added[]>();
+  for (const root of added) {
+    const doc = documentOf(root);
+    const before = byDocument.get(doc);
+    if (before) before.push(root);
+    else byDocument.set(doc, [root]);
+  }
+  for (const [doc, roots] of byDocument) take(doc, roots);
 }
 
 /** Keeps the trees in step with the page while something is injected or scanned; stops when nothing is. */
