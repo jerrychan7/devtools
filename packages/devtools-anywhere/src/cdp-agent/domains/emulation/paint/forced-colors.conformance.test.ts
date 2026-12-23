@@ -599,9 +599,9 @@ for (const scheme of ['light', 'dark'] as const)
      * seconds. Gives, per step, the most frames an element waited for its mark: 0 where it is marked in the frame it
      * was added in. An element left unmarked two seconds after the last step counts as Infinity.
      */
-    const waited = (frame: Frame, steps: Step[]): Promise<number[]> =>
-      frame.evaluate(
-        async (steps, html) => {
+    const waited = async (frame: Frame, steps: Step[]): Promise<number[]> => {
+      await frame.evaluate(
+        (steps, html) => {
           const MARK = 'data-devtools-anywhere-forced-colors';
           const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
           const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -633,41 +633,58 @@ for (const scheme of ['light', 'dark'] as const)
             box.insertAdjacentHTML('beforeend', html.repeat(count));
             for (let i = from; i < box.children.length; i++) born.set(box.children[i] as Node, { at: now, step });
           };
-          for (const [step, how] of steps.entries()) {
-            if (how === 'once') add(step, 2000);
-            else if (how === 'microtasks')
-              for (let i = 0; i < 20; i++) {
-                await Promise.resolve();
-                add(step, 100);
+          const run = async () => {
+            for (const [step, how] of steps.entries()) {
+              if (how === 'once') add(step, 2000);
+              else if (how === 'microtasks')
+                for (let i = 0; i < 20; i++) {
+                  await Promise.resolve();
+                  add(step, 100);
+                }
+              else if (how === 'timers')
+                await Promise.all(
+                  Array.from(
+                    { length: 20 },
+                    () => new Promise<void>(resolve => setTimeout(() => resolve(add(step, 100)), 0))
+                  )
+                );
+              else {
+                const [frames, count] = how === 'frames-100' ? [20, 100] : [180, 1];
+                for (let i = 0; i < frames; i++) {
+                  await nextFrame();
+                  add(step, count);
+                }
               }
-            else if (how === 'timers')
-              await Promise.all(
-                Array.from(
-                  { length: 20 },
-                  () => new Promise<void>(resolve => setTimeout(() => resolve(add(step, 100)), 0))
-                )
-              );
-            else {
-              const [frames, count] = how === 'frames-100' ? [20, 100] : [180, 1];
-              for (let i = 0; i < frames; i++) {
-                await nextFrame();
-                add(step, count);
-              }
+              // The next step follows at once, as a page's own work does: after a frame, so that each step's first
+              // addition is in a task of its own.
+              await nextFrame();
             }
-            // The next step follows at once, as a page's own work does: after a frame, so that each step's first
-            // addition is in a task of its own.
-            await nextFrame();
-          }
-          for (let i = 0; i < 20 && born.size; i++) await pause(100);
-          counting = false;
-          marks.disconnect();
-          for (const { step } of born.values()) longest[step] = Infinity;
-          box.remove();
-          return longest;
+            for (let i = 0; i < 20 && born.size; i++) await pause(100);
+            counting = false;
+            marks.disconnect();
+            for (const { step } of born.values()) longest[step] = Infinity;
+            box.remove();
+            return longest;
+          };
+          Reflect.set(window, '__waited', run());
         },
         steps,
         GRADIENT
       );
+      // Waited for 10 frames at a time: the steps take some 400 frames, each of them slow with thousands of gradients to
+      // paint, so on a slow machine more in all than one command may last.
+      for (;;) {
+        const longest = await frame.evaluate(async () => {
+          let left = 10;
+          const later = new Promise<null>(resolve => {
+            const tick = () => (left-- ? requestAnimationFrame(tick) : resolve(null));
+            tick();
+          });
+          return Promise.race([Reflect.get(window, '__waited') as Promise<number[]>, later]);
+        });
+        if (longest) return longest;
+      }
+    };
 
     /** The document of the fixture's iframe. */
     const inner = (): Frame => {
