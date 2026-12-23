@@ -124,18 +124,19 @@ const inPage =
 const HELD = '/held-for-input';
 
 /**
- * Changes the page, then sends a mouse command with no frame of the page between the two. In a frame
- * between them the hover would be taken again at the mouse's last point, for the change: whether one
- * comes there depends on how fast the machine is. Ours does both in one task. Chrome's input comes
- * from another process: the page's thread is held until the input is pending, then changes the page
- * (it is told only of input in its viewport).
+ * Changes the page, then sends mouse commands with no frame of the page before or between them. In a
+ * frame there the hover would be taken again at the mouse's last point, for the change: whether one
+ * comes depends on how fast the machine is. Ours does it all in one task. Chrome's input comes from
+ * another process: the page's thread is held until the input is pending, then changes the page. A page
+ * is not told of pending mouse input out of its viewport: a key released after the commands tells it.
  */
 const changeThen =
-  (change: () => void, step: Step): Action =>
+  (change: () => void, ...steps: Step[]): Action =>
   async side => {
     if (side === t.ours) {
       await t.page.evaluate(
-        `(${change.toString()})(); window.__session.call('Input.dispatchMouseEvent', ${JSON.stringify(step)})`
+        `(${change.toString()})();
+        Promise.all(${JSON.stringify(steps)}.map(step => window.__session.call('Input.dispatchMouseEvent', step)))`
       );
       return;
     }
@@ -145,7 +146,10 @@ const changeThen =
       // The browser tells of the request, whatever the page's thread is held by.
       const sent = new Promise<unknown>((resolve, reject) =>
         session.once('Fetch.requestPaused', ({ requestId }) => {
-          const input = side.send('Input.dispatchMouseEvent', step as never);
+          const input = Promise.all([
+            ...steps.map(step => side.send('Input.dispatchMouseEvent', step as never)),
+            side.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Shift', code: 'ShiftLeft' }),
+          ]);
           session
             .send('Fetch.fulfillRequest', { requestId, responseCode: 200 })
             .then(() => input)
@@ -321,8 +325,7 @@ test('a hovered iframe removed takes its document out silently', async () => {
 });
 
 test('a drag goes on to its frame once the pressed element is removed or the frame navigated', async () => {
-  // The hover is taken again for the removal before the drag goes on: taken after the release instead,
-  // with the mouse out of the viewport, it would leave the page.
+  // The hover is taken again for the removal before the drag goes on.
   await same([
     move(150, 150),
     press(150, 150),
@@ -347,6 +350,24 @@ test('a drag goes on to its frame once the pressed element is removed or the fra
     release(50, 50),
   ]);
   assert.ok(events[events.length - 1]?.startsWith('mousedown frame:frame-inner'));
+});
+
+test('a press or release out of the viewport leaves the page when it had yet to follow a change', async () => {
+  const nudge = () => {
+    const box = document.getElementById('box');
+    if (box) box.style.top = '1px';
+  };
+  const left = 'mouseleave document < null -10,50 0';
+  const heldMove = move(-10, 50, { button: 'left', buttons: 1 });
+  for (const change of [removeInner, nudge]) {
+    const events = await same([move(150, 150), press(150, 150), changeThen(change, heldMove, release(-10, 50))]);
+    assert.equal(events[events.length - 1], left);
+  }
+  await same([move(150, 150), press(150, 150), changeThen(nudge, move(-10, 50), release(-10, 50))]);
+  await same([move(150, 150), changeThen(nudge, press(-10, 50), release(-10, 50))]);
+  // Followed before the release, it stays on the root element.
+  const settled = await same([move(150, 150), press(150, 150), inPage(nudge), frames, heldMove, release(-10, 50)]);
+  assert.ok(!settled.includes(left));
 });
 
 test('a drag ends with its frame removed', async () => {
