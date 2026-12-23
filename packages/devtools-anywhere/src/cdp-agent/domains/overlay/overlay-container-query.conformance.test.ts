@@ -406,10 +406,16 @@ test('elements with no style in Blink are not listed, as in Chrome', async () =>
 
 /**
  * A large container (a body set as one, thousands of descendants) is looked through again for its
- * querying descendants once the page changed, in chunks of a few ms per frame, so with no long
- * task, and one added is drawn once the search is complete.
+ * querying descendants once the page changed, in chunks of a few ms per frame, and one added is
+ * drawn once the search is complete. A frame held up longer than an overlay hidden is given up on
+ * (200 ms) does not have it looked through all at once: on a machine where that takes as long, each
+ * frame's search would hold up the next, for good.
+ *
+ * What is measured is our own work, by the elements looked at in each frame (the search asks each
+ * for its slot), not the main thread's long tasks: those are also the page's own style, layout and
+ * drawing, and other processes' taking the processor.
  */
-test('looking again for the querying descendants of a large container takes no long task', async () => {
+test('looking again for the querying descendants of a large container is spread over frames', async () => {
   await t.page.evaluate(() => {
     const big = document.createElement('div');
     big.id = 'big';
@@ -425,44 +431,54 @@ test('looking again for the querying descendants of a large container takes no l
     });
   await show(true);
   await drawn(1);
-  const count = async () => {
-    const [call] = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
-    const list = Reflect.get(Object(call?.[1]), 'queryingDescendants');
-    return Array.isArray(list) ? list.length : -1;
-  };
-  const before = await count();
-  const longest = await t.page.evaluate(
+  const { before, after, total, most } = await t.page.evaluate(
     () =>
-      new Promise<number>(resolve => {
-        let max = 0;
-        const observer = new PerformanceObserver(list => {
-          for (const entry of list.getEntries()) max = Math.max(max, entry.duration);
+      new Promise<{ before: number; after: number; total: number; most: number }>(resolve => {
+        const big = document.getElementById('big');
+        const slot = Object.getOwnPropertyDescriptor(Element.prototype, 'assignedSlot');
+        if (!big || !slot) throw new Error('no container, or no assignedSlot');
+        const inFrame = new Set<Element>();
+        const all = new Set<Element>();
+        let most = 0;
+        Object.defineProperty(Element.prototype, 'assignedSlot', {
+          ...slot,
+          get(this: Element) {
+            if (this !== big && big.contains(this)) inFrame.add(this);
+            return slot.get?.call(this);
+          },
         });
-        observer.observe({ type: 'longtask' });
-        const p = document.createElement('p');
-        p.className = 'q';
-        document.getElementById('big')?.append(p);
-        // Over some of the searches made each second, and until the element added is in the list drawn.
         const listed = () => {
           const [call] = window.__devtoolsAnywhereTest.overlay.drawnCalls();
           const list: unknown = Reflect.get(Object(call?.[1]), 'queryingDescendants');
           return Array.isArray(list) ? list.length : -1;
         };
+        const before = listed();
+        const p = document.createElement('p');
+        p.className = 'q';
+        big.append(p);
         const start = performance.now();
-        const timer = setInterval(() => {
-          const took = performance.now() - start;
-          if (took < 3000 || (listed() < 201 && took < 20_000)) return;
-          clearInterval(timer);
-          observer.disconnect();
-          resolve(max);
-        }, 100);
+        let frames = 0;
+        // Until the element added is in the list drawn.
+        requestAnimationFrame(function frame() {
+          for (const el of inFrame) all.add(el);
+          most = Math.max(most, inFrame.size);
+          inFrame.clear();
+          if (listed() <= before && performance.now() - start < 60_000) {
+            requestAnimationFrame(frame);
+            // A slow frame, before the search and once it is under way.
+            if (++frames === 1 || frames === 4) for (const from = performance.now(); performance.now() - from < 300;);
+            return;
+          }
+          Object.defineProperty(Element.prototype, 'assignedSlot', slot);
+          resolve({ before, after: listed(), total: all.size, most });
+        });
       })
   );
-  const after = await count();
   await show(false);
   await t.page.evaluate(() => document.getElementById('big')?.remove());
   assert.deepEqual([before, after], [200, 201]);
-  assert.equal(longest, 0, `a long task of ${longest} ms`);
+  assert.equal(total, 8001, 'the elements looked at, all told');
+  assert.ok(most < 4000, `${most} elements of 8001 were looked at in one frame`);
 });
 
 /**

@@ -3,7 +3,7 @@
 // inspector_highlight.cc.
 import type { Protocol } from 'devtools-protocol';
 import { isSvgElement, styleOf } from '../../../core/realm';
-import { microtask } from '../../../core/natives';
+import { microtask, nextFrame } from '../../../core/natives';
 import {
   queriesContainer,
   queryingDescendants,
@@ -85,15 +85,43 @@ const found = new WeakMap<
     at: number;
     /** The time the last search took, in ms. */
     took: number;
+    /** When it was drawn last, and {@link frame} then. */
     seen: number;
+    frame: number;
     changes: number;
     descendants: Element[];
     pass: Pass | null;
   }
 >();
 
-/** Not drawn for this long (its overlay hidden a while), a container's list is found anew at once, in ms. */
+/**
+ * Not drawn for this long, in ms, and for as many frames (its overlay hidden a while), a container's
+ * list is found anew at once. The time alone would not tell a hidden overlay from a slow page: a
+ * search all at once that takes longer than it would be made again on each frame, for good.
+ */
 const UNSEEN = 200;
+const UNSEEN_FRAMES = 12;
+
+/** The page's frames, counted from a container's draw until every list is {@link unseen}. */
+let frame = 0;
+let counting = false;
+/** The last draw of any container. */
+let last = { seen: 0, frame: 0 };
+
+const unseen = (kept: typeof last, now: number) => now - kept.seen > UNSEEN && frame - kept.frame > UNSEEN_FRAMES;
+
+function countFrames() {
+  frame++;
+  counting = !unseen(last, performance.now());
+  if (counting) nextFrame(countFrames);
+}
+
+/** Notes that a container is drawn now. */
+function sawAt(now: number): typeof last {
+  if (!counting) nextFrame(countFrames);
+  counting = true;
+  return (last = { seen: now, frame });
+}
 
 /** Time spent on searches in this frame's draw, given back once it returns. */
 let spent = 0;
@@ -143,13 +171,15 @@ function descendantsOf(el: Element, queries: ContainerQueries | undefined): Elem
   if (root.nodeType === 9 || root.nodeType === 11) watchTree(root as Document | ShadowRoot);
   const changed = changes();
   // Shown again after a while: what was kept may be long out of date, and its search's elements gone.
-  if (!kept || !queries || now - kept.seen > UNSEEN) {
+  const anew = !kept || !queries || unseen(kept, now);
+  const saw = sawAt(now);
+  if (anew) {
     const descendants = queryingDescendants(el, queries);
     const took = performance.now() - now;
-    found.set(el, { at: now + took, took, seen: now, changes: changed, descendants, pass: null });
+    found.set(el, { at: now + took, took, ...saw, changes: changed, descendants, pass: null });
     return descendants;
   }
-  kept.seen = now;
+  Object.assign(kept, saw);
   const since = now - kept.at;
   if (!kept.pass && ((changed !== kept.changes && since >= kept.took * 4) || since >= KEEP_FOR)) {
     const start = performance.now();
