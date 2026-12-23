@@ -56,7 +56,7 @@ export function mergedUrl(
 /** Chrome, through OopifPage: the page's session set up as the frontend does, auto-attach on. */
 export async function chromeSide(env: Env, { child, viewport, zoom }: MergedOptions = {}): Promise<MergedSide> {
   const page = await OopifPage.open(env, mergedUrl(env, { child, zoom }), { viewport });
-  await page.settle();
+  await page.orClose(() => page.settle());
   return {
     send: (method, params = {}) =>
       // Any method: the comparison reads the replies loosely.

@@ -48,6 +48,8 @@ interface Reply {
 /** A raw CDP connection to the browser: commands on any session, and a log of all events. */
 export class RawCdp {
   readonly log: Recorded[] = [];
+  /** Told of each event once it is logged. */
+  readonly listeners = new Set<(e: Recorded) => void>();
   #ws: WebSocket;
   #nextId = 1;
   #pending = new Map<number, { sessionId: string; reply(reply: Reply): void }>();
@@ -65,10 +67,12 @@ export class RawCdp {
         this.#pending.delete(msg.id);
       } else if (msg.method) {
         const params = msg.params ?? {};
-        this.log.push({ sessionId: msg.sessionId ?? '', method: msg.method, params });
+        const event = { sessionId: msg.sessionId ?? '', method: msg.method, params };
+        this.log.push(event);
         const target = String(params['sessionId']);
         if (msg.method === 'Target.attachedToTarget') this.#parents.set(target, msg.sessionId ?? '');
         if (msg.method === 'Target.detachedFromTarget') this.#detached(target);
+        for (const listener of this.listeners) listener(event);
       }
     });
   }
@@ -305,10 +309,22 @@ export class OopifPage {
         sessionId
       );
     const page = new OopifPage(cdp, targetId, sessionId);
-    await page.setUp(sessionId, autoAttach);
-    await cdp.send('Page.navigate', { url }, sessionId);
-    await cdp.waitFor(e => e.method === 'Page.loadEventFired' && e.sessionId === sessionId);
-    return page;
+    return page.orClose(async () => {
+      await page.setUp(sessionId, autoAttach);
+      await cdp.send('Page.navigate', { url }, sessionId);
+      await cdp.waitFor(e => e.method === 'Page.loadEventFired' && e.sessionId === sessionId);
+      return page;
+    });
+  }
+
+  /** Runs a step of opening the page, and closes it if that fails: no one else has it to close yet. */
+  async orClose<T>(step: () => Promise<T>): Promise<T> {
+    try {
+      return await step();
+    } catch (e) {
+      this.close();
+      throw e;
+    }
   }
 
   async setUp(sessionId: string, autoAttach: boolean): Promise<void> {
@@ -322,17 +338,14 @@ export class OopifPage {
       await this.setUp(childSession, true);
       if (e.params['waitingForDebugger']) await this.cdp.send('Runtime.runIfWaitingForDebugger', {}, childSession);
     };
-    let handled = this.cdp.log.length;
-    const poll = setInterval(() => {
-      for (; handled < this.cdp.log.length; handled++) {
-        const e = this.cdp.log[handled];
-        if (e?.method === 'Target.attachedToTarget' && e.sessionId === sessionId)
-          void onAttach(e)
-            .catch(() => {})
-            .finally(() => this.#setUp.add(String(e.params['sessionId'])));
-      }
-    }, 5);
-    this.#polls.push(poll);
+    // As the event comes, not by a timer: one left running by a page never closed would keep the
+    // test file's process alive after its tests.
+    this.cdp.listeners.add(e => {
+      if (e.method === 'Target.attachedToTarget' && e.sessionId === sessionId)
+        void onAttach(e)
+          .catch(() => {})
+          .finally(() => this.#setUp.add(String(e.params['sessionId'])));
+    });
     await this.cdp.send(
       'Target.setAutoAttach',
       { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
@@ -340,7 +353,6 @@ export class OopifPage {
     );
   }
 
-  #polls: ReturnType<typeof setInterval>[] = [];
   /** The child sessions set up and resumed (or that failed to be). */
   #setUp = new Set<string>();
 
@@ -387,7 +399,7 @@ export class OopifPage {
   }
 
   close(): void {
-    for (const poll of this.#polls) clearInterval(poll);
+    this.cdp.listeners.clear();
     this.cdp.close();
   }
 }

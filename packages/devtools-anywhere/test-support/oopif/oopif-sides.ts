@@ -73,13 +73,15 @@ export function linkedUrl(env: Env, { nested = false, owner = 'iframe', later = 
 /** Chrome, through OopifPage, which sets up the child as the frontend does. */
 export async function chromeSide(env: Env, options: SideOptions = {}): Promise<Side> {
   const page = await OopifPage.open(env, linkedUrl(env, options));
-  if (!options.later) await page.child('frame-link-child');
-  if (options.nested && !options.later) await page.child(THIRD_HOST);
+  await page.orClose(async () => {
+    if (!options.later) await page.child('frame-link-child');
+    if (options.nested && !options.later) await page.child(THIRD_HOST);
+    await page.settle();
+  });
   // The page's own iframe: the grandchild is the same page, on its session.
   const own = page.children.find(c => c.parent === page.sessionId);
   const child = own?.sessionId ?? '';
   const childTarget = own?.targetId ?? '';
-  await page.settle();
   return {
     root: page.targetId,
     child,
