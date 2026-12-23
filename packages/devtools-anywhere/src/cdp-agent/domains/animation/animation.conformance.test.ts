@@ -69,7 +69,9 @@ describe('Animation', () => {
           Math.abs(Number(animation?.startTime) - page.startTime) < 1,
           `${side} ${name} starts at the page's time`
         );
-        assert.ok(Number(animation?.currentTime) >= 0 && Number(animation?.currentTime) < 50, `${side} ${name}`);
+        // Not later than the page's, read since: how long a frame takes is the machine's.
+        const time = Number(animation?.currentTime);
+        assert.ok(time >= 0 && time <= page.currentTime, `${side} ${name} at ${time} of ${page.currentTime}`);
       }
     }
     assert.equal(ours.get('ak')?.source?.iterations, undefined, 'infinite iterations are left out');
