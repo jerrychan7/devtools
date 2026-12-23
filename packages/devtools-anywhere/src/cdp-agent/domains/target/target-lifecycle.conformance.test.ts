@@ -118,12 +118,16 @@ function lifecycle(side: Side, all: Received[], from: number): string[] {
 }
 
 /**
- * Each side's lifecycle lines after `act`, the iframe nesting another: once all of `expected` have
- * come and then a {@link fence}, so that a line too many is there too.
+ * Each side's lifecycle lines after `act`, the iframe nesting another: once the agents of the `linked` documents
+ * it loads have loaded, all of `expected` have come and then a {@link fence}, so that a line too many is there too.
+ *
+ * Our side hears of an iframe from its agent, which the probe loads after the page, in a process that may be new:
+ * on a busy machine that takes longer than the lines are waited for, so the agents are waited for first.
  */
 async function both(
   act: (side: Side) => Promise<unknown>,
-  expected: string[]
+  expected: string[],
+  linked = 0
 ): Promise<{ chrome: string[]; ours: string[] }> {
   assert.ok(env);
   const lines: string[][] = [];
@@ -133,7 +137,13 @@ async function both(
       await ready(side);
       const from = (await side.events()).length;
       const read = async () => lifecycle(side, await side.events(), from);
+      await side.run(`window.agentsLoaded = new Promise(r => {
+        let left = ${linked};
+        if (!left) return r(0);
+        addEventListener('message', e => e.data === 'agent loaded' && !--left && r(0));
+      }); 0`);
       await act(side);
+      await side.run('window.agentsLoaded');
       await until(read, seen => expected.every(line => seen.includes(line)), `the lines ${expected.join(', ')}`);
       await fence(side);
       lines.push(await read());
@@ -157,7 +167,7 @@ const RELOADED = [
 ];
 
 test('a reloaded iframe keeps its target and session, its old child goes and a new one comes, as in Chrome', async () => {
-  const { chrome, ours } = await both(side => side.run('setTimeout(() => location.reload()); 0', true), RELOADED);
+  const { chrome, ours } = await both(side => side.run('setTimeout(() => location.reload()); 0', true), RELOADED, 2);
   assert.deepEqual(chrome, RELOADED);
   assert.deepEqual(ours, chrome);
 });
@@ -165,7 +175,8 @@ test('a reloaded iframe keeps its target and session, its old child goes and a n
 test('so does an iframe going to another page of its origin, as in Chrome', async () => {
   const { chrome, ours } = await both(
     side => side.run("setTimeout(() => { location.href = location.href + '&again'; }); 0", true),
-    RELOADED
+    RELOADED,
+    2
   );
   assert.deepEqual(chrome, RELOADED);
   assert.deepEqual(ours, chrome);
@@ -180,7 +191,8 @@ test('and one the parent points at another site, whose own iframe is then same-o
       side.run(
         `const f = document.getElementById('child'); const u = new URL(f.src); u.hostname = '${THIRD_HOST}'; f.src = u.href; 0`
       ),
-    expected
+    expected,
+    2
   );
   assert.deepEqual(chrome, expected);
   // The grandchild loads the probe itself: what it logged before its load event is kept by that

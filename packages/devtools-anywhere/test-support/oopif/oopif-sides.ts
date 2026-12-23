@@ -45,7 +45,8 @@ export interface SideOptions {
 /**
  * The pages compared: the parent on localhost, its iframe on 127.0.0.1, both with the probe, trusting
  * each other. With `nested`, the iframe has one of its own on THIRD_HOST, the same page, which it
- * trusts both ways; the parent trusts that origin too, for the iframe to be pointed at it.
+ * trusts both ways; the parent trusts that origin too, for the iframe to be pointed at it. Both tell the
+ * parent's page, with a message `agent loaded`, once their documents' agent has.
  * With `owner`, the child page is held by an `<embed>` or `<object>` instead of the iframe; with
  * `later`, the element is there without its document until the page's loadChild() runs.
  */
@@ -57,6 +58,8 @@ export function linkedUrl(env: Env, { nested = false, owner = 'iframe', later = 
   if (nested) {
     const grandchildUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html', THIRD_HOST));
     grandchildUrl.searchParams.set('parentOrigins', childUrl.origin);
+    grandchildUrl.searchParams.set('tellTop', '');
+    childUrl.searchParams.set('tellTop', '');
     childUrl.searchParams.set('frameOrigins', thirdOrigin);
     childUrl.searchParams.set('grandchild', grandchildUrl.href);
   }
