@@ -122,14 +122,11 @@ test(
     await serve('data-open-immediately', 'built');
     await page.goto(url);
     // The frontend, on another origin, says where the page goes: above DevTools, docked at the bottom.
-    await page.waitForFunction(
-      () => {
-        const frame = document.getElementById('devtools-anywhere-page');
-        if (!(frame instanceof HTMLIFrameElement)) return false;
-        const { top, height } = frame.getBoundingClientRect();
-        return top === 0 && height > 100 && height < innerHeight - 100;
-      },
-      { timeout: 30000 }
-    );
+    await page.waitForFunction(() => {
+      const frame = document.getElementById('devtools-anywhere-page');
+      if (!(frame instanceof HTMLIFrameElement)) return false;
+      const { top, height } = frame.getBoundingClientRect();
+      return top === 0 && height > 100 && height < innerHeight - 100;
+    });
   }
 );

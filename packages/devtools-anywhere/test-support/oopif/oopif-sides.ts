@@ -3,7 +3,7 @@
 // the probe, trusting each other), each set up as the frontend sets up a page and its iframe target.
 import type { Page } from 'puppeteer-core';
 import type { Env } from '../../../../tests/support/browser.ts';
-import { FRONTEND_ENABLES, fixtureUrl, OopifPage, THIRD_HOST } from './oopif.ts';
+import { FRONTEND_ENABLES, fixtureUrl, OopifPage, settle, THIRD_HOST } from './oopif.ts';
 
 /** A message a client got: an event with the session it came on ('' for the root's). */
 export interface Received {
@@ -45,7 +45,8 @@ export interface SideOptions {
 /**
  * The pages compared: the parent on localhost, its iframe on 127.0.0.1, both with the probe, trusting
  * each other. With `nested`, the iframe has one of its own on THIRD_HOST, the same page, which it
- * trusts both ways; the parent trusts that origin too, for the iframe to be pointed at it.
+ * trusts both ways; the parent trusts that origin too, for the iframe to be pointed at it. Both tell the
+ * parent's page, with a message `agent loaded`, once their documents' agent has.
  * With `owner`, the child page is held by an `<embed>` or `<object>` instead of the iframe; with
  * `later`, the element is there without its document until the page's loadChild() runs.
  */
@@ -57,6 +58,8 @@ export function linkedUrl(env: Env, { nested = false, owner = 'iframe', later = 
   if (nested) {
     const grandchildUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html', THIRD_HOST));
     grandchildUrl.searchParams.set('parentOrigins', childUrl.origin);
+    grandchildUrl.searchParams.set('tellTop', '');
+    childUrl.searchParams.set('tellTop', '');
     childUrl.searchParams.set('frameOrigins', thirdOrigin);
     childUrl.searchParams.set('grandchild', grandchildUrl.href);
   }
@@ -73,13 +76,15 @@ export function linkedUrl(env: Env, { nested = false, owner = 'iframe', later = 
 /** Chrome, through OopifPage, which sets up the child as the frontend does. */
 export async function chromeSide(env: Env, options: SideOptions = {}): Promise<Side> {
   const page = await OopifPage.open(env, linkedUrl(env, options));
-  if (!options.later) await page.child('frame-link-child');
-  if (options.nested && !options.later) await page.child(THIRD_HOST);
+  await page.orClose(async () => {
+    if (!options.later) await page.child('frame-link-child');
+    if (options.nested && !options.later) await page.child(THIRD_HOST);
+    await page.settle();
+  });
   // The page's own iframe: the grandchild is the same page, on its session.
   const own = page.children.find(c => c.parent === page.sessionId);
   const child = own?.sessionId ?? '';
   const childTarget = own?.targetId ?? '';
-  await page.cdp.settle();
   return {
     root: page.targetId,
     child,
@@ -107,6 +112,25 @@ export async function chromeSide(env: Env, options: SideOptions = {}): Promise<S
 }
 
 /**
+ * A round trip on all our events come through, for `settle`: the targets attached are set up (each
+ * by its own replies), the page has drawn, and each session answers a command after that.
+ */
+export async function oursFence(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    // The list grows meanwhile: one target's setup can bring the next.
+    for (const setUp of window.__setUps ?? []) await setUp;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const sessions = new Set(['']);
+    for (const { method, params } of window.__client?.log ?? []) {
+      const session = String(Reflect.get(Object(params), 'sessionId'));
+      if (method === 'Target.attachedToTarget') sessions.add(session);
+      if (method === 'Target.detachedFromTarget') sessions.delete(session);
+    }
+    await Promise.all([...sessions].map(s => window.__client?.send('Page.getFrameTree', {}, s)));
+  });
+}
+
+/**
  * Our agent in the parent page, with a flatten client in the page, which sets up each target it
  * is attached to as the frontend does: Page, Runtime, DOM and Network enabled on its session,
  * auto-attach on it too, then resumed.
@@ -119,6 +143,7 @@ export async function oursSide(env: Env, options: SideOptions = {}): Promise<Sid
     const session = window.DevtoolsAnywhere.createCdpSession();
     const log: Record<string, unknown>[] = [];
     const pending = new Map<number, (reply: Record<string, unknown>) => void>();
+    const setUps: Promise<void>[] = [];
     let seq = 0;
     const send = (method: string, params: object = {}, sessionId = '') =>
       new Promise<Record<string, unknown>>(resolve => {
@@ -140,9 +165,10 @@ export async function oursSide(env: Env, options: SideOptions = {}): Promise<Sid
       const params: unknown = parsed['params'];
       const child = typeof params === 'object' && params !== null ? Reflect.get(params, 'sessionId') : undefined;
       if (parsed['method'] === 'Target.attachedToTarget' && typeof child === 'string')
-        void setUp(child, Reflect.get(Object(params), 'waitingForDebugger') === true);
+        setUps.push(setUp(child, Reflect.get(Object(params), 'waitingForDebugger') === true));
     });
     window.__client = { log, send };
+    window.__setUps = setUps;
   }, FRONTEND_ENABLES);
   const send: Side['send'] = async (method, params = {}, sessionId = '') => {
     const reply = await page.evaluate((m, p, s) => window.__client?.send(m, p, s), method, params, sessionId);
@@ -158,17 +184,21 @@ export async function oursSide(env: Env, options: SideOptions = {}): Promise<Sid
   for (const method of FRONTEND_ENABLES) await send(method);
   await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
   await send('Target.getTargetInfo');
+  const attachments = async () => (await events()).filter(e => e.method === 'Target.attachedToTarget');
   let attached: Received | undefined;
-  for (const start = Date.now(); !attached && !options.later; await new Promise(r => setTimeout(r, 20))) {
-    attached = (await events()).find(e => e.sessionId === '' && e.method === 'Target.attachedToTarget');
-    if (Date.now() - start > 5000) throw new Error('the iframe was not attached');
-  }
+  await settle(
+    events,
+    () => oursFence(page),
+    async () => {
+      const all = await attachments();
+      attached = all.find(e => e.sessionId === '');
+      if (options.later) return undefined;
+      if (!attached) return 'the iframe to be attached';
+      const child = attached.params['sessionId'];
+      return options.nested && !all.some(e => e.sessionId === child) ? "the iframe's own to be attached" : undefined;
+    }
+  );
   const child = String(attached?.params['sessionId'] ?? '');
-  // Settled: no event for a while.
-  for (let seen = -1, now = 0; seen !== now; await new Promise(r => setTimeout(r, 300))) {
-    seen = now;
-    now = (await events()).length;
-  }
   const root = String(get(get(await send('Target.getTargetInfo'), 'targetInfo'), 'targetId'));
   return {
     root,

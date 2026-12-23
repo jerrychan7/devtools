@@ -18,8 +18,10 @@ import { knownLocale, knownTimeZone, wrapTimeLocale, type TimeLocale } from './t
 
 /** The early bundle's wrapping of the top window, taken over (early-handle.ts). */
 const early = earlyHandle(globalThis)?.timeLocale;
+/** The page's window, which the agent runs in. */
+const page = globalThis as Window & typeof globalThis;
 /** The opener's overrides, which this tab shares (early-handle.ts), if any. */
-const shared = linkedTimeLocale(globalThis);
+const shared = linkedTimeLocale(page);
 /** The overrides in effect, which the wrappers read: the opener's, else the early bundle's, when it wrapped first. */
 const state: TimeLocale = shared ?? early?.state ?? {};
 const owners: { timeZone?: object | undefined; locale?: object | undefined } = {};
@@ -61,7 +63,7 @@ function tell() {
  * command returns, as Chrome's are given it at once (measured on 159); a word on a BroadcastChannel would
  * come after the next message to a worker. Joined from the opener's handle, else this document's own.
  */
-let tells: Set<() => void> = (shared && openerTells(globalThis)) || new Set();
+let tells: Set<() => void> = (shared && openerTells(page)) || new Set();
 tells.add(tell);
 publishTimeLocale(globalThis, state, tells);
 // A document gone (reloaded, navigated, closed) is told no more; one restored from the back/forward
@@ -72,7 +74,7 @@ addEventListener('pageshow', () => tells.add(tell));
 /** Joins the tellers of the opener's document of the moment, once it reloaded or navigated. */
 function rejoin() {
   if (!shared) return;
-  const now = openerTells(globalThis);
+  const now = openerTells(page);
   if (!now || now === tells) return;
   tells.delete(tell);
   tells = now;

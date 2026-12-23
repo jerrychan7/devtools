@@ -24,6 +24,7 @@ import {
   targetObject,
   useOopif,
 } from '../../../../../test-support/oopif/sandboxed-overlay.ts';
+import { until } from '../../../../../test-support/waits.ts';
 
 useOopif();
 
@@ -219,9 +220,11 @@ test('inspect mode picks the node clicked in a sandboxed iframe, as in Chrome', 
         })),
         'object'
       );
-    let requested;
-    for (let i = 0; i < 40 && !requested; i++, await new Promise(r => setTimeout(r, 50)))
-      requested = (await side.events()).find(e => e.method === 'Overlay.inspectNodeRequested');
+    const requested = await until(
+      async () => (await side.events()).find(e => e.method === 'Overlay.inspectNodeRequested'),
+      event => event !== undefined,
+      'Overlay.inspectNodeRequested'
+    );
     assert.ok(requested, 'Overlay.inspectNodeRequested');
     await side.send('Overlay.setInspectMode', {
       mode: 'none',
@@ -303,7 +306,14 @@ test('inspect mode picks no node in a sandboxed iframe under the title bar or a 
           ...extra,
         });
       await side.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
-      await new Promise(r => setTimeout(r, 500));
+      // Frames of both pages after the input: the iframe's agent has told the page of a request before
+      // it answers for its own frames.
+      for (let i = 0; i < 3; i++)
+        for (const args of [
+          { expression: DRAWN, awaitPromise: true, contextId },
+          { expression: DRAWN, awaitPromise: true },
+        ])
+          await side.send('Runtime.evaluate', args);
       return (await side.events()).filter(e => e.method === 'Overlay.inspectNodeRequested').length > before;
     };
     const config = {

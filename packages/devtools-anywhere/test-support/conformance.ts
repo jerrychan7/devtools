@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, setUpAndTearDown, type Env } from '../../../tests/support/browser.ts';
+import { WAIT_LIMIT } from './until.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 export const CDP_BUNDLE = path.join(root, 'packages/devtools-anywhere/dist/devtools-anywhere.iife.js');
@@ -138,7 +139,7 @@ export async function waitForBoth<E extends EventName>(
   t: TestPage,
   method: E,
   count = 1,
-  timeout = 5000
+  timeout = WAIT_LIMIT
 ): Promise<[ours: EventParams<E>[], chrome: EventParams<E>[]]> {
   const start = Date.now();
   for (;;) {

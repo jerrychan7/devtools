@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -36,18 +37,50 @@ const paddingTop = (id: string) =>
     return getComputedStyle(el).paddingTop;
   }, id);
 
-/**
- * Polls `read` until it gives `expected`, or gives up after a few seconds with what it last read: the
- * browser applies a change of the emulation a little after the page's task.
- */
-async function until<T>(read: () => Promise<T>, expected: T, timeout = 3000): Promise<T> {
-  const start = Date.now();
-  for (;;) {
-    const value = await read();
-    if (value === expected || Date.now() - start > timeout) return value;
-    await new Promise(r => setTimeout(r, 20));
+/** Waits for the emulated inset, 5px, on the element `id`: the browser applies a change a little after the page's task. */
+const emulatedPadding = (id: string) =>
+  until(
+    () => paddingTop(id),
+    padding => padding === '5px',
+    `the emulated padding of #${id}, 5px`
+  );
+
+/** Gives what `wait` gives, or fails saying that `what` did not come: the limit is for a page that hangs only. */
+async function within<T>(wait: Promise<T>, what: string, limit = WAIT_LIMIT): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${limit} ms waiting for ${what}`)), limit);
+  });
+  try {
+    return await Promise.race([wait, expired]);
+  } finally {
+    clearTimeout(timer);
   }
 }
+
+/**
+ * Lets the page run `count` frames, then the timers of no delay queued by then. The emulation counts the waits of its
+ * held rewrites in frames, so a busy page that runs few of them in a time is given as many as an idle one.
+ */
+const frames = (count: number) =>
+  within(
+    t.page.evaluate(
+      count =>
+        new Promise<void>(resolve => {
+          let left = count;
+          const frame = () => {
+            if (--left > 0) requestAnimationFrame(frame);
+            else setTimeout(resolve);
+          };
+          requestAnimationFrame(frame);
+        }),
+      count
+    ),
+    `${count} frames of the page`
+  );
+
+/** The most frames the emulation holds a rewrite for (MAX_WAIT, core/turn.ts). */
+const LONGEST_HOLD = 64;
 
 test("a page wrapping the element's getAttribute and setAttribute does not see the emulation's writes", async () => {
   await t.page.evaluate(() =>
@@ -177,25 +210,24 @@ test('a page guard that puts back the style it had does not loop with the emulat
   try {
     await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5 } });
     // Frames keep coming while the guard runs (the page is not held in a loop), and the guard is answered
-    // a few times, not once for each frame or more.
-    const { fires, frames, paddings } = await t.page.evaluate(
+    // a few times in 30 of them, not once for each frame or more.
+    const watched = t.page.evaluate(
       () =>
-        new Promise<{ fires: number; frames: number; paddings: string[] }>(resolve => {
+        new Promise<{ fires: number; paddings: string[] }>(resolve => {
           const guard = Reflect.get(window, 'guard') as { state: { fires: number } };
           const el = document.getElementById('grd') ?? document.body;
-          const start = performance.now();
           let frames = 0;
           const paddings = new Set<string>();
           const frame = () => {
             frames++;
             paddings.add(getComputedStyle(el).paddingTop);
-            if (performance.now() - start < 500) requestAnimationFrame(frame);
-            else resolve({ fires: guard.state.fires, frames, paddings: [...paddings] });
+            if (frames < 30) requestAnimationFrame(frame);
+            else resolve({ fires: guard.state.fires, paddings: [...paddings] });
           };
           requestAnimationFrame(frame);
         })
     );
-    assert.ok(frames > 3, `${frames} frames in half a second`);
+    const { fires, paddings } = await within(watched, '30 frames of the page while the guard runs');
     // While the guard holds, every frame computes the padding the page wrote: the real inset (none here), not the
     // emulated 5px.
     assert.deepEqual(paddings, ['0px']);
@@ -203,8 +235,7 @@ test('a page guard that puts back the style it had does not loop with the emulat
     assert.ok(fires >= 1 && fires <= 10, `${fires} answers to the guard`);
     // Once the guard lets go, the emulation rewrites the element again (the last wait may be 64 frames).
     await t.page.evaluate(() => (Reflect.get(window, 'guard') as { observer: MutationObserver }).observer.disconnect());
-    const padding = await until(() => paddingTop('grd'), '5px', 8000);
-    assert.equal(padding, '5px');
+    await emulatedPadding('grd');
   } finally {
     // The page first, and the emulation reset whatever happens there: the guard and its element must not outlive the test.
     try {
@@ -239,7 +270,8 @@ test('a page guard that puts back the style of a <style> element does not loop w
   });
   try {
     await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5 } });
-    await t.page.evaluate(() => new Promise(r => setTimeout(r, 300)));
+    // Enough frames for a rewrite in each to be more answers than the guard may give.
+    await frames(18);
     const fires = await t.page.evaluate(
       () => (Reflect.get(window, 'styleGuard') as { state: { fires: number } }).state.fires
     );
@@ -249,8 +281,7 @@ test('a page guard that puts back the style of a <style> element does not loop w
       (Reflect.get(window, 'styleGuard') as { observer: MutationObserver }).observer.disconnect()
     );
     // The page's style attribute reads the var() form now, so the padding is what the inset gives.
-    const padding = await until(() => paddingTop('gst'), '5px', 8000);
-    assert.equal(padding, '5px');
+    await emulatedPadding('gst');
     const style = await t.page.evaluate(() => document.getElementById('gst')?.getAttribute('style') ?? null);
     assert.notEqual(style, 'padding-top: env(safe-area-inset-top, 7px)');
   } finally {
@@ -291,7 +322,8 @@ test('a guard that also answers each rewrite with a sheet attribute does not loo
   });
   try {
     await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5 } });
-    await t.page.evaluate(() => new Promise(r => setTimeout(r, 300)));
+    // Enough frames for a rewrite in each to be more answers than the guard may give.
+    await frames(18);
     const fires = await t.page.evaluate(
       () => (Reflect.get(window, 'sheetGuard') as { state: { fires: number } }).state.fires
     );
@@ -300,8 +332,7 @@ test('a guard that also answers each rewrite with a sheet attribute does not loo
     await t.page.evaluate(() =>
       (Reflect.get(window, 'sheetGuard') as { observer: MutationObserver }).observer.disconnect()
     );
-    const padding = await until(() => paddingTop('gsm'), '5px', 8000);
-    assert.equal(padding, '5px');
+    await emulatedPadding('gsm');
     const style = await t.page.evaluate(() => document.getElementById('gsm')?.getAttribute('style') ?? null);
     assert.notEqual(style, 'padding-top: env(safe-area-inset-top, 7px)');
   } finally {
@@ -353,25 +384,12 @@ test('a page that clears its style and puts back a value with env() in each new 
   }, FIXED);
   try {
     await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5 } });
-    // Frames keep coming while the guard answers, and the emulation's rewrites stay few in a second.
-    const frames = await t.page.evaluate(
-      () =>
-        new Promise<number>(resolve => {
-          const start = performance.now();
-          let frames = 0;
-          const frame = () => {
-            frames++;
-            if (performance.now() - start < 1000) requestAnimationFrame(frame);
-            else resolve(frames);
-          };
-          requestAnimationFrame(frame);
-        })
-    );
+    // Frames keep coming while the guard answers, and the emulation's rewrites stay few in 60 of them.
+    await frames(60);
     const { reverts, rewrites } = await t.page.evaluate(
       () => (Reflect.get(window, 'clearGuard') as { state: { reverts: number; rewrites: number } }).state
     );
-    assert.ok(frames > 3, `${frames} frames in a second`);
-    assert.ok(rewrites <= 15, `${rewrites} rewrites of the emulation, answered ${reverts} times, in a second`);
+    assert.ok(rewrites <= 15, `${rewrites} rewrites of the emulation, answered ${reverts} times, in 60 frames`);
     // Once the guard lets go, the page puts the value back once more, and the emulation rewrites it.
     await t.page.evaluate(fixed => {
       const { guard, counter } = Reflect.get(window, 'clearGuard') as {
@@ -382,8 +400,7 @@ test('a page that clears its style and puts back a value with env() in each new 
       counter.disconnect();
       document.getElementById('clr')?.setAttribute('style', fixed);
     }, FIXED);
-    const padding = await until(() => paddingTop('clr'), '5px', 8000);
-    assert.equal(padding, '5px');
+    await emulatedPadding('clr');
   } finally {
     try {
       await t.page.evaluate(() => {
@@ -430,26 +447,13 @@ test('a page guard that puts back a value with env() in each new task is backed 
   }, FIXED);
   try {
     await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5 } });
-    // Frames keep coming while the guard answers, and the emulation's rewrites stay few in a second: the window
-    // is long enough for the frame rate to matter little (at 30 Hz, a rewrite per frame would already be 30).
-    const frames = await t.page.evaluate(
-      () =>
-        new Promise<number>(resolve => {
-          const start = performance.now();
-          let frames = 0;
-          const frame = () => {
-            frames++;
-            if (performance.now() - start < 1000) requestAnimationFrame(frame);
-            else resolve(frames);
-          };
-          requestAnimationFrame(frame);
-        })
-    );
+    // Frames keep coming while the guard answers, and the emulation's rewrites stay few in 60 of them: a
+    // rewrite per frame would be 60, whatever the frame rate.
+    await frames(60);
     const { reverts, rewrites } = await t.page.evaluate(
       () => (Reflect.get(window, 'taskGuard') as { state: { reverts: number; rewrites: number } }).state
     );
-    assert.ok(frames > 3, `${frames} frames in a second`);
-    assert.ok(rewrites <= 15, `${rewrites} rewrites of the emulation, answered ${reverts} times, in a second`);
+    assert.ok(rewrites <= 15, `${rewrites} rewrites of the emulation, answered ${reverts} times, in 60 frames`);
     // Once the guard lets go, the emulation rewrites the element again (the last wait may be 64 frames).
     await t.page.evaluate(() => {
       const { guard, counter } = Reflect.get(window, 'taskGuard') as {
@@ -459,8 +463,7 @@ test('a page guard that puts back a value with env() in each new task is backed 
       guard.disconnect();
       counter.disconnect();
     });
-    const padding = await until(() => paddingTop('tsk'), '5px', 8000);
-    assert.equal(padding, '5px');
+    await emulatedPadding('tsk');
   } finally {
     try {
       await t.page.evaluate(() => {
@@ -506,26 +509,16 @@ test('a page guard that puts back the original value in each new task is backed 
   }, ORIGINAL);
   try {
     await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5 } });
-    // Frames keep coming while the guard answers, and the emulation's rewrites stay few in a second.
-    const frames = await t.page.evaluate(
-      () =>
-        new Promise<number>(resolve => {
-          const start = performance.now();
-          let frames = 0;
-          const frame = () => {
-            frames++;
-            if (performance.now() - start < 1000) requestAnimationFrame(frame);
-            else resolve(frames);
-          };
-          requestAnimationFrame(frame);
-        })
-    );
-    const { reverts, rewrites } = await t.page.evaluate(
-      () => (Reflect.get(window, 'originalGuard') as { state: { reverts: number; rewrites: number } }).state
-    );
-    assert.ok(frames > 3, `${frames} frames in a second`);
-    assert.ok(rewrites <= 15, `${rewrites} rewrites of the emulation, answered ${reverts} times, in a second`);
-    assert.ok(reverts > 3, `${reverts} put-backs of the guard in a second: it did not answer`);
+    // Frames keep coming while the guard answers, and the emulation's rewrites stay few in 60 of them.
+    await frames(60);
+    const read = () =>
+      t.page.evaluate(
+        () => (Reflect.get(window, 'originalGuard') as { state: { reverts: number; rewrites: number } }).state
+      );
+    const { reverts, rewrites } = await read();
+    assert.ok(rewrites <= 15, `${rewrites} rewrites of the emulation, answered ${reverts} times, in 60 frames`);
+    // The guard did answer: its timers may run late on a busy page, so its put-backs are waited for.
+    await until(async () => (await read()).reverts > 3, 'more than 3 put-backs of the guard');
     // Once the guard lets go, the emulation rewrites the element again (the last wait may be 64 frames).
     await t.page.evaluate(() => {
       const { guard, counter } = Reflect.get(window, 'originalGuard') as {
@@ -535,8 +528,7 @@ test('a page guard that puts back the original value in each new task is backed 
       guard.disconnect();
       counter.disconnect();
     });
-    const padding = await until(() => paddingTop('tso'), '5px', 8000);
-    assert.equal(padding, '5px');
+    await emulatedPadding('tso');
   } finally {
     try {
       await t.page.evaluate(() => {
@@ -558,7 +550,8 @@ test('a page guard that puts back the original value in each new task is backed 
  * The restores a timer guard makes in the first frame after the page changes its element, for one order of the two
  * observers: the guard made before the emulation (its observer is older than the rewrite's), or after it. The guard
  * answers the rewrite in a timer of its own, queued by its observer. A rewrite answered in the turn is held for
- * frames, so one restore falls in that frame; a revert is written at once, so the restores run on in it.
+ * frames, so one restore falls in that frame; a revert is written at once, so the restores run on in it. Where frames
+ * do not come, the emulation takes 50 ms for one (core/turn.ts), and so does the count here.
  */
 async function restoreBurst(guardFirst: boolean, n: number): Promise<number> {
   const id = `order-${n}`;
@@ -567,11 +560,11 @@ async function restoreBurst(guardFirst: boolean, n: number): Promise<number> {
   const guard = (id: string, fixed: string) => {
     const el = document.getElementById(id);
     if (!el) throw new Error('no element');
-    const state = { armed: false, frames: [] as number[] };
+    const state = { armed: false, restores: [] as { frame: number; at: number }[] };
     const observer = new MutationObserver(() =>
       setTimeout(() => {
         if (!state.armed || el.getAttribute('style') === fixed) return;
-        state.frames.push(Reflect.get(window, 'pacingFrames') as number);
+        state.restores.push({ frame: Reflect.get(window, 'pacingFrames') as number, at: performance.now() });
         el.setAttribute('style', fixed);
       }, 0)
     );
@@ -607,29 +600,33 @@ async function restoreBurst(guardFirst: boolean, n: number): Promise<number> {
     if (guardFirst) await t.page.evaluate(guard, id, FIXED);
     await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5 } });
     if (!guardFirst) await t.page.evaluate(guard, id, FIXED);
-    // The rewrite of the emulation's own write settles before the page's change: the guard is armed for that one.
-    await new Promise(resolve => setTimeout(resolve, 100));
-    const framesBefore = await t.page.evaluate(() => Reflect.get(window, 'pacingFrames') as number);
-    await t.page.evaluate(
+    // The emulation's own write settles before the page's change: the timer that closes its turn, and the guard's, were
+    // queued before this one. The guard is armed for the page's change.
+    await settle();
+    const framesBefore = await t.page.evaluate(
       (id: string, original: string) => {
         const { state } = Reflect.get(window, 'orderGuard') as { state: { armed: boolean } };
         state.armed = true;
         document.getElementById(id)?.setAttribute('style', original);
+        return Reflect.get(window, 'pacingFrames') as number;
       },
       id,
       ORIGINAL
     );
-    await new Promise(resolve => setTimeout(resolve, 300));
-    const { frames, framesAfter } = await t.page.evaluate(() => ({
-      frames: (Reflect.get(window, 'orderGuard') as { state: { frames: number[] } }).state.frames.slice(),
-      framesAfter: Reflect.get(window, 'pacingFrames') as number,
-    }));
     // Held answers wait for frames: a page that runs none would show nothing of them.
-    assert.ok(framesAfter - framesBefore >= 3, `${framesAfter - framesBefore} frames in 300 ms`);
-    assert.ok(frames.length >= 2, `${frames.length} restores of the guard`);
-    let burst = 1;
-    while (burst < frames.length && frames[burst] === frames[0]) burst++;
-    return burst;
+    const read = () =>
+      t.page.evaluate(() => ({
+        restores: (Reflect.get(window, 'orderGuard') as { state: { restores: { frame: number; at: number }[] } }).state
+          .restores,
+        frame: Reflect.get(window, 'pacingFrames') as number,
+      }));
+    await until(async () => (await read()).frame - framesBefore >= 3, "3 frames after the page's change");
+    await until(async () => (await read()).restores.length >= 2, 'a second restore of the guard');
+    const { restores } = await read();
+    const [first] = restores;
+    assert.ok(first);
+    const later = restores.findIndex(({ frame, at }) => frame !== first.frame || at - first.at >= 50);
+    return later < 0 ? restores.length : later;
   } finally {
     await t.page.evaluate(id => {
       (Reflect.get(window, 'orderGuard') as { observer?: MutationObserver } | undefined)?.observer?.disconnect();
@@ -671,18 +668,20 @@ test('a timer guard that puts back another spelling of the value the emulation w
   });
   try {
     await t.ours.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    const restores = await t.page.evaluate(
-      () => (Reflect.get(window, 'spellingGuard') as { state: { restores: number } }).state.restores
-    );
+    const read = () =>
+      t.page.evaluate(() => (Reflect.get(window, 'spellingGuard') as { state: { restores: number } }).state.restores);
+    await until(async () => (await read()) > 0, "the guard's first restore");
+    // A write over that restore would be held for a few frames at most, and the guard's answer to it is a timer.
+    await frames(60);
+    const restores = await read();
     // One restore is the page's answer to the emulation's write, and the rewrite does not write the spelling again.
-    assert.equal(restores, 1, `${restores} restores in a second`);
+    assert.equal(restores, 1, `${restores} restores in 60 frames`);
     await t.page.evaluate(() =>
       (Reflect.get(window, 'spellingGuard') as { guard: MutationObserver }).guard.disconnect()
     );
     // The guard's spelling stays once the guard is gone, past the longest wait of a held rewrite: the emulation,
     // which writes `color-scheme: dark`, has no write of its own to make over a text that says the same.
-    await new Promise(resolve => setTimeout(resolve, 1200));
+    await frames(LONGEST_HOLD + 2);
     const style = await t.page.evaluate(() => document.getElementById('spelling')?.getAttribute('style') ?? null);
     assert.equal(style, 'color-scheme:dark');
   } finally {
@@ -716,19 +715,20 @@ test('a page edit of other declarations in a rewritten style attribute is not wr
   });
   try {
     await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5 } });
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await settle();
     await t.page.evaluate(() => {
       (Reflect.get(window, 'editCounter') as { state: { records: number } }).state.records = 0;
     });
     const EDITS = 8;
     for (let i = 1; i <= EDITS; i++) {
-      // Each edit is a task of its own, as a page's animation frame is.
+      // Each edit is a task of its own, as a page's animation frame is, after the turn of the one before has closed.
       await t.page.evaluate(i => {
         document.getElementById('edits')?.style.setProperty('transform', `translate(${i}px)`);
       }, i);
-      await new Promise(resolve => setTimeout(resolve, 30));
+      await frames(2);
     }
-    await new Promise(resolve => setTimeout(resolve, 200));
+    // A write held for frames comes in these.
+    await frames(12);
     const records = await t.page.evaluate(
       () => (Reflect.get(window, 'editCounter') as { state: { records: number } }).state.records
     );
@@ -769,20 +769,21 @@ test('a page that sets back the rewritten text of a pending shorthand with anoth
   });
   try {
     await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5 } });
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await settle();
     await t.page.evaluate(() => {
       (Reflect.get(window, 'pendingCounter') as { state: { records: number } }).state.records = 0;
     });
     const EDITS = 8;
     for (let i = 1; i <= EDITS; i++) {
-      // Each edit is a task of its own, as a page's animation frame is.
+      // Each edit is a task of its own, as a page's animation frame is, after the turn of the one before has closed.
       await t.page.evaluate(i => {
         const el = document.getElementById('pending-edits');
         el?.setAttribute('style', `${el.getAttribute('style') ?? ''}; --edit: ${i};`);
       }, i);
-      await new Promise(resolve => setTimeout(resolve, 30));
+      await frames(2);
     }
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // A write held for frames comes in these.
+    await frames(6);
     const records = await t.page.evaluate(
       () => (Reflect.get(window, 'pendingCounter') as { state: { records: number } }).state.records
     );
@@ -816,14 +817,14 @@ test('a page edit through the CSSOM of a rewritten pending shorthand shows the e
   });
   try {
     await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5 } });
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await settle();
     const EDITS = 8;
     for (let i = 1; i < EDITS; i++) {
-      // Each edit is a task of its own, as a page's animation frame is.
+      // Each edit is a task of its own, as a page's animation frame is, after the turn of the one before has closed.
       await t.page.evaluate(i => {
         document.getElementById('pending-cssom')?.style.setProperty('transform', `translate(${i}px)`);
       }, i);
-      await new Promise(resolve => setTimeout(resolve, 30));
+      await frames(2);
     }
     // The last edit, with the frame that follows it read before the edit is made: a rewrite held for frames shows then.
     const padding = await t.page.evaluate(i => {
@@ -910,8 +911,7 @@ test('a shorthand the rewrite changes keeps its rewrite when a longhand after it
   });
   try {
     await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 5 } });
-    const padding = await until(() => paddingTop('shorthand'), '5px', 3000);
-    assert.equal(padding, '5px');
+    await emulatedPadding('shorthand');
   } finally {
     try {
       await t.page.evaluate(() => document.getElementById('shorthand')?.remove());
@@ -922,6 +922,7 @@ test('a shorthand the rewrite changes keeps its rewrite when a longhand after it
 });
 
 test('a shadow host the page removes under the emulation is collected, an iframe once the emulation ends', async () => {
+  /** Which nodes are alive after a collection. */
   const collect = async () => {
     const cdp = await t.page.createCDPSession();
     try {
@@ -933,12 +934,26 @@ test('a shadow host the page removes under the emulation is collected, an iframe
       (Reflect.get(window, '__gone') as WeakRef<Node>[]).map(ref => ref.deref() !== undefined)
     );
   };
-  const pause = () => t.page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+  /** Collects until the first `count` nodes are gone, which they are for good, and gives which are alive then. */
+  const collected = async (count: number, when: string) => {
+    let alive: boolean[] = [];
+    const read = async () => {
+      alive = await collect();
+      return alive.slice(0, count).join();
+    };
+    const gone = Array.from({ length: count }, () => false).join();
+    await until(
+      read,
+      alive => alive === gone,
+      `the first ${count} of the host, its root, the iframe and its document to go ${when}`
+    );
+    return alive;
+  };
   /**
    * Which of the host, its shadow root, the iframe and its document are alive once the page has removed them:
-   * while the emulation runs, and once it has ended.
+   * while the emulation runs, where the first `count` of them must go, and once it has ended, where all must.
    */
-  const survivors = async (side: Side) => {
+  const survivors = async (side: Side, count: number) => {
     await side.send('Emulation.setEmulatedMedia', {
       media: 'print',
       features: [{ name: 'forced-colors', value: 'active' }],
@@ -961,25 +976,33 @@ test('a shadow host the page removes under the emulation is collected, an iframe
         Reflect.set(window, '__gone', [new WeakRef(host), new WeakRef(root), new WeakRef(frame), new WeakRef(doc)]);
       });
       // The emulation has rewritten and scanned both trees by now; then the page takes them out.
-      await pause();
+      await until(
+        () =>
+          t.page.evaluate(() => {
+            const root = (Reflect.get(window, '__gone') as WeakRef<Node>[])[1]?.deref();
+            const p = root instanceof ShadowRoot ? root.querySelector('p') : null;
+            return p && getComputedStyle(p).paddingTop;
+          }),
+        padding => padding === '5px',
+        'the emulated padding in the shadow tree'
+      );
+      await frames(6);
       await t.page.evaluate(() => {
         for (const ref of Reflect.get(window, '__gone') as WeakRef<Node>[]) {
           const node = ref.deref();
           if (node instanceof Element) node.remove();
         }
       });
-      await pause();
-      during = await collect();
+      during = await collected(count, 'while the emulation runs');
     } finally {
       await side.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });
       await side.send('Emulation.setEmulatedMedia', { media: '', features: [] });
     }
-    await pause();
-    return { during, after: await collect() };
+    return { during, after: await collected(4, 'once the emulation has ended') };
   };
   const none = [false, false, false, false];
-  assert.deepEqual(await survivors(t.chrome), { during: none, after: none }, 'under Chrome: the measure works');
-  const ours = await survivors(t.ours);
+  assert.deepEqual(await survivors(t.chrome, 4), { during: none, after: none }, 'under Chrome: the measure works');
+  const ours = await survivors(t.ours, 2);
   // The trees the emulation observes hold nothing back: the host and its shadow root go while it runs. The iframe
   // and its document stay until it ends, kept by the hooks of their realm (docs/limitations.md, "Memory").
   assert.deepEqual(ours.during.slice(0, 2), [false, false]);

@@ -42,7 +42,7 @@ async function run(script: string): Promise<Names> {
       if (tag === 'object') e.data = '${CHILD}';
       else e.src = '${CHILD}';
       loading++;
-      e.onload = () => --loading || setTimeout(resolve, 50);
+      e.onload = () => --loading || resolve();
       where(e);
     };
     ${script}

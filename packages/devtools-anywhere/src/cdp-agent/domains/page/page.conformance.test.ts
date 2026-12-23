@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../test-support/conformance.ts';
+import { until } from '../../../../test-support/waits.ts';
 
 const CHILD = '/packages/devtools-anywhere/test-support/frames/frame-child.html';
 const OTHER = '/packages/devtools-anywhere/test-support/frames/frame-other.html';
@@ -46,23 +47,35 @@ test('startScreencast without snapDOM reports that it is not available', async (
   await assert.rejects(t.ours.send('Page.startScreencast', {}), /snapDOM is not configured/);
 });
 
-/** A CDP session whose snapDOM is a stand-in recording the scales it renders at. */
+/**
+ * A CDP session whose snapDOM is a stand-in recording the scales it renders at, and a second one
+ * like it (the witness), whose frames are acknowledged as they come.
+ */
 async function screencastServer() {
   await t.page.evaluate(() => {
     const frames: { sessionId: number; data: string; deviceWidth: number }[] = [];
     const scales: number[] = [];
-    const session = window.DevtoolsAnywhere.createCdpSession({
-      loadSnapdom: async () => ({
-        snapdom: async () => ({
-          async toCanvas({ scale }) {
-            scales.push(scale);
-            return Object.assign(document.createElement('canvas'), {
-              width: Math.round(innerWidth * scale),
-              height: Math.round(innerHeight * scale),
-            });
-          },
+    const create = () =>
+      window.DevtoolsAnywhere.createCdpSession({
+        loadSnapdom: async () => ({
+          snapdom: async () => ({
+            async toCanvas({ scale }) {
+              scales.push(scale);
+              return Object.assign(document.createElement('canvas'), {
+                width: Math.round(innerWidth * scale),
+                height: Math.round(innerHeight * scale),
+              });
+            },
+          }),
         }),
-      }),
+      });
+    const session = create();
+    const witness = { session: create(), frames: 0 };
+    witness.session.onMessage(m => {
+      const msg: { method?: string; params: { sessionId: number } } = JSON.parse(m);
+      if (msg.method !== 'Page.screencastFrame') return;
+      witness.frames++;
+      void witness.session.call('Page.screencastFrameAck', { sessionId: msg.params.sessionId });
     });
     session.onMessage(m => {
       const msg: {
@@ -76,22 +89,29 @@ async function screencastServer() {
           deviceWidth: msg.params.metadata.deviceWidth,
         });
     });
-    window.__screencast = { session, frames, scales };
+    window.__screencast = { session, frames, scales, witness };
   });
   const call = (method: string, params: object = {}) =>
     t.page.evaluate((m, p) => window.__screencast?.session.call(m, p), method, params);
   const frames = () => t.page.evaluate(() => window.__screencast?.frames.slice() ?? []);
   /** Waits until `count` frames were sent. */
   const waitForFrames = async (count: number) => {
-    const start = Date.now();
-    while ((await frames()).length < count) {
-      if (Date.now() - start > 5000) throw new Error(`timed out waiting for ${count} screencast frames`);
-      await new Promise(r => setTimeout(r, 50));
-    }
+    await until(
+      async () => (await frames()).length,
+      sent => sent >= count,
+      `${count} screencast frames`
+    );
     return frames();
   };
-  /** Longer than the shortest time between two frames (500 ms), so a frame would have come. */
-  const quiet = () => new Promise(r => setTimeout(r, 1500));
+  /** Until the witness, started now, has sent four frames: the session would have sent another one by then. */
+  const quiet = async () => {
+    const sent = () => t.page.evaluate(() => window.__screencast?.witness.frames ?? 0);
+    const from = await sent();
+    const witness = (method: string) => t.page.evaluate(m => window.__screencast?.witness.session.call(m, {}), method);
+    await witness('Page.startScreencast');
+    await until(sent, now => now >= from + 4, "four of the witness's screencast frames", 20_000);
+    await witness('Page.stopScreencast');
+  };
   return { call, frames, waitForFrames, quiet };
 }
 

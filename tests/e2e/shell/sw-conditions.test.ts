@@ -8,6 +8,7 @@ import type { CDPSession, Frame, Page } from 'puppeteer-core';
 import type { Protocol } from 'devtools-protocol';
 import { launch, setUpAndTearDown } from '../../support/browser.ts';
 import type { Env } from '../../support/browser.ts';
+import { PAGE_WAIT_LIMIT, WAIT_LIMIT } from '../../../packages/devtools-anywhere/test-support/until.ts';
 
 let env: Env | undefined;
 let page: Page;
@@ -28,7 +29,7 @@ interface NetworkParams {
 type Command = [method: Parameters<CDPSession['send']>[0], params: object];
 const chromeEvents: NetworkEvent[] = [];
 
-async function waitFor<T>(predicate: () => Promise<T> | T, timeout = 10000): Promise<NonNullable<T>> {
+async function waitFor<T>(predicate: () => Promise<T> | T, timeout = WAIT_LIMIT): Promise<NonNullable<T>> {
   const start = Date.now();
   for (;;) {
     try {
@@ -114,7 +115,7 @@ const REQUESTS = `(async marker => {
     new Promise(resolve => {
       el.onload = () => resolve(done());
       el.onerror = () => resolve('error');
-      setTimeout(() => resolve('timeout'), 4000);
+      setTimeout(() => resolve('timeout'), ${PAGE_WAIT_LIMIT});
       document.body.append(el);
     });
   const img = new Image();
@@ -130,7 +131,7 @@ const REQUESTS = `(async marker => {
   const fromWorker = new Promise(resolve => {
     worker.onmessage = e => resolve(e.data);
     worker.onerror = () => resolve('error');
-    setTimeout(() => resolve('timeout'), 4000);
+    setTimeout(() => resolve('timeout'), ${PAGE_WAIT_LIMIT});
   });
   const beacon = navigator.sendBeacon('/api/echo?' + marker + '-beacon', 'x');
   const events = new EventSource('/api/echo?' + marker + '-es');
@@ -727,7 +728,7 @@ test('offline fails the page reloading itself, and Network says so', async () =>
     const shellUrl = await (await shellFrame()).evaluate(() => location.href);
     await (await shellFrame()).evaluate(() => location.reload());
     const events = () => frontendFrame(tab).evaluate(() => (window.received ?? []).filter(m => m.method));
-    const failed = await waitFor(async () => failedOf(await events(), shellUrl), 5000).catch(() => undefined);
+    const failed = await waitFor(async () => failedOf(await events(), shellUrl)).catch(() => undefined);
     assert.equal(chromeFailed.errorText, 'net::ERR_INTERNET_DISCONNECTED');
     assert.equal(failed?.errorText, chromeFailed.errorText);
   } finally {

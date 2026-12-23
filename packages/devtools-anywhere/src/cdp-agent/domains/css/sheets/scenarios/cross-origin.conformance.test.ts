@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../../../test-support/conformance.ts';
+import { settled, until } from '../../../../../../test-support/waits.ts';
+import { WAIT_LIMIT } from '../../../../../../test-support/until.ts';
 
 type DomNode = Protocol.DOM.Node;
 
@@ -133,7 +135,7 @@ async function appRule(call: (method: string, params?: object) => Promise<unknow
 
 /** The rule once found: a copy may still be loading. */
 async function eventually(call: (method: string, params?: object) => Promise<unknown>) {
-  for (let i = 0; i < 50; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     const found = await appRule(call).catch(() => null);
     if (found) return found;
     await new Promise(r => setTimeout(r, 100));
@@ -209,8 +211,6 @@ async function unwatched() {
   await first('CSS.enable');
 }
 
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
-
 /**
  * Makes a session of ours that keeps CSS enabled: gives what it was told of the sheets of the
  * cross-origin file with `query` (`added`, `changed`), and the function that disables it.
@@ -254,17 +254,17 @@ test('a session that disabled CSS before its copy came is not told of it; one en
   const fetches = await intercept('held', async () => (await held, 'ok'));
   await t.ours.clear();
   await link('held');
-  for (let i = 0; i < 30 && fetches() < 1; i++) await sleep(100);
+  await until(() => fetches() >= 1, 'the fetch');
   assert.equal(fetches(), 1, 'the copy is being fetched');
   await first('CSS.disable');
   // The page changes its sheets meanwhile: each sync asks for the copies again.
   for (let i = 0; i < 3; i++) {
     await t.page.evaluate(() => document.head.appendChild(document.createElement('style')).classList.add('held'));
-    await sleep(100);
+    await settled(t, { sides: [t.ours] });
   }
   release();
-  for (let i = 0; i < 50 && !(await w.seen()).length; i++) await sleep(100);
-  await sleep(100);
+  await until(async () => (await w.seen()).length > 0, 'the copy told of');
+  await settled(t, { sides: [t.ours] });
   assert.equal((await w.seen()).length, 1, 'the enabled session is told of the copy, once');
   assert.deepEqual(await t.ours.events('CSS.styleSheetChanged'), []);
   await w.stop();
@@ -275,14 +275,18 @@ test('a session that disabled CSS before its copy came is not told of it; one en
 test('a copy that could not be fetched is fetched again after every session disabled CSS', async () => {
   const fetches = await intercept('fails-once', async n => (n === 1 ? 'fail' : 'ok'));
   await link('fails-once');
-  for (let i = 0; i < 30 && fetches() < 1; i++) await new Promise(r => setTimeout(r, 100));
+  await until(() => fetches() >= 1, 'the fetch');
   assert.equal(fetches(), 1);
-  // Not tried again while some session watches.
-  await first('CSS.getStyleSheetText', { styleSheetId: 'none' }).catch(() => {});
-  await new Promise(r => setTimeout(r, 200));
+  // The failure is in: a request for a node's rules waits for the copies being fetched.
+  await appRule(first);
+  // Not tried again while some session watches: a sheet added after it has every copy missing
+  // asked for, in the sheets' order, and its own comes.
+  const later = await intercept('after-failure', async () => 'ok');
+  await link('after-failure');
+  await until(() => later() >= 1, "the later sheet's fetch");
   assert.equal(fetches(), 1);
   await unwatched();
-  for (let i = 0; i < 30 && fetches() < 2; i++) await new Promise(r => setTimeout(r, 100));
+  await until(() => fetches() >= 2, 'the second fetch');
   assert.equal(fetches(), 2);
 });
 
@@ -291,11 +295,11 @@ test('a sheet removed while its copy was fetched is not told of', async () => {
   const held = new Promise<void>(r => (release = r));
   const fetches = await intercept('removed', async () => (await held, 'ok'));
   await link('removed');
-  for (let i = 0; i < 30 && fetches() < 1; i++) await sleep(100);
+  await until(() => fetches() >= 1, 'the fetch');
   assert.equal(fetches(), 1, 'the copy is being fetched');
   await t.ours.clear();
   await t.page.evaluate(() => document.querySelector('link[href$="?removed"]')?.remove());
-  for (let i = 0; i < 30 && !(await t.ours.events('CSS.styleSheetRemoved')).length; i++) await sleep(100);
+  await until(async () => (await t.ours.events('CSS.styleSheetRemoved')).length > 0, 'the removal');
   assert.equal((await t.ours.events('CSS.styleSheetRemoved')).length, 1);
   release();
   // Reading a sheet's text waits for the copies being fetched.
@@ -309,7 +313,7 @@ test("a same-origin file's text fetched after the sheet was given a text does no
   const fetches = await intercept('same', async () => (await held, 'ok'));
   await t.ours.clear();
   await link('same', env?.baseUrl);
-  for (let i = 0; i < 30 && fetches() < 1; i++) await sleep(100);
+  await until(() => fetches() >= 1, 'the fetch');
   assert.equal(fetches(), 1, "the file's text is being fetched");
   const header = (await t.ours.events('CSS.styleSheetAdded')).find(e => e.header.sourceURL.endsWith('?same'))?.header;
   assert.ok(header);

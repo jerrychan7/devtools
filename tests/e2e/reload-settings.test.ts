@@ -16,6 +16,7 @@ import type { Frame, Page } from 'puppeteer-core';
 import { startRemoteServer, type RemoteServer } from '@devtools-anywhere/remote-server';
 import { frontendRequest, launch, setUpAndTearDown } from '../support/browser.ts';
 import type { Env } from '../support/browser.ts';
+import { waitFor } from '../support/real-frontend.ts';
 
 let env: Env | undefined;
 let remote: RemoteServer | undefined;
@@ -354,18 +355,6 @@ class Client {
     const id = ++this.seq;
     this.socket.send(JSON.stringify({ id, method, params }));
     return new Promise(resolve => this.answers.set(id, resolve));
-  }
-}
-
-async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Promise<NonNullable<T>> {
-  const start = Date.now();
-  for (;;) {
-    const value = await Promise.resolve()
-      .then(get)
-      .catch(() => null);
-    if (value) return value;
-    if (Date.now() - start > timeout) throw new Error('timed out');
-    await new Promise(r => setTimeout(r, 100));
   }
 }
 

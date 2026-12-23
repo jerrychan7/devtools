@@ -6,7 +6,8 @@ import { setUpAndTearDown } from '../../test-support/conformance.ts';
 import assert from 'node:assert/strict';
 import type { Frame, Page } from 'puppeteer-core';
 import { fixtureUrl, launchOopif, THIRD_HOST } from '../../test-support/oopif/oopif.ts';
-import type { Env } from '../../../../tests/support/browser.ts';
+import { drawn, type Env } from '../../../../tests/support/browser.ts';
+import { PAGE_WAIT_LIMIT, WAIT_LIMIT } from '../../test-support/until.ts';
 
 let env: Env | undefined;
 
@@ -73,7 +74,7 @@ async function reloadChild(page: Page, child: Frame): Promise<Frame> {
         .catch(() => false);
       if (fresh) return frame;
     }
-    if (Date.now() - start > 5000) throw new Error('the child did not reload');
+    if (Date.now() - start > WAIT_LIMIT) throw new Error('the child did not reload');
     await new Promise(resolve => setTimeout(resolve, 50));
   }
 }
@@ -97,7 +98,7 @@ const links = (page: Page) => page.evaluate(() => window.__links ?? []);
 
 /** Waits for the parent's `count`th link. */
 const waitForLink = (page: Page, count = 1) =>
-  page.waitForFunction(count => (window.__links?.length ?? 0) >= count, { timeout: 5000, polling: 50 }, count);
+  page.waitForFunction(count => (window.__links?.length ?? 0) >= count, { polling: 50 }, count);
 
 /** Whether the child page is linked to its parent. */
 const childLinked = (child: Frame) =>
@@ -107,7 +108,7 @@ const childLinked = (child: Frame) =>
 const waitForChildLinked = (child: Frame, linked = true) =>
   child.waitForFunction(
     linked => (window.__devtoolsAnywhereTest.childTargets.parent !== undefined) === linked,
-    { timeout: 5000, polling: 50 },
+    { polling: 50 },
     linked
   );
 
@@ -131,8 +132,33 @@ const command = (page: Page, method: string, params: object = {}) =>
     params
   );
 
-/** Gives a handshake that should not happen time to. */
-const settle = () => new Promise(resolve => setTimeout(resolve, 800));
+/**
+ * Waits until a handshake `from` may be making with the page is done: a hello, a ping and a welcome are
+ * messages between the two windows, which come in the order they are posted, so each is there before the
+ * answer to a message posted after it. Three round trips take a ping, its hello and its welcome.
+ * `from` is an iframe of the page, or a popup it opened.
+ */
+async function handshaken(page: Page, from: Frame | Page): Promise<void> {
+  await page.evaluate(() => {
+    if (window.__echoes) return;
+    window.__echoes = true;
+    addEventListener('message', e => {
+      if (e.data === 'echo') (e.source as Window | null)?.postMessage('echoed', '*');
+    });
+  });
+  await from.evaluate(async () => {
+    const other: Window = opener ?? parent;
+    for (let i = 0; i < 3; i++)
+      await new Promise<void>(resolve => {
+        addEventListener('message', function echoed(e) {
+          if (e.data !== 'echoed') return;
+          removeEventListener('message', echoed);
+          resolve();
+        });
+        other.postMessage('echo', '*');
+      });
+  });
+}
 
 test('linked when each trusts the other: the parent runs Runtime.evaluate in the child', async () => {
   const { page, child } = await open(originOf('127.0.0.1'), originOf('localhost'));
@@ -171,7 +197,7 @@ test('a subdomain wildcard in the parent list links a child of that site', async
 test('not linked when the parent does not trust the child origin', async () => {
   const { page, child } = await open(originOf(THIRD_HOST), originOf('localhost'));
   try {
-    await settle();
+    await handshaken(page, child);
     assert.deepEqual(await links(page), []);
     assert.equal(await childLinked(child), false);
   } finally {
@@ -182,7 +208,7 @@ test('not linked when the parent does not trust the child origin', async () => {
 test('not linked when the child does not trust the parent origin', async () => {
   const { page, child } = await open(originOf('127.0.0.1'), originOf(THIRD_HOST));
   try {
-    await settle();
+    await handshaken(page, child);
     assert.deepEqual(await links(page), []);
     assert.equal(await childLinked(child), false);
   } finally {
@@ -193,7 +219,7 @@ test('not linked when the child does not trust the parent origin', async () => {
 test('not linked when the child trusts no parent', async () => {
   const { page, child } = await open(originOf('127.0.0.1'), null);
   try {
-    await settle();
+    await handshaken(page, child);
     assert.deepEqual(await links(page), []);
     assert.equal(await childLinked(child), false);
   } finally {
@@ -204,7 +230,7 @@ test('not linked when the child trusts no parent', async () => {
 test('a hello from a window that is not an iframe of the page, or made up by a script, is not answered', async () => {
   assert.ok(env);
   // The iframe does not say hello itself: it trusts no parent.
-  const { page } = await open(originOf('127.0.0.1'), null);
+  const { page, child } = await open(originOf('127.0.0.1'), null);
   try {
     const hello = { type: 'devtools-anywhere:frame-hello', id: 'forged' };
     // A popup of the trusted origin, which is no frame of the page.
@@ -224,7 +250,8 @@ test('a hello from a window that is not an iframe of the page, or made up by a s
       hello,
       originOf('127.0.0.1')
     );
-    await settle();
+    await handshaken(page, popup);
+    await handshaken(page, child);
     assert.deepEqual(await links(page), []);
     await popup.close();
   } finally {
@@ -256,7 +283,7 @@ test('removing the iframe closes its link, bye or not', async () => {
     // The page's bye on pagehide is not what the parent goes by.
     await child.evaluate(() => (MessagePort.prototype.postMessage = () => {}));
     await page.evaluate(() => document.getElementById('child')?.remove());
-    await page.waitForFunction(() => window.__links?.[0]?.closed === true, { timeout: 5000, polling: 50 });
+    await page.waitForFunction(() => window.__links?.[0]?.closed === true, { polling: 50 });
     assert.equal(await page.evaluate(() => [...window.__devtoolsAnywhereTest.childTargets.children()].length), 0);
   } finally {
     await page.close();
@@ -276,7 +303,7 @@ test('either end closing the link closes the other', async () => {
     await waitForLink(page, 2);
     await waitForChildLinked(reloaded);
     await reloaded.evaluate(() => window.__devtoolsAnywhereTest.childTargets.parent?.close());
-    await page.waitForFunction(() => window.__links?.[1]?.closed === true, { timeout: 5000, polling: 50 });
+    await page.waitForFunction(() => window.__links?.[1]?.closed === true, { polling: 50 });
   } finally {
     await page.close();
   }
@@ -287,13 +314,13 @@ test("stopping the links ends the targets kept for their iframe's next document 
   const { page, child } = await open(originOf(THIRD_HOST), originOf('localhost'));
   try {
     const gone = await page.evaluate(
-      origin =>
+      (origin, limit) =>
         new Promise<number>((resolve, reject) => {
           const { childTargets } = window.__devtoolsAnywhereTest;
           const stop = window.DevtoolsAnywhere.linkFrames({ frameOrigins: origin });
           let ended = 0;
           childTargets.onGone(() => ended++);
-          const timeout = setTimeout(() => reject(new Error('not linked')), 5000);
+          const timeout = setTimeout(() => reject(new Error('not linked')), limit);
           childTargets.onChild(link => {
             clearTimeout(timeout);
             // Closed with its element still there: kept for the iframe's next document.
@@ -302,7 +329,8 @@ test("stopping the links ends the targets kept for their iframe's next document 
             resolve(ended);
           });
         }),
-      originOf('127.0.0.1')
+      originOf('127.0.0.1'),
+      PAGE_WAIT_LIMIT
     );
     assert.equal(gone, 1);
     await waitForChildLinked(child, false);
@@ -325,7 +353,7 @@ const waitForF12 = (child: Frame, shown: boolean) =>
       const button = document.querySelector('devtools-anywhere')?.shadowRoot?.querySelector('.toggler');
       return button instanceof HTMLElement && button.checkVisibility() === shown;
     },
-    { timeout: 5000, polling: 50 },
+    { polling: 50 },
     shown
   );
 
@@ -357,7 +385,7 @@ test("the iframe's global element put back while linked stays hidden, and is bac
     await waitForChildLinked(child);
     await waitForF12(child, false);
     await reinsert(child);
-    await new Promise(r => setTimeout(r, 200));
+    await drawn(child);
     assert.equal(await f12Shown(child), false);
     await page.evaluate(() => [...window.__devtoolsAnywhereTest.childTargets.children()][0]?.close());
     await waitForF12(child, true);
@@ -394,7 +422,8 @@ test('an iframe that trusts no parent keeps its F12 button', async () => {
   const { page, child } = await open(originOf('127.0.0.1'), null);
   try {
     await waitForF12(child, true);
-    await settle();
+    await handshaken(page, child);
+    await drawn(child);
     assert.equal(await f12Shown(child), true);
   } finally {
     await page.close();
@@ -403,7 +432,7 @@ test('an iframe that trusts no parent keeps its F12 button', async () => {
 
 /** Waits for the parent's `index`th link to close. */
 const waitForClosed = (page: Page, index: number) =>
-  page.waitForFunction(index => window.__links?.[index]?.closed === true, { timeout: 5000, polling: 50 }, index);
+  page.waitForFunction(index => window.__links?.[index]?.closed === true, { polling: 50 }, index);
 
 /** How many links the parent has open. */
 const openLinks = (page: Page) =>
@@ -523,20 +552,29 @@ test('a sandboxed iframe (no allow-same-origin) loads the probe without errors, 
         }),
       childUrl.href
     );
-    await settle();
-    assert.deepEqual(await links(page), []);
-    assert.deepEqual(attached, []);
     const sandboxed = page.frames().find(f => f.url().includes('n=sandboxed'));
-    assert.equal(await sandboxed?.evaluate(() => 'DevtoolsAnywhere' in window), true);
+    assert.ok(sandboxed);
+    // The probe loads the bundle, which may say hello, and does not hold the frame's load event for it.
+    await sandboxed.waitForFunction(() => 'DevtoolsAnywhere' in window, { polling: 50 });
+    await handshaken(page, sandboxed);
+    // Chrome attaches a target before its document commits, and this one has loaded.
+    await session.send('Target.getTargetInfo');
+    // Neither a child target nor merged into the page's own, which is what a trusted one would be.
+    assert.deepEqual(await links(page), []);
+    assert.deepEqual(await mergedOf(page), []);
+    assert.equal(await childLinked(sandboxed), false);
+    assert.deepEqual(attached, []);
     // Its own panel opens too.
-    await sandboxed?.evaluate(() => {
+    await sandboxed.evaluate(() => {
       // setOpen is private to the element's class; call it as the shell's toggle would.
       const el = document.querySelector('devtools-anywhere');
       const setOpen: unknown = el && Reflect.get(el, 'setOpen');
       if (typeof setOpen === 'function') setOpen.call(el, true);
     });
-    await page.waitForFrame(f => f.url().includes('fake-frontend.html'), { timeout: 5000 });
-    await settle();
+    const frontend = await page.waitForFrame(f => f.url().includes('fake-frontend.html'));
+    // It has loaded and posted its first commands, which the panel's page has heard by then.
+    await frontend.waitForFunction(() => document.readyState === 'complete', { polling: 50 });
+    await drawn(sandboxed);
     assert.deepEqual(errors, []);
   } finally {
     await session.detach();
@@ -575,7 +613,6 @@ test('a sandboxed iframe of the page origin is merged when data-frame-origins na
   const { page, child } = await openSandboxed(`${originOf('127.0.0.1')} sandboxed`);
   try {
     await page.waitForFunction(() => [...window.__devtoolsAnywhereTest.mergedFrames.frames()].length > 0, {
-      timeout: 5000,
       polling: 50,
     });
     const [merged] = await mergedOf(page);
@@ -583,10 +620,7 @@ test('a sandboxed iframe of the page origin is merged when data-frame-origins na
     assert.ok(merged && merged.ns >= 1);
     // No child target: merged into the page's.
     assert.equal(await page.evaluate(() => [...window.__devtoolsAnywhereTest.childTargets.children()].length), 0);
-    await child.waitForFunction(() => window.__devtoolsAnywhereTest.childTargets.parentMerged, {
-      timeout: 5000,
-      polling: 50,
-    });
+    await child.waitForFunction(() => window.__devtoolsAnywhereTest.childTargets.parentMerged, { polling: 50 });
     // Its frame id is the one the parent gave its element; its ids are in the namespace.
     const own = await child.evaluate(() => window.__devtoolsAnywhereTest.childTargets.parent?.frameId);
     assert.equal(own, merged?.frameId);
@@ -611,15 +645,14 @@ test('a sandboxed iframe of the page origin is merged when data-frame-origins na
 });
 
 test('a merged document linked again (pinged) keeps its namespace; its next document takes another', async () => {
-  const { page } = await openSandboxed(`${originOf('127.0.0.1')} sandboxed`);
+  const { page, child } = await openSandboxed(`${originOf('127.0.0.1')} sandboxed`);
   try {
     const linked = () =>
-      page.waitForFunction(() => [...window.__devtoolsAnywhereTest.mergedFrames.frames()].length > 0, {
-        timeout: 5000,
-        polling: 50,
-      });
+      page.waitForFunction(() => [...window.__devtoolsAnywhereTest.mergedFrames.frames()].length > 0, { polling: 50 });
     await linked();
-    await settle();
+    // The page's own ping may have crossed the first hello: linked again after it.
+    await handshaken(page, child);
+    await linked();
     const [first] = await mergedOf(page);
     assert.ok(first);
     const linkOf = () => [...window.__devtoolsAnywhereTest.mergedFrames.frames()][0]?.[1];
@@ -630,10 +663,7 @@ test('a merged document linked again (pinged) keeps its namespace; its next docu
     );
     await page.waitForFunction(
       old => [...window.__devtoolsAnywhereTest.mergedFrames.frames()][0]?.[1] !== old,
-      {
-        timeout: 5000,
-        polling: 50,
-      },
+      { polling: 50 },
       before
     );
     await linked();
@@ -645,7 +675,7 @@ test('a merged document linked again (pinged) keeps its namespace; its next docu
     });
     await page.waitForFunction(
       ns => [...window.__devtoolsAnywhereTest.mergedFrames.frames()].some(([n]) => n !== ns),
-      { timeout: 5000, polling: 50 },
+      { polling: 50 },
       first.ns
     );
     const [next] = await mergedOf(page);
@@ -659,7 +689,7 @@ test('a merged document linked again (pinged) keeps its namespace; its next docu
 test('a sandboxed iframe is not merged unless data-frame-origins names sandboxed', async () => {
   const { page, child } = await openSandboxed(originOf('127.0.0.1'));
   try {
-    await settle();
+    await handshaken(page, child);
     assert.deepEqual(await mergedOf(page), []);
     assert.equal(await childLinked(child), false);
   } finally {
@@ -670,7 +700,7 @@ test('a sandboxed iframe is not merged unless data-frame-origins names sandboxed
 test('a sandboxed iframe of another site is not merged: Chrome gives it a target of its own', async () => {
   const { page, child } = await openSandboxed('sandboxed', '127.0.0.1');
   try {
-    await settle();
+    await handshaken(page, child);
     assert.deepEqual(await mergedOf(page), []);
     assert.equal(await childLinked(child), false);
   } finally {
@@ -751,30 +781,10 @@ test("a second cross-origin embed is linked too: the first one's window is known
 });
 
 test('two cross-origin embeds put in together are neither linked; left with one, it links unprompted', async () => {
-  assert.ok(env);
-  const page = await env.browser.newPage();
+  const page = await embedParent();
   try {
-    const childUrl = new URL(fixtureUrl(env, 'frames/frame-link-child.html', '127.0.0.1'));
-    childUrl.searchParams.set('parentOrigins', originOf('localhost'));
-    const parentUrl = new URL(fixtureUrl(env, 'frames/frame-link-parent.html'));
-    parentUrl.searchParams.set('frameOrigins', originOf('127.0.0.1'));
-    parentUrl.searchParams.set('owner', 'embed');
-    await page.goto(parentUrl.href);
-    await page.waitForFunction(() => 'DevtoolsAnywhere' in window);
-    await recordLinks(page);
-    await page.evaluate(url => {
-      for (const id of ['a', 'b']) {
-        const embed = document.createElement('embed');
-        embed.id = id;
-        embed.src = url;
-        embed.style.cssText = 'width: 400px; height: 300px';
-        document.body.append(embed);
-      }
-    }, childUrl.href);
-    await page.waitForFunction(() => window.length === 2, { timeout: 5000, polling: 50 });
-    for (const frame of page.frames().filter(f => f !== page.mainFrame()))
-      await frame.waitForFunction(() => 'DevtoolsAnywhere' in window, { timeout: 5000 });
-    await settle();
+    await addEmbeds(page, ['a', 'b'], linkableChild());
+    await helloesHeard(page, 2);
     assert.deepEqual(await links(page), [], "either window may be either embed's");
     // One removed: the other is now the only one, and the parent pings its window again.
     await page.evaluate(() => document.getElementById('a')?.remove());
@@ -785,7 +795,26 @@ test('two cross-origin embeds put in together are neither linked; left with one,
   }
 });
 
-/** Opens the parent page trusting 127.0.0.1, with an `<embed id="child">` showing nothing. */
+/**
+ * Waits until `count` child windows of a page of embedParent's have said hello, which the parent has
+ * then answered or not: its bundle hears each first, and links in that very task. Heard in the page, as
+ * Puppeteer cannot be relied on for several cross-origin frames put in together: one attached while
+ * another's session is being set up keeps the parent's session, and evaluating in it never returns.
+ */
+const helloesHeard = (page: Page, count: number) =>
+  page.waitForFunction(count => window.__helloFrom?.size === count, { polling: 50 }, count);
+
+/**
+ * Waits until a look at the untold windows that a change made before this brings is over. It comes
+ * 300 ms after the change, or 600 ms after a look that told none apart (parent.ts, UNTOLD_SETTLE),
+ * on a timer of the page's: this later one of the same page's runs after it, however slow that is.
+ */
+const looked = (page: Page) => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 800)));
+
+/**
+ * Opens the parent page trusting 127.0.0.1, with an `<embed id="child">` showing nothing. It records its
+ * links, and the windows that say hello from then on in `__helloFrom`.
+ */
 async function embedParent(): Promise<Page> {
   assert.ok(env);
   const page = await env.browser.newPage();
@@ -795,6 +824,12 @@ async function embedParent(): Promise<Page> {
   await page.goto(parentUrl.href);
   await page.waitForFunction(() => 'DevtoolsAnywhere' in window);
   await recordLinks(page);
+  await page.evaluate(() => {
+    const from = (window.__helloFrom = new Set());
+    addEventListener('message', e => {
+      if (e.data?.type === 'devtools-anywhere:frame-hello') from.add(e.source);
+    });
+  });
   return page;
 }
 
@@ -806,21 +841,24 @@ function linkableChild(): string {
   return childUrl.href;
 }
 
-/** Adds a rendered embed of `src` (and `type`, if given) to the parent page. */
-const addEmbed = (page: Page, id: string, src: string, type = '') =>
+/** Adds a rendered embed of `src` (and `type`, if given) to the parent page for each of `ids`, in one task. */
+const addEmbeds = (page: Page, ids: string[], src: string, type = '') =>
   page.evaluate(
-    (id, src, type) => {
-      const embed = document.createElement('embed');
-      embed.id = id;
-      if (type) embed.type = type;
-      embed.src = src;
-      embed.style.cssText = 'width: 400px; height: 300px';
-      document.body.append(embed);
+    (ids, src, type) => {
+      for (const id of ids) {
+        const embed = document.createElement('embed');
+        embed.id = id;
+        if (type) embed.type = type;
+        embed.src = src;
+        embed.style.cssText = 'width: 400px; height: 300px';
+        document.body.append(embed);
+      }
     },
-    id,
+    ids,
     src,
     type
   );
+const addEmbed = (page: Page, id: string, src: string, type = '') => addEmbeds(page, [id], src, type);
 
 // Measured in Chrome 159: an embed whose type is image/svg+xml gets a frame, of an SVG file or of
 // any page, as one without a type does; only the other image types get none.
@@ -837,41 +875,60 @@ test('a cross-origin embed of type image/svg+xml is linked: Chrome gives it a fr
 
 // Measured in Chrome 159: an embed keeps the frame it has when its type is set to an image's, its
 // src removed or set to an image's: the window may still be its.
-test("an embed made to show an image keeps its frame, whose window is not taken for another embed's", async () => {
-  assert.ok(env);
-  const page = await embedParent();
-  try {
-    const other = new URL(fixtureUrl(env, 'frames/child-windows-child.html', '127.0.0.1'));
-    other.searchParams.set('n', 'a');
-    await addEmbed(page, 'a', other.href);
-    await page.waitForFunction(() => window.length === 1, { timeout: 5000, polling: 50 });
-    // A client reads the document while embed a may hold a frame.
-    await page.evaluate(
-      () =>
-        new Promise(resolve => {
-          const session = window.DevtoolsAnywhere.createCdpSession();
-          session.onMessage(resolve);
-          void session.dispatch(JSON.stringify({ id: 1, method: 'DOM.getDocument', params: { depth: -1 } }));
-        })
-    );
-    // Then made to show an image, and an embed of an image added, which gets no frame.
-    await page.evaluate(() => document.getElementById('a')?.setAttribute('type', 'image/png'));
-    await addEmbed(page, 'b', new URL('../assets/pixel.png', other).href);
-    await settle();
-    assert.equal(await page.evaluate(() => window.length), 1);
-    // Embed a's window loads a page that links: it could be either embed's.
-    await page.evaluate(url => {
-      const win = window[0];
-      if (win) win.location.href = url;
-    }, linkableChild());
-    const child = await childFrame(page);
-    await child.waitForFunction(() => 'DevtoolsAnywhere' in window);
-    await settle();
-    assert.deepEqual(await links(page), [], "either embed's");
-  } finally {
-    await page.close();
-  }
-});
+// Seen to hold it at either moment: its cross-origin document there, or still the blank one, of the
+// parent's origin, that its frame starts with.
+for (const loaded of [true, false])
+  test(`an embed made to show an image ${loaded ? 'once loaded' : 'while it loads'} keeps its frame, whose window is not taken for another embed's`, async () => {
+    assert.ok(env);
+    const page = await embedParent();
+    try {
+      const other = new URL(fixtureUrl(env, 'frames/child-windows-child.html', '127.0.0.1'));
+      other.searchParams.set('n', 'a');
+      if (!loaded) other.searchParams.set('delay', '3000');
+      await addEmbed(page, 'a', other.href);
+      await page.waitForFunction(() => window.length === 1, { polling: 50 });
+      /** Whether embed a's window has its cross-origin document, which is out of reach. */
+      const crossOrigin = () => {
+        try {
+          return !window[0]?.document;
+        } catch {
+          return true;
+        }
+      };
+      if (loaded) await page.waitForFunction(crossOrigin, { polling: 50 });
+      // A client reads the document while embed a may hold a frame.
+      await page.evaluate(
+        () =>
+          new Promise(resolve => {
+            const session = window.DevtoolsAnywhere.createCdpSession();
+            session.onMessage(resolve);
+            void session.dispatch(JSON.stringify({ id: 1, method: 'DOM.getDocument', params: { depth: -1 } }));
+          })
+      );
+      assert.equal(await page.evaluate(crossOrigin), loaded);
+      // Then made to show an image, and an embed of an image added, which gets no frame.
+      await page.evaluate(() => document.getElementById('a')?.setAttribute('type', 'image/png'));
+      await addEmbed(page, 'b', new URL('../assets/pixel.png', other).href);
+      // The image has come, and the embed shows it.
+      await page.waitForFunction(
+        () => performance.getEntriesByType('resource').some(e => e.name.endsWith('/pixel.png')),
+        { polling: 50 }
+      );
+      await drawn(page);
+      assert.equal(await page.evaluate(() => window.length), 1);
+      // Embed a's window loads a page that links: it could be either embed's.
+      await page.evaluate(url => {
+        const win = window[0];
+        if (win) win.location.href = url;
+      }, linkableChild());
+      const child = await childFrame(page);
+      await child.waitForFunction(() => 'DevtoolsAnywhere' in window);
+      await handshaken(page, child);
+      assert.deepEqual(await links(page), [], "either embed's");
+    } finally {
+      await page.close();
+    }
+  });
 
 // An opaque origin's hello is heeded only when the list names sandboxed, as another origin's only
 // when the list names it: till then, its window is not taken for any element's.
@@ -880,13 +937,15 @@ test("an opaque origin's hello the list does not trust leaves its embed's window
   try {
     const hello = "<script>parent.postMessage({ type: 'devtools-anywhere:frame-hello', id: 'opaque' }, '*')</script>";
     await addEmbed(page, 'a', `data:text/html,${encodeURIComponent(hello)}`, 'text/html');
-    await page.waitForFunction(() => window.length === 1, { timeout: 5000, polling: 50 });
-    await settle();
+    // Its hello, posted while it loaded, has come: the page hears a message posted after it.
+    const opaque = await page.waitForFrame(f => f.url().startsWith('data:'));
+    await opaque.waitForFunction(() => document.readyState === 'complete', { polling: 50 });
+    await handshaken(page, opaque);
     // Had embed a's window been recognized from its hello, the second embed's would be told apart.
     await addEmbed(page, 'b', linkableChild());
     const child = await childFrame(page);
     await child.waitForFunction(() => 'DevtoolsAnywhere' in window);
-    await settle();
+    await handshaken(page, child);
     assert.deepEqual(await links(page), [], "either window may be either embed's");
   } finally {
     await page.close();
@@ -899,11 +958,11 @@ test("an opaque origin's hello the list does not trust leaves its embed's window
 test('untold embed windows are looked at again only once relevant changes settle', async () => {
   const page = await embedParent();
   try {
-    for (const id of ['a', 'b']) await addEmbed(page, id, linkableChild());
-    await page.waitForFunction(() => window.length === 2, { timeout: 5000, polling: 50 });
-    for (const frame of page.frames().filter(f => f !== page.mainFrame()))
-      await frame.waitForFunction(() => 'DevtoolsAnywhere' in window, { timeout: 5000 });
-    await settle();
+    // Together: the first, alone for a moment, could link, and the second then be told apart.
+    await addEmbeds(page, ['a', 'b'], linkableChild());
+    await helloesHeard(page, 2);
+    // The look their being put in brought is over.
+    await looked(page);
     assert.deepEqual(await links(page), []);
     // Counts the layouts asked of embeds from now on.
     await page.evaluate(() => {
@@ -914,16 +973,17 @@ test('untold embed windows are looked at again only once relevant changes settle
         return own.call(this);
       };
     });
+    /** Makes `change` every 100 ms for 1.5 s, and gives the layouts asked of embeds by its end. */
     const churn = (change: () => void) =>
       page.evaluate(
         change =>
-          new Promise<void>(resolve => {
+          new Promise<number | undefined>(resolve => {
             let n = 0;
             const timer = setInterval(() => {
               new Function(change)();
               if (++n === 15) {
                 clearInterval(timer);
-                resolve();
+                resolve(window.__rects);
               }
             }, 100);
           }),
@@ -931,13 +991,12 @@ test('untold embed windows are looked at again only once relevant changes settle
       );
     // An attribute that changes nothing of the embeds, for 1.5 s.
     await churn(() => document.body.toggleAttribute('data-x'));
-    await settle();
+    await looked(page);
     assert.equal(await page.evaluate(() => window.__rects), 0, 'an irrelevant attribute');
     // A class, which may hide an embed, every 100 ms for 1.5 s: looked at once it settles.
-    await churn(() => document.body.classList.toggle('x'));
-    assert.equal(await page.evaluate(() => window.__rects), 0, 'while the page keeps changing');
-    await settle();
-    assert.ok(Number(await page.evaluate(() => window.__rects)) > 0, 'once it settled');
+    assert.equal(await churn(() => document.body.classList.toggle('x')), 0, 'while the page keeps changing');
+    // Once it settled.
+    await page.waitForFunction(() => Number(window.__rects) > 0, { polling: 50 });
   } finally {
     await page.close();
   }

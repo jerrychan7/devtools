@@ -4,9 +4,16 @@
 // is posted to the pages as {sync: tag, lastChance}.
 const params = new URL(self.location.href).searchParams;
 const listens = params.get('listen') !== '0';
-// ?hold=<ms> keeps the worker installing that long: its registration has no active worker yet.
-const hold = Number(params.get('hold') ?? 0);
-if (hold) self.addEventListener('install', e => e.waitUntil(new Promise(r => setTimeout(r, hold))));
+// ?hold keeps the worker installing until the page posts {type: 'RELEASE'}: its registration has no
+// active worker till then.
+if (params.has('hold')) {
+  const released = new Promise(resolve =>
+    self.addEventListener('message', e => {
+      if (e.data?.type === 'RELEASE') resolve();
+    })
+  );
+  self.addEventListener('install', e => e.waitUntil(released));
+}
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('message', e => {
   if (listens && e.data?.type === 'SKIP_WAITING') self.skipWaiting();

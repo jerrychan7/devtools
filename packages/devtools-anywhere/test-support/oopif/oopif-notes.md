@@ -208,7 +208,7 @@ itself on THIRD_HOST), `domains/target/target-lifecycle.conformance.test.ts`:
 
 The iframe's document goes, and its link with it (pagehide); the next document's agent links again
 with the same frame id (the element's), within `RELINK_TIMEOUT` (10 s; 2 s once the iframe's `load`
-fired), and carries the target and its session on (`ChildTargets.addChild` with the previous link,
+fired; with no limit once its probe has said that the agent is coming, `ChildTargets.expect`), and carries the target and its session on (`ChildTargets.addChild` with the previous link,
 `domains/target/target.ts` `relink`):
 
 - When the link closes: the old document's own children are detached on the child's session.

@@ -8,6 +8,7 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -63,7 +64,7 @@ const frames = () => t.page.evaluate(() => new Promise(r => requestAnimationFram
  * accessible name and role (accessibility.js loads on the first one).
  */
 async function drawn(a11y = false): Promise<Record<string, unknown>> {
-  for (let i = 0; i < 100; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     await frames();
     const calls = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
     const call = calls.find(c => c[0] === 'drawHighlight')?.[1] as Record<string, unknown> | undefined;
@@ -248,7 +249,7 @@ async function followed(what: string, expression: string, label = true) {
   const chrome = await chromeHighlight(expression);
   const want = shapes(chrome['paths']);
   let last: unknown;
-  for (let i = 0; i < 30; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     await frames();
     const calls = await drawnHighlights();
     const call = calls.find(c => {
@@ -289,7 +290,7 @@ test("a node's highlight follows the node as it changes, as Chrome's does", asyn
     });
     const first = JSON.stringify((await drawnHighlights())[0]?.['paths']);
     let moved = false;
-    for (let i = 0; i < 30 && !moved; i++) {
+    for (const start = Date.now(); !moved && Date.now() - start < WAIT_LIMIT;) {
       await frames();
       moved = JSON.stringify((await drawnHighlights())[0]?.['paths']) !== first;
     }

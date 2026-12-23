@@ -18,9 +18,11 @@ import { type PortEnd, openPort } from './port';
 import {
   FRAME_PING,
   FRAME_WELCOME,
+  type FrameComing,
   type FrameHello,
   type FrameWelcome,
   postToTrusted,
+  readComing,
   readHello,
   refuseOpaqueHello,
   refuseOpaqueOrigin,
@@ -83,8 +85,23 @@ export function linkChildren(patterns: readonly OriginPattern[]): () => void {
     accept(hello, found, ns, (welcome, port) => opaque.window.postMessage({ ...welcome, loaderId }, '*', [port]));
   };
 
+  /**
+   * An iframe's probe tells of its document's agent, which matters only to a target there is already:
+   * kept for it. Trusted as a hello is; sandboxed iframes, merged, have no target.
+   */
+  const onComing = (event: MessageEvent, { id, stage }: FrameComing) => {
+    if (!watched.size || event.origin === 'null' || !matchOrigin(patterns, event.origin)) return;
+    const owner = ownerOfWindow(event.source)?.owner;
+    if (!owner || !watched.has(owner)) return;
+    if (stage === 'coming') childTargets.expect(owner, id);
+    else childTargets.unexpect(owner, id, stage === 'settled');
+  };
+
   const onMessage = (event: MessageEvent) => {
-    const hello = event.isTrusted ? readHello(event.data) : null;
+    if (!event.isTrusted) return;
+    const coming = readComing(event.data);
+    if (coming) return onComing(event, coming);
+    const hello = readHello(event.data);
     if (!hello) return;
     if (event.origin === 'null') return onOpaqueHello(event, hello);
     if (!matchOrigin(patterns, event.origin)) return;
@@ -225,6 +242,11 @@ export function linkChildren(patterns: readonly OriginPattern[]): () => void {
       childTargets.end(owner);
     }
   };
+  // The targets kept for their iframe's next document too, which would link anew.
+  const onPagehide = () => {
+    closeAll();
+    for (const owner of watched.keys()) childTargets.end(owner);
+  };
   // Leaving, this page ends its links; back from the back/forward cache, its iframes link again.
   const onPageshow = (event: PageTransitionEvent) => event.persisted && ping();
   // Linked to its own parent, this page's top frame takes another id (FrameRegistry.link): its
@@ -234,12 +256,12 @@ export function linkChildren(patterns: readonly OriginPattern[]): () => void {
     ping();
   });
   addEventListener('message', onMessage);
-  addEventListener('pagehide', closeAll);
+  addEventListener('pagehide', onPagehide);
   addEventListener('pageshow', onPageshow);
   ping();
   return () => {
     removeEventListener('message', onMessage);
-    removeEventListener('pagehide', closeAll);
+    removeEventListener('pagehide', onPagehide);
     removeEventListener('pageshow', onPageshow);
     offParent();
     stopUntold();

@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { FENCE_KEY, frames, inputFence } from '../../../../test-support/waits.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -41,10 +43,11 @@ setUpAndTearDown(
     env = await launch();
     t = await openPage(env, []);
     await t.page.setViewport({ width: 800, height: 600 });
-    await t.page.evaluate(RECORDED => {
-      document.body.insertAdjacentHTML(
-        'afterbegin',
-        `<div id="input-test" style="position: fixed; inset: 0; background: #fff; z-index: 1">
+    await t.page.evaluate(
+      (RECORDED, FENCE_KEY) => {
+        document.body.insertAdjacentHTML(
+          'afterbegin',
+          `<div id="input-test" style="position: fixed; inset: 0; background: #fff; z-index: 1">
         <button id="btn" style="position: absolute; left: 10px; top: 10px; width: 100px; height: 40px">button</button>
         <form id="form" onsubmit="event.preventDefault()">
           <input id="field" style="position: absolute; left: 10px; top: 70px; width: 200px; height: 30px" />
@@ -53,18 +56,24 @@ setUpAndTearDown(
           <div style="height: 1000px">tall</div>
         </div>
       </div>`
-      );
-      const events: string[] = [];
-      // Enter and leave on the document: Chrome sends them only to a document with listeners for
-      // them, which listeners on its window are not.
-      for (const type of RECORDED)
-        (/enter|leave/.test(type) ? document : window).addEventListener(
-          type,
-          e => events.push(`${type}:${e.target instanceof Element ? e.target.id : ''}`),
-          true
         );
-      window.__inputEvents = events;
-    }, RECORDED);
+        const events: string[] = [];
+        // Enter and leave on the document: Chrome sends them only to a document with listeners for
+        // them, which listeners on its window are not.
+        for (const type of RECORDED)
+          (/enter|leave/.test(type) ? document : window).addEventListener(
+            type,
+            e => {
+              if (e instanceof KeyboardEvent && e.key === FENCE_KEY) return;
+              events.push(`${type}:${e.target instanceof Element ? e.target.id : ''}`);
+            },
+            true
+          );
+        window.__inputEvents = events;
+      },
+      RECORDED,
+      FENCE_KEY
+    );
   },
   () => env?.close()
 );
@@ -79,8 +88,9 @@ async function run(side: Side, steps: (side: Side) => Promise<unknown>) {
     if (window.__inputEvents) window.__inputEvents.length = 0;
   });
   await steps(side);
-  // Chrome dispatches some input asynchronously (wheel scrolling): wait until what the page
-  // saw has not changed for 300 ms, for at most two seconds.
+  // Chrome dispatches some input asynchronously (wheel scrolling): once it has reached the page, wait
+  // until what the page saw has not changed for 18 frames.
+  await inputFence(t);
   const read = () =>
     t.page.evaluate(() => ({
       events: window.__inputEvents?.slice() ?? [],
@@ -90,8 +100,10 @@ async function run(side: Side, steps: (side: Side) => Promise<unknown>) {
     }));
   const start = Date.now();
   let result = await read();
-  for (let stable = 0; stable < 6 && Date.now() - start < 2000;) {
-    await new Promise(r => setTimeout(r, 50));
+  for (let stable = 0; stable < 6;) {
+    if (Date.now() - start > WAIT_LIMIT)
+      throw new Error(`what the page saw still changes after ${WAIT_LIMIT} ms: ${JSON.stringify(result)}`);
+    await frames(t.page, 3);
     const next = await read();
     stable = JSON.stringify(next) === JSON.stringify(result) ? stable + 1 : 0;
     result = next;

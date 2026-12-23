@@ -2,6 +2,7 @@ import { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { VOLATILE, launch, missingFields, openPage } from './conformance.ts';
 import type { Env, Side, TestPage } from './conformance.ts';
+import { WAIT_LIMIT } from './until.ts';
 
 // Shared by the Animation domain's conformance tests: the browser, the helpers, Chrome's own fields.
 
@@ -23,10 +24,10 @@ before(async () => {
 });
 after(() => env?.close());
 
-export const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 export async function until<T>(read: () => Promise<T | undefined>, what: string): Promise<T> {
-  for (const start = Date.now(); Date.now() - start < 5000; await sleep(20)) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT; await sleep(20)) {
     const value = await read();
     if (value !== undefined) return value;
   }
@@ -56,7 +57,9 @@ export let fences = 0;
 /**
  * Has the page start an animation and waits until each of `sides` announces it: what the page did before
  * has been reported by then, so a test can tell that something was not, without a sleep that a
- * slow machine outruns. The animation is cancelled again; its own events carry its name.
+ * slow machine outruns. Then it is seeked, and the update of that awaited: both sides report one
+ * 50ms after the change (see below). The animation is cancelled again; its own events carry its
+ * name.
  */
 export async function fence(t: TestPage, ...sides: Side[]): Promise<void> {
   const name = `fence${++fences}`;
@@ -71,6 +74,22 @@ export async function fence(t: TestPage, ...sides: Side[]): Promise<void> {
     );
   // Chrome reports an update a frame or so after a start in the same frame: frames go by too.
   for (const side of sides) await settle(t, side);
+  // An update is sent 50ms after the change, and dropped if the animation is no longer running or
+  // finished by then (a pause or cancel of the next step). The updates are sent in the order of the
+  // changes: once the fence's own seek is reported, the update of what the page did before has
+  // been sent too.
+  await t.page.evaluate(n => {
+    const fence = document.getAnimations().find(a => a.id === n);
+    if (fence) fence.currentTime = 50000;
+  }, name);
+  for (const side of sides)
+    await until(
+      async () =>
+        (await side.events('Animation.animationUpdated')).find(
+          e => e.animation.name === name && e.animation.currentTime >= 50000
+        ),
+      `${name}'s seek`
+    );
   await t.page.evaluate(
     n =>
       document

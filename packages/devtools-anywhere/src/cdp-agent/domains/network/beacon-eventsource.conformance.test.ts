@@ -4,6 +4,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, EventName, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { PAGE_WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -107,39 +108,41 @@ async function eventsOf(side: Side, marker: string) {
     });
 }
 
-/** Resolves with what `check` gives once it gives something, trying again every 20 ms for 5 s. */
-async function until<T>(check: () => Promise<T | false | 0 | undefined>, limit = 5000): Promise<T> {
-  const start = Date.now();
-  for (;;) {
-    const value = await check();
-    if (value) return value;
-    assert.ok(Date.now() - start < limit, 'timed out');
-    await new Promise(r => setTimeout(r, 20));
-  }
+/** Whether every request and socket of `list` has ended, and there is one. */
+function allEnded(list: Awaited<ReturnType<typeof eventsOf>>) {
+  const ends = list.filter(e => /^(loadingFinished|loadingFailed|webSocketClosed)$/.test(e.name)).length;
+  const starts = list.filter(e => /^(requestWillBeSent|webSocketCreated)$/.test(e.name)).length;
+  return starts > 0 && ends === starts;
 }
 
 /** What the page and the side's client see of `code` run with `marker` under `setup`. */
 async function on(side: Side, setup: keyof typeof SETUPS, marker: string, code: string) {
   const [setUp, tearDown] = SETUPS[setup];
+  const upper = marker.toUpperCase();
   await side.clear();
   await setUp(side);
-  const seen: unknown = await t.page.evaluate(
-    code
-      .replaceAll('UPMARK', marker.toUpperCase())
-      .replaceAll('MARK', marker)
-      .replaceAll('OTHER', other)
-      .replaceAll('WSORIGIN', (env?.baseUrl ?? '').replace('http', 'ws'))
-  );
-  await tearDown(side);
-  const sent = () => hits.filter(h => h.toLowerCase().includes(marker)).length;
-  // Until every request and socket of the marker has ended, and the beacons sent have arrived.
-  const events = await until(async () => {
-    const list = await eventsOf(side, marker);
-    const ends = list.filter(e => /^(loadingFinished|loadingFailed|webSocketClosed)$/.test(e.name)).length;
-    const starts = list.filter(e => /^(requestWillBeSent|webSocketCreated)$/.test(e.name)).length;
-    return starts && ends === starts && (setup !== 'normal' || !code.includes('UPMARK') || sent()) && list;
-  });
-  return { seen, events, hits: sent() };
+  try {
+    const seen: unknown = await t.page.evaluate(
+      code
+        .replaceAll('UPMARK', upper)
+        .replaceAll('MARK', marker)
+        .replaceAll('OTHER', other)
+        .replaceAll('WSORIGIN', (env?.baseUrl ?? '').replace('http', 'ws'))
+    );
+    const sent = () => hits.filter(h => h.toLowerCase().includes(marker)).length;
+    // Until every request and socket of the marker has ended, and the beacons sent have arrived.
+    // The setup stays until then, for the beacon to the other origin too: sendBeacon() returns
+    // before Chrome starts the request, which would go out if Chrome were online again by then.
+    const events = await until(async () => {
+      const list = await eventsOf(side, marker);
+      if (!allEnded(list)) return false;
+      if (!code.includes('UPMARK')) return list;
+      return (setup === 'normal' ? sent() > 0 : allEnded(await eventsOf(side, upper))) && list;
+    }, `the requests of ${marker} to end`);
+    return { seen, events, hits: sent() };
+  } finally {
+    await tearDown(side);
+  }
 }
 
 /** `known` turns Chrome's result into what the page can know of it, where it cannot know all. */
@@ -165,19 +168,34 @@ const BEACON = `[
   navigator.sendBeacon('OTHER/beacon?UPMARK', 'payload'),
 ]`;
 
-const EVENT_SOURCE = `new Promise(resolve => {
+/**
+ * Closed once its second event has come, or a second after it failed: it must not try again at once
+ * (sources retry after 3 s here), which no event tells.
+ */
+const EVENT_SOURCE = `new Promise((resolve, reject) => {
   const log = [];
   const es = new EventSource('OTHER/sse?MARK');
   es.onopen = () => log.push('open ' + es.readyState);
   es.onmessage = e => log.push('message ' + e.data);
-  es.addEventListener('two', e => log.push('two ' + e.data + ' ' + e.lastEventId));
-  es.onerror = () => log.push('error ' + es.readyState);
-  setTimeout(() => {
+  es.addEventListener('two', e => {
+    log.push('two ' + e.data + ' ' + e.lastEventId);
+    setTimeout(finish);
+  });
+  es.onerror = () => {
+    log.push('error ' + es.readyState);
+    setTimeout(finish, 1000);
+  };
+  const limit = setTimeout(() => reject(new Error('neither an event nor an error: ' + log)), ${PAGE_WAIT_LIMIT});
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(limit);
     log.push('before close ' + es.readyState + ' ' + es.url.includes('MARK'));
     es.close();
     log.push('closed ' + es.readyState);
     resolve(log);
-  }, 1000);
+  };
 })`;
 
 const WEB_SOCKET = `new Promise(resolve => {
@@ -236,10 +254,15 @@ describe('sendBeacon, EventSource and WebSocket', () => {
             resolve(log);
           }
         });
+        // In the same task as the source is made: a later one may come after its first error.
+        log.push('offline');
       })`
     );
-    await t.page.evaluate(`window.__es.push('offline')`);
-    await until(async () => (await log()).filter(l => l.startsWith('error')).length >= 3, 15_000);
+    await until(
+      async () => (await log()).filter(l => l.startsWith('error')),
+      errors => errors.length >= 3,
+      'three errors'
+    );
     await offline(false);
     await t.page.evaluate(`window.__es.push('online')`);
     const seen = await run;
@@ -249,7 +272,7 @@ describe('sendBeacon, EventSource and WebSocket', () => {
         list.filter(e => e.name === 'requestWillBeSent').length ===
           list.filter(e => /^loading(Finished|Failed)$/.test(e.name)).length && list
       );
-    });
+    }, `the requests of ${marker} to end`);
     return { seen, events, hits: hits.filter(h => h.includes(marker)).map(h => h.replace(marker, '')) };
   }
 

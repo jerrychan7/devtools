@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import type { Frame, Page } from 'puppeteer-core';
 import { launch, setUpAndTearDown } from '../../support/browser.ts';
 import type { Env } from '../../support/browser.ts';
+import { WAIT_LIMIT } from '../../../packages/devtools-anywhere/test-support/until.ts';
 
 const built = existsSync(new URL('../../../packages/devtools-frontend/dist/anywhere_app.html', import.meta.url));
 const skip = built ? false : 'run `pnpm --filter @devtools-anywhere/devtools-frontend build:frontend` first';
@@ -29,7 +30,11 @@ setUpAndTearDown(
   () => env?.close()
 );
 
-async function waitFor<T>(get: () => T | Promise<T>, what = 'condition', timeout = 15000): Promise<NonNullable<T>> {
+async function waitFor<T>(
+  get: () => T | Promise<T>,
+  what = 'condition',
+  timeout = WAIT_LIMIT
+): Promise<NonNullable<T>> {
   const start = Date.now();
   for (;;) {
     const value = await Promise.resolve()
@@ -369,10 +374,18 @@ test("device mode's page is only one next to the frontend's", { skip }, async ()
   // Same origin as the frontend, but not its page: refused.
   await (
     await frontend()
-  ).evaluate(() =>
-    parent.postMessage({ devtoolsAnywhere: { type: 'toolbox', url: '/tests/e2e/pages/inspect/device-mode.html' } }, '*')
+  ).evaluate(
+    () =>
+      new Promise<void>(resolve => {
+        // Its own message behind the request: the shell has answered that once this one comes.
+        parent.addEventListener('message', e => {
+          if (e.source === window && Reflect.get(Object(e.data), 'after') === 'the request') resolve();
+        });
+        const url = '/tests/e2e/pages/inspect/device-mode.html';
+        parent.postMessage({ devtoolsAnywhere: { type: 'toolbox', url } }, '*');
+        parent.postMessage({ after: 'the request' }, '*');
+      })
   );
-  await new Promise(r => setTimeout(r, 300));
   assert.equal(await page.evaluate(() => document.querySelectorAll('body > iframe[title="Device mode"]').length), 0);
 });
 

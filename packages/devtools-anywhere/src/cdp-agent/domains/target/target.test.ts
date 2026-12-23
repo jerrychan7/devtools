@@ -10,6 +10,7 @@ import { build } from 'esbuild';
 import type { Page } from 'puppeteer-core';
 import { startRemoteServer, type RemoteServer } from '@devtools-anywhere/remote-server';
 import { launch, type Env, setUpAndTearDown } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 const support = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../test-support');
 
@@ -54,7 +55,7 @@ const out = (): Promise<Message[]> => page.evaluate(() => window.__harness?.out 
 const received = (name: string): Promise<Message[]> =>
   page.evaluate(name => window.__harness?.received(name) ?? [], name);
 
-async function waitFor<T>(get: () => Promise<T | undefined>, timeout = 5000): Promise<T> {
+async function waitFor<T>(get: () => Promise<T | undefined>, timeout = WAIT_LIMIT): Promise<T> {
   const start = Date.now();
   for (;;) {
     const value = await get();
@@ -318,7 +319,9 @@ test('a disabled domain is not set up again on the next document, and what was s
     const got = (await received('child')).filter(m => String(m['id']).startsWith('target-own-replay'));
     return got.length >= 1 ? got : undefined;
   });
-  await new Promise(r => setTimeout(r, 200));
+  // A command waits for the whole setup: anything else set up again was sent before it.
+  send({ id: 6, method: 'Runtime.evaluate', params: { expression: '1' }, sessionId: s1 });
+  await reply(6);
   assert.deepEqual(
     (await received('child')).filter(m => String(m['id']).startsWith('target-own-replay')).map(m => m['method']),
     ['Runtime.enable']
@@ -346,7 +349,9 @@ test('auto-attach turned off before the target is told of tells the client nothi
   send({ id: 1, method: 'Target.setAutoAttach', params: AUTO_ATTACH });
   send({ id: 2, method: 'Target.setAutoAttach', params: { autoAttach: false, waitForDebuggerOnStart: false } });
   await reply(2);
-  await new Promise(r => setTimeout(r, 300));
+  // Attaching asks the iframe's agent for its info first, as getTargets does: asked later, answered later.
+  send({ id: 3, method: 'Target.getTargets' });
+  await reply(3);
   const told = (await out()).filter(m => /^Target\.(attached|detached)/.test(String(m['method'])));
   // Either it was told of and then of its end, or neither: never an end alone.
   assert.ok(told.length === 0 || told[0]?.['method'] === 'Target.attachedToTarget', JSON.stringify(told));
@@ -372,17 +377,29 @@ test('a navigated iframe whose next document does not link ends shortly after it
 
 test('an iframe that links again after its load keeps its target past the wait', async () => {
   const child = await add('child');
+  // Iframes that do not link again, loaded after `child`: their targets end once the wait is over,
+  // `child`'s before them if it were to.
+  const gone = [await add('gone1'), await add('gone2')];
   send({ id: 1, method: 'Target.setAutoAttach', params: AUTO_ATTACH });
   const s1 = await attached(child);
+  for (const id of gone) await attached(id);
+  const ended = async () =>
+    (await events('Target.detachedFromTarget')).map(m => String(field(m['params'], 'targetId')));
+  const isGone = (index: number) =>
+    waitFor(async () => ((await ended()).includes(gone[index] ?? '') ? true : undefined), 8000);
   await page.evaluate(() => window.__harness?.navigate('child', false));
   await load('child');
   await page.evaluate(() => window.__harness?.navigate('child'));
-  await new Promise(r => setTimeout(r, 2500));
-  assert.deepEqual(await events('Target.detachedFromTarget'), []);
+  await page.evaluate(() => window.__harness?.navigate('gone1', false));
+  await load('gone1');
+  await isGone(0);
+  assert.deepEqual(await ended(), [gone[0]]);
   // The load listener went with the wait: another load does not end the target either.
   await load('child');
-  await new Promise(r => setTimeout(r, 2500));
-  assert.deepEqual(await events('Target.detachedFromTarget'), []);
+  await page.evaluate(() => window.__harness?.navigate('gone2', false));
+  await load('gone2');
+  await isGone(1);
+  assert.deepEqual(await ended(), gone);
   send({ id: 2, method: 'Runtime.evaluate', params: { expression: '1' }, sessionId: s1 });
   assert.deepEqual(await reply(2), { id: 2, result: { result: { type: 'string', value: 'child' } }, sessionId: s1 });
 });
@@ -415,7 +432,9 @@ test('turning auto-attach off detaches, as in Chrome; without flatten it fails, 
     id: 3,
     error: { code: -32000, message: 'Not supported in the page: only flatten sessions are supported' },
   });
-  await new Promise(r => setTimeout(r, 200));
+  // Attaching asks the iframe's agent for its info first, as getTargets does: asked later, answered later.
+  send({ id: 4, method: 'Target.getTargets' });
+  await reply(4);
   assert.equal((await events('Target.attachedToTarget')).length, 1);
 });
 
@@ -620,15 +639,15 @@ test('a navigated iframe carries each client’s session on, each set up as it w
     const got = (await out()).filter(m => m['method'] === 'Runtime.executionContextCreated');
     return got.length >= 2 ? got : undefined;
   });
-  await new Promise(r => setTimeout(r, 200));
-  assert.deepEqual(
-    (await out()).filter(m => m['method'] === 'Runtime.executionContextCreated').map(m => m['sessionId']),
-    [s1, s1]
-  );
-  assert.equal(contexts[1]?.['other'], undefined);
+  // The other client's command waits for its setup on the next document: its Runtime would be enabled by then.
   await sendOther({ id: 2, method: 'Runtime.evaluate', params: { expression: '1' }, sessionId: s2 });
   assert.equal(
     field(field(field(await message(m => m['other'] === other && m['id'] === 2), 'result'), 'result'), 'value'),
     'child'
   );
+  assert.deepEqual(
+    (await out()).filter(m => m['method'] === 'Runtime.executionContextCreated').map(m => m['sessionId']),
+    [s1, s1]
+  );
+  assert.equal(contexts[1]?.['other'], undefined);
 });

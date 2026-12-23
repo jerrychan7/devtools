@@ -5,6 +5,7 @@ import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../../test-support/conformance.ts';
+import { frames, until } from '../../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -31,7 +32,8 @@ afterEach(async () => {
 
 const TOP = 'env(safe-area-inset-top)';
 const LEFT = 'env(safe-area-inset-left)';
-const wait = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+/** Lets the page run frames: the emulation counts in them what it holds a rewrite for (core/turn.ts). */
+const wait = (count = 1) => frames(t.page, count);
 
 /** The paddings and margins of the elements of the test, by id, and the texts of the rules and style attributes. */
 const read = () =>
@@ -113,11 +115,11 @@ async function run(side: Side, c: Case): Promise<Run> {
     }
     const bare = await read();
     await side.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 20, left: 6 } });
-    await wait(150);
+    await wait(9);
     const on = await read();
     await script(c.during);
     await side.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 30, left: 4 } });
-    await wait(100);
+    await wait(6);
     const changed = await read();
     await side.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });
     await wait();
@@ -224,7 +226,7 @@ const RULES: Record<string, Case> = {
     css: `.a { padding: max(${TOP}, 8px) 16px; padding-bottom: 0 }`,
     client: async side => {
       await side.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 20 } });
-      await wait(50);
+      await wait(3);
       await side.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });
       await script(
         `rules[0].style.setProperty('padding', '${LEFT} 3px'); rules[0].style.setProperty('padding-bottom', '0')`
@@ -353,7 +355,7 @@ const CLIENT: Record<string, Case> = {
     css: `.a { ${SHORT(TOP)} }`,
     client: async side => {
       await side.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 20, left: 6 } });
-      await wait(50);
+      await wait(3);
       await editRule(side, 'color: red');
       await side.send('DOM.undo');
     },
@@ -568,7 +570,7 @@ test('an inline style written through the CSSOM is shown as the page wrote it, a
       });
     });
     await side.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 20 } });
-    await wait(50);
+    await wait(3);
     const { root } = await side.send('DOM.getDocument', {});
     const { nodeId } = await side.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#a' });
     const inline = await side.send('CSS.getInlineStylesForNode', { nodeId });
@@ -625,10 +627,12 @@ test('the references of rules inserted and deleted in one job under the emulatio
       }
       document.adoptedStyleSheets = [];
     }, SHORT(TOP));
-    await wait(100);
     // Each rule was rewritten, and a reference to its block kept until it was gone: none of them is left.
-    const after = await references();
-    assert.ok(after - before < 100, `${after - before} references left`);
+    await until(
+      async () => (await references()) - before,
+      left => left < 100,
+      'the references to be collected but for 100'
+    );
   } finally {
     await cdp.detach();
     await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });

@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { frames as framesOf, inputFence } from '../../../../test-support/waits.ts';
+import { PAGE_WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 // The page's boundary events (over, out, enter, leave) as the mouse moves between elements, into a
 // same-origin iframe and out of the viewport, and where input out of the viewport goes.
@@ -119,6 +121,59 @@ const inPage =
   () =>
     t.page.evaluate(fn);
 
+/** The request a page held in its thread makes, to tell that it is held. */
+const HELD = '/held-for-input';
+
+/**
+ * Changes the page, then sends mouse commands with no frame of the page before or between them. In a
+ * frame there the hover would be taken again at the mouse's last point, for the change: whether one
+ * comes depends on how fast the machine is. Ours does it all in one task. Chrome's input comes from
+ * another process: the page's thread is held until the input is pending, then changes the page. A page
+ * is not told of pending mouse input out of its viewport: a key released after the commands tells it.
+ */
+const changeThen =
+  (change: () => void, ...steps: Step[]): Action =>
+  async side => {
+    if (side === t.ours) {
+      await t.page.evaluate(
+        `(${change.toString()})();
+        Promise.all(${JSON.stringify(steps)}.map(step => window.__session.call('Input.dispatchMouseEvent', step)))`
+      );
+      return;
+    }
+    const session = await t.page.createCDPSession();
+    try {
+      await session.send('Fetch.enable', { patterns: [{ urlPattern: `*${HELD}` }] });
+      // The browser tells of the request, whatever the page's thread is held by.
+      const sent = new Promise<unknown>((resolve, reject) =>
+        session.once('Fetch.requestPaused', ({ requestId }) => {
+          const input = Promise.all([
+            ...steps.map(step => side.send('Input.dispatchMouseEvent', step as never)),
+            side.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Shift', code: 'ShiftLeft' }),
+          ]);
+          session
+            .send('Fetch.fulfillRequest', { requestId, responseCode: 200 })
+            .then(() => input)
+            .then(resolve, reject);
+        })
+      );
+      const changed = t.page.evaluate(
+        `(() => {
+          const held = new XMLHttpRequest();
+          held.open('GET', '${HELD}', false);
+          held.send();
+          const { scheduling } = navigator;
+          for (const start = performance.now(); !scheduling.isInputPending({ includeContinuous: true }); )
+            if (performance.now() - start > ${PAGE_WAIT_LIMIT}) throw new Error('timed out waiting for the input to be pending');
+          (${change.toString()})();
+        })()`
+      );
+      await Promise.all([changed, sent]);
+    } finally {
+      await session.detach();
+    }
+  };
+
 /**
  * Starts each case with the mouse on #box (a page changed by the last case built again), then
  * returns what the page saw of the steps.
@@ -128,12 +183,16 @@ async function run(side: Side, steps: (Step | Action)[]) {
   changed = steps.some(step => typeof step === 'function');
   await side.send('Input.dispatchMouseEvent', move(50, 50) as never);
   await t.page.evaluate(() => {
+    // A drag of an earlier case leaves text selected. Chrome takes a press on it, once held for 150 ms,
+    // as the start of a drag and drop of that text, which cancels the pointer and keeps the mouse.
+    getSelection()?.removeAllRanges();
     if (window.__inputEvents) window.__inputEvents.length = 0;
   });
   for (const step of steps)
     await (typeof step === 'function' ? step(side) : side.send('Input.dispatchMouseEvent', step as never));
-  // Give an asynchronous wheel time to arrive.
-  await new Promise(r => setTimeout(r, 200));
+  // A wheel reaches the page after Chrome answered it; then the frames an event too many could come in.
+  await inputFence(t);
+  await framesOf(t.page, 12);
   const events = await t.page.evaluate(() => window.__inputEvents?.slice() ?? []);
   // Off the page, so that this side's hover does not follow the page's changes while the other runs.
   await side.send('Input.dispatchMouseEvent', move(-1, -1) as never);
@@ -246,32 +305,36 @@ const frames = inPage(
     ) as unknown as void
 );
 
-const removeInner = inPage(() => document.getElementById('inner')?.remove());
-const removeFrame = inPage(() => document.getElementById('frame')?.remove());
+const removeInner = () => document.getElementById('inner')?.remove();
+const removeFrame = () => document.getElementById('frame')?.remove();
 
 test('a hovered element removed gives way to its ancestor still there', async () => {
-  const events = await same([move(150, 150), removeInner, move(160, 160), move(50, 50)]);
+  const events = await same([move(150, 150), changeThen(removeInner, move(160, 160)), move(50, 50)]);
   assert.ok(events.includes('mouseover box < box 160,160 0'));
-  await same([move(150, 150), removeInner, move(300, 300)]);
+  await same([move(150, 150), changeThen(removeInner, move(300, 300))]);
   await same([
     move(300, 300),
-    inPage(() =>
-      (document.getElementById('frame') as HTMLIFrameElement).contentDocument?.getElementById('frame-inner')?.remove()
+    changeThen(
+      () =>
+        (document.getElementById('frame') as HTMLIFrameElement).contentDocument
+          ?.getElementById('frame-inner')
+          ?.remove(),
+      move(305, 305)
     ),
-    move(305, 305),
   ]);
 });
 
 test('a hovered iframe removed takes its document out silently', async () => {
-  await same([move(300, 300), removeFrame, move(305, 305), move(50, 50)]);
+  await same([move(300, 300), changeThen(removeFrame, move(305, 305)), move(50, 50)]);
 });
 
 test('a drag goes on to its frame once the pressed element is removed or the frame navigated', async () => {
-  // The commands after the removal take the hover: none is taken again for it after the release.
+  // The hover is taken again for the removal before the drag goes on.
   await same([
     move(150, 150),
     press(150, 150),
-    removeInner,
+    inPage(removeInner),
+    frames,
     move(-10, 50, { button: 'left', buttons: 1 }),
     release(-10, 50),
   ]);
@@ -293,12 +356,29 @@ test('a drag goes on to its frame once the pressed element is removed or the fra
   assert.ok(events[events.length - 1]?.startsWith('mousedown frame:frame-inner'));
 });
 
+test('a press or release out of the viewport leaves the page when it had yet to follow a change', async () => {
+  const nudge = () => {
+    const box = document.getElementById('box');
+    if (box) box.style.top = '1px';
+  };
+  const left = 'mouseleave document < null -10,50 0';
+  const heldMove = move(-10, 50, { button: 'left', buttons: 1 });
+  for (const change of [removeInner, nudge]) {
+    const events = await same([move(150, 150), press(150, 150), changeThen(change, heldMove, release(-10, 50))]);
+    assert.equal(events[events.length - 1], left);
+  }
+  await same([move(150, 150), press(150, 150), changeThen(nudge, move(-10, 50), release(-10, 50))]);
+  await same([move(150, 150), changeThen(nudge, press(-10, 50), release(-10, 50))]);
+  // Followed before the release, it stays on the root element.
+  const settled = await same([move(150, 150), press(150, 150), inPage(nudge), frames, heldMove, release(-10, 50)]);
+  assert.ok(!settled.includes(left));
+});
+
 test('a drag ends with its frame removed', async () => {
   await same([
     move(300, 300),
     press(300, 300),
-    removeFrame,
-    move(50, 50, { button: 'left', buttons: 1 }),
+    changeThen(removeFrame, move(50, 50, { button: 'left', buttons: 1 })),
     release(50, 50),
   ]);
 });
@@ -413,7 +493,7 @@ test('each touch starts its pointer over', async () => {
     emulation(false),
   ]);
   assert.ok(scrolled.some(e => e.startsWith('pointercancel inner < null 0,0 0')));
-  await same([tap(150, 150), removeInner, frames, tap(160, 160)]);
+  await same([tap(150, 150), inPage(removeInner), frames, tap(160, 160)]);
 });
 
 test('each touch is a new pointer, with an id of its own', async () => {
@@ -491,7 +571,7 @@ async function follows(steps: (Step | Action)[]) {
 test('the hover follows the page changing under a still mouse', async () => {
   await follows([move(150, 150), mark, innerAway, frames, move(50, 50)]);
   await follows([mark, innerUnder, frames]);
-  await follows([move(150, 150), mark, removeInner, frames]);
+  await follows([move(150, 150), mark, inPage(removeInner), frames]);
   await follows([
     move(150, 150),
     mark,
@@ -635,11 +715,13 @@ test('a mouse drag after a touch left held', async () => {
 test('a hovered element moved elsewhere counts as removed', async () => {
   await same([
     move(150, 150),
-    inPage(() => {
-      const inner = document.getElementById('inner');
-      if (inner) document.body.append(inner);
-    }),
-    move(160, 160),
+    changeThen(
+      () => {
+        const inner = document.getElementById('inner');
+        if (inner) document.body.append(inner);
+      },
+      move(160, 160)
+    ),
     move(50, 50),
   ]);
 });
@@ -647,11 +729,13 @@ test('a hovered element moved elsewhere counts as removed', async () => {
 test('a hovered element put back in its place, still under the mouse', async () => {
   await same([
     move(150, 150),
-    inPage(() => {
-      const inner = document.getElementById('inner');
-      inner?.parentNode?.append(inner);
-    }),
-    move(160, 160),
+    changeThen(
+      () => {
+        const inner = document.getElementById('inner');
+        inner?.parentNode?.append(inner);
+      },
+      move(160, 160)
+    ),
     move(50, 50),
   ]);
 });
@@ -659,14 +743,16 @@ test('a hovered element put back in its place, still under the mouse', async () 
 test("a hovered element's ancestor moved elsewhere", async () => {
   await same([
     move(150, 150),
-    inPage(() => {
-      const box = document.getElementById('box');
-      const wrapper = document.createElement('div');
-      wrapper.id = 'wrapper';
-      document.body.prepend(wrapper);
-      if (box) wrapper.append(box);
-    }),
-    move(160, 160),
+    changeThen(
+      () => {
+        const box = document.getElementById('box');
+        const wrapper = document.createElement('div');
+        wrapper.id = 'wrapper';
+        document.body.prepend(wrapper);
+        if (box) wrapper.append(box);
+      },
+      move(160, 160)
+    ),
     move(50, 50),
   ]);
 });
@@ -692,7 +778,7 @@ const shadowHost =
         document.getElementById('box').append(host);
       })(${JSON.stringify(RECORDED)})`
     );
-const removeShadowed = inPage(() => (window as unknown as { __shadowed: Element }).__shadowed.remove());
+const removeShadowed = () => (window as unknown as { __shadowed: Element }).__shadowed.remove();
 
 test('input in a shadow tree goes to its element', async () => {
   for (const mode of ['open', 'closed'] as const)
@@ -712,7 +798,7 @@ test('the hover follows an element of a shadow tree elsewhere moved under a stil
 
 test('a hovered element removed in a shadow tree gives way to its host', async () => {
   for (const mode of ['open', 'closed'] as const)
-    await same([shadowHost(mode), move(550, 100), removeShadowed, move(555, 105), move(50, 50)]);
+    await same([shadowHost(mode), move(550, 100), changeThen(removeShadowed, move(555, 105)), move(50, 50)]);
 });
 
 /** Puts #slot-host at 500,200, focusable, whose shadow tree slots #light and holds #span. */
@@ -744,8 +830,7 @@ test('a shadow host removed while its shadow tree is hovered', async () => {
   await same([
     shadowHost('open'),
     move(550, 100),
-    inPage(() => document.getElementById('host')?.remove()),
-    move(555, 105),
+    changeThen(() => document.getElementById('host')?.remove(), move(555, 105)),
   ]);
 });
 
@@ -761,7 +846,8 @@ test('a hovered element removed by the over of a first entry into an iframe or a
       );
     }),
     move(300, 300),
-    move(305, 305),
+    // At the same point: Chrome may already have updated the hover at the last one after the change.
+    move(300, 300),
   ]);
   await same([
     shadowHost('open'),
@@ -811,14 +897,16 @@ test('a hovered element removed by the listener of an earlier boundary event', a
       document.getElementById('inner')?.addEventListener('pointerleave', () => document.getElementById('box')?.remove())
     ),
     move(50, 50),
-    move(60, 60),
+    // At the same point: Chrome may already have updated the hover at the last one after the change.
+    move(50, 50),
   ]);
   await same([
     inPage(() =>
       document.getElementById('inner')?.addEventListener('pointerover', e => (e.target as Element).remove())
     ),
     move(150, 150),
-    move(160, 160),
+    // At the same point: Chrome may already have updated the hover at the last one after the change.
+    move(150, 150),
   ]);
 });
 

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown, waitForBoth } from '../../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -222,7 +223,7 @@ async function addedWith(marker: string): Promise<{ text: string; checks: number
   for (;;) {
     const r = await textWith(marker);
     if (r.text) return r;
-    if (Date.now() - start > 5000) throw new Error(`timed out waiting for a sheet with ${marker}`);
+    if (Date.now() - start > WAIT_LIMIT) throw new Error(`timed out waiting for a sheet with ${marker}`);
     await new Promise(r => setTimeout(r, 20));
   }
 }

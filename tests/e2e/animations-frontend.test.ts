@@ -4,7 +4,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Frame, JSHandle, Page } from 'puppeteer-core';
 import type { Env } from '../support/browser.ts';
-import { built, frontendHelpers, openRealFrontend, skip, waitFor, setUpAndTearDown } from '../support/real-frontend.ts';
+import { drawn } from '../support/browser.ts';
+import {
+  built,
+  frontendHelpers,
+  idle,
+  openRealFrontend,
+  skip,
+  waitFor,
+  setUpAndTearDown,
+} from '../support/real-frontend.ts';
 
 let env: Env | undefined;
 let page: Page;
@@ -108,7 +117,6 @@ test('the Animations panel keeps a group for each of two CSS animations started 
   try {
     await add('rf-one');
     await waitFor(async () => (await count('.animation-buffer-preview')) === before + 1);
-    await new Promise(r => setTimeout(r, 300));
     await add('rf-two');
     await waitFor(async () => (await count('.animation-buffer-preview')) === before + 2);
   } finally {
@@ -191,14 +199,15 @@ test('the Animations panel plays a shadow tree animation it is shown, and pauses
       };
     });
   /**
-   * The animation's time once it stands still: read twice 300 ms apart, the same both times and
-   * paused (the frontend's last seeks of a drag may still be on their way). A running animation
-   * never stands still, so this times out.
+   * The animation's time once it stands still: the frontend has no seek of a drag left to send, and
+   * the time is the same two frames apart, and paused. A running animation never stands still, so
+   * this times out.
    */
   const stopped = () =>
     waitFor(async () => {
+      await idle(frontend);
       const first = await state();
-      await new Promise(r => setTimeout(r, 300));
+      await drawn(page);
       const second = await state();
       return first.playState === 'paused' && second.pending === false && first.currentTime === second.currentTime
         ? { at: second.currentTime }

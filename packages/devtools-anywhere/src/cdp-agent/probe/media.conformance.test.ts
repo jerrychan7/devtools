@@ -9,6 +9,7 @@ import type { Page } from 'puppeteer-core';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../test-support/conformance.ts';
 import type { Env } from '../../../test-support/conformance.ts';
+import { drawn } from '../../../../../tests/support/browser.ts';
 
 declare global {
   interface Window {
@@ -33,12 +34,12 @@ setUpAndTearDown(
 const NONE = { media: '', features: [] };
 const QUERY = '(prefers-color-scheme: dark)';
 
-/** Two frames and a short settle: the rendering step that reports media changes has run by then. */
-const settle = (page: Page) =>
-  page.evaluate(
-    () =>
-      new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 50))))
-  );
+/**
+ * Waits for three frames, by the end of which every change event of what was done before has come: the browser
+ * evaluates the queries in a frame, after its callbacks at the latest, and fires their events before the callbacks
+ * of the next one.
+ */
+const settle = (page: Page) => drawn(page, 3);
 
 /**
  * Makes one list per way a listener goes by itself, and a plain one, none of them held by the page: `once`

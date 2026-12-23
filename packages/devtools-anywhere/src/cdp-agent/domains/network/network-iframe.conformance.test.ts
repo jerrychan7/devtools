@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 type Sent = Protocol.Network.RequestWillBeSentEvent;
 
@@ -40,7 +41,7 @@ async function settle(...markers: string[]) {
   };
   const start = Date.now();
   while (!((await done(t.ours)) && (await done(t.chrome)))) {
-    if (Date.now() - start > 5000) throw new Error(`timed out waiting for ${markers.join(', ')}`);
+    if (Date.now() - start > WAIT_LIMIT) throw new Error(`timed out waiting for ${markers.join(', ')}`);
     await new Promise(r => setTimeout(r, 20));
   }
 }
@@ -252,7 +253,7 @@ describe('Network in same-origin iframes', () => {
     };
     const ready = async (side: Side) => (await socket(side)).received.length >= 2;
     while (!((await ready(t.ours)) && (await ready(t.chrome)))) {
-      if (Date.now() - start > 5000) throw new Error('timed out waiting for the echoed frames');
+      if (Date.now() - start > WAIT_LIMIT) throw new Error('timed out waiting for the echoed frames');
       await new Promise(r => setTimeout(r, 20));
     }
     const [ours, chrome] = [await socket(t.ours), await socket(t.chrome)];

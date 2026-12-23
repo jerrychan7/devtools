@@ -105,7 +105,10 @@ export function contentWindowOf(owner: FrameOwner): Window | null {
   const parent = owner.ownerDocument.defaultView;
   for (let i = 0; parent && i < parent.length; i++) {
     try {
-      if (parent[i]?.frameElement === owner) return parent[i] ?? null;
+      if (parent[i]?.frameElement !== owner) continue;
+      // It keeps this frame, if its document can no longer load (mayLoad).
+      seenLoadable.set(owner, owner.parentNode);
+      return parent[i] ?? null;
     } catch {
       // A cross-origin window: not this one's, which is out of reach anyway.
     }
@@ -146,11 +149,12 @@ const loadable = (embed: HTMLEmbedElement) =>
   (embed.hasAttribute('src') || embed.hasAttribute('type')) && !/^\s*image\/(?!svg\+xml\b)/i.test(embed.type);
 
 /**
- * The embeds seen loadable, with the node they were in then. Measured in Chrome 159: an embed
- * keeps the frame it has when its type is set to an image's, or its src removed or set to an
- * image's; removed or moved, it gets a new one only if loadable. Seen only when a document's
+ * The embeds seen loadable or holding a frame, with the node they were in then. Measured in Chrome
+ * 159: an embed keeps the frame it has when its type is set to an image's, or its src removed or set
+ * to an image's; removed or moved, it gets a new one only if loadable. Seen only when a document's
  * embeds are looked at (a hello, the DOM sent): one changed before that is missed
- * (docs/limitations.md).
+ * (docs/limitations.md). One whose cross-origin document is still to come holds a blank one of the
+ * page's origin, by which its window is known (contentWindowOf) till that comes.
  */
 const seenLoadable = new WeakMap<HTMLEmbedElement, Node | null>();
 

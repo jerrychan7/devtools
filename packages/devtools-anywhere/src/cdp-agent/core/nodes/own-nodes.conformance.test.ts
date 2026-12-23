@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 type DomNode = Protocol.DOM.Node;
 
@@ -56,7 +57,7 @@ test('style sheets the page marks with the attribute are still reported', async 
   await t.ours.send('CSS.enable');
   await t.chrome.send('CSS.enable');
   const count = async (side: TestPage['ours']) => {
-    for (let i = 0; i < 100; i++) {
+    for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
       const added = await side.events('CSS.styleSheetAdded');
       for (const { header } of added) {
         const { text } = await side.send('CSS.getStyleSheetText', { styleSheetId: header.styleSheetId });
@@ -99,7 +100,8 @@ test('our own overlay stays hidden', async () => {
   // The highlight's drawing layer, there once drawn (inspector-overlay.js loads first).
   const layers = () =>
     t.page.evaluate(() => document.querySelectorAll('[data-devtools-anywhere="overlay-highlight-drawing"]').length);
-  for (let i = 0; i < 100 && !(await layers()); i++) await new Promise(r => setTimeout(r, 50));
+  for (const start = Date.now(); !(await layers()) && Date.now() - start < WAIT_LIMIT;)
+    await new Promise(r => setTimeout(r, 50));
   assert.equal(await layers(), 1);
   const { root: after } = await t.ours.send('DOM.getDocument', { depth: -1 });
   assert.equal(

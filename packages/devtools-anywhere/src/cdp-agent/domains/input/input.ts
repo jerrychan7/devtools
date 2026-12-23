@@ -572,7 +572,9 @@ export function registerInput({ session, frames, probe, shadowRoots }: Context) 
     if (screenshotTakesMouse(p)) return undefined;
     const hit = elementsAt(p.x, p.y);
     const button = p.button ?? 'none';
-    if (p.type !== 'mouseWheel') changes.taken();
+    // A press or release out of the viewport goes to the root element, which the mouse is not over:
+    // as in Chrome, the hover is still taken again for a change before it, and leaves the page.
+    if (p.type === 'mouseMoved' || (p.type !== 'mouseWheel' && hit.length)) changes.taken();
     if (p.type !== 'mouseWheel')
       last = {
         x: p.x,

@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import type { Env } from '../../../../test-support/conformance.ts';
 import { launchOopif } from '../../../../test-support/oopif/oopif.ts';
 import { chromeSide, get, oursSide, type Side } from '../../../../test-support/oopif/oopif-sides.ts';
+import { until } from '../../../../test-support/waits.ts';
+import { PAGE_WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 
@@ -267,7 +269,7 @@ async function overlay(side: Side) {
     side,
     `(async () => {
       const content = () => window.__devtoolsAnywhereTest?.overlay.drawnCalls().find(c => c[0] === 'drawHighlight')?.[1]?.paths?.[0]?.path;
-      for (let i = 0; i < 100 && !content(); i++) await new Promise(r => setTimeout(r, 50));
+      for (const start = Date.now(); !content() && Date.now() - start < ${PAGE_WAIT_LIMIT};) await new Promise(r => setTimeout(r, 50));
       const q = content()?.filter(v => typeof v === 'number');
       return q && [q[0], q[1], q[4], q[5]].map(Math.round); })()`,
     side.child
@@ -289,7 +291,15 @@ async function overlay(side: Side) {
     button: 'left',
     clickCount: 1,
   });
-  await new Promise(r => setTimeout(r, 300));
+  await until(
+    async () => (await side.events()).slice(from).map(e => e.method),
+    methods => methods.includes('Overlay.inspectNodeRequested'),
+    'Overlay.inspectNodeRequested'
+  );
+  // Any other of either page is told by the frames after, and before the answer of a command on its session
+  // (not DOM.getDocument, which takes back the node ids given, the highlighted node's too).
+  for (let i = 0; i < 3; i++) await drawn(side);
+  for (const sessionId of ['', side.child]) await side.send('Page.getFrameTree', {}, sessionId);
   const inspected = [];
   for (const e of (await side.events()).slice(from).filter(e => e.method.startsWith('Overlay.'))) {
     const session = e.sessionId === '' ? 'root' : e.sessionId === side.child ? 'child' : e.sessionId;

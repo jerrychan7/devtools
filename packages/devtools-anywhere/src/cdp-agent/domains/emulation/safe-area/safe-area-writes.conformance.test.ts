@@ -25,7 +25,24 @@ afterEach(async () => {
 
 const settle = () => t.page.evaluate(() => new Promise(r => setTimeout(r)));
 
-/** What the page writes to #wr, an element with an inline style, and to the rules of #wr-sheet. */
+/**
+ * Run in the page: waits for that many frames, counted as the agent counts those a rewrite is held for
+ * (core/turn.ts: a frame, or 50 ms where none comes). A wait in ms may end before them on a busy machine.
+ */
+const FRAMES = `async count => {
+  for (let i = 0; i < count; i++)
+    await new Promise(resolve => {
+      requestAnimationFrame(resolve);
+      setTimeout(resolve, 50);
+    });
+}`;
+/** More frames than a rewrite the page's writes hold back waits here (two, then twice as many each time). */
+const HELD = 18;
+
+/**
+ * What the page writes to #wr, an element with an inline style, and to the rules of #wr-sheet. `frames(3)`
+ * between two writes outlasts a rewrite the first one had held for two frames, and the turn it was made in.
+ */
 const WRITES: Record<string, string> = {
   // A function that is not closed, in a rule: the semicolon the browser writes after it is not its own.
   rule: `rule.style.cssText = 'padding-left: env(safe-area-inset-left, 2px); color:red; --x: foo(a;b'`,
@@ -40,49 +57,49 @@ const WRITES: Record<string, string> = {
     el.style.cssText = 'padding-top: env(safe-area-inset-top, 9px); --x: "/*;*/"'`,
   // A property set after the attribute: the env() takes its value back as the page wrote it.
   edited: `el.setAttribute('style', 'PADDING-TOP:env(safe-area-inset-top, 7px);;color:blue');
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await frames(3);
     el.style.setProperty('margin', '1px')`,
   // A value left open in the attribute the page set, then a property set through the CSSOM: the browser writes the
   // new declaration after the open value, where the text read again would take it into that value.
   openFunction: `el.setAttribute('style', 'padding-top: env(safe-area-inset-top, 1px); --x: f(a');
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await frames(3);
     el.style.setProperty('color', 'blue')`,
   openString: `el.style.cssText = 'padding-top: env(safe-area-inset-top, 1px); --x: "a';
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await frames(3);
     el.style.setProperty('color', 'blue')`,
   openQuote: `el.style.cssText = "padding-top: env(safe-area-inset-top, 1px); --x: 'a";
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await frames(3);
     el.style.setProperty('color', 'blue')`,
   openBracket: `el.style.cssText = 'padding-top: env(safe-area-inset-top, 1px); --x: [a';
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await frames(3);
     el.style.setProperty('color', 'blue')`,
   openBrace: `el.style.cssText = 'padding-top: env(safe-area-inset-top, 1px); --x: {a';
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await frames(3);
     el.style.setProperty('color', 'blue')`,
   openUrl: `el.style.cssText = 'padding-top: env(safe-area-inset-top, 1px); --x: url(abc';
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await frames(3);
     el.style.setProperty('color', 'blue')`,
   openThenEnv: `el.setAttribute('style', 'padding-top: env(safe-area-inset-top, 1px); --x: f(a');
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await frames(3);
     el.style.setProperty('padding-left', 'env(safe-area-inset-left, 3px)');
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await frames(3);
     el.style.setProperty('color', 'blue')`,
   openInRule: `rule.style.cssText = 'padding-left: env(safe-area-inset-left, 2px); --x: f(a';
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await frames(3);
     rule.style.setProperty('color', 'blue')`,
   // The same in an SVG element, whose style attribute is set as text.
   openInSvg: `el.innerHTML = '<svg><rect id="wr-in"/></svg>';
     const rect = el.querySelector('rect');
     rect.setAttribute('style', 'padding-top: env(safe-area-inset-top, 1px); --x: f(a');
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await frames(3);
     rect.style.setProperty('color', 'blue')`,
   // A declaration the emulation did not change keeps the text the browser wrote for it, not the page's.
   serialized: `el.setAttribute('style', 'padding-top: env(safe-area-inset-top, 1px); color: rgb(1,0,0)');
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await frames(3);
     el.style.setProperty('margin-left', '2px')`,
   // The priority of a declaration the emulation changed is written as the browser writes it.
   priority: `el.setAttribute('style', 'padding-top: env(safe-area-inset-top, 1px) !IMPORTANT; color:red');
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await frames(3);
     el.style.setProperty('margin-left', '2px')`,
   // A rule the sheet's text gave an !important declaration before a plain one keeps the order of the two, changed
   // by the page or not: its text set whole would be read with the !important one last.
@@ -129,13 +146,13 @@ for (const [name, write] of Object.entries(WRITES))
         await settle();
         await t.page.evaluate(
           `(async () => {
+          const frames = ${FRAMES};
           const el = document.getElementById('wr');
           const [rule, second] = document.getElementById('wr-sheet').sheet.cssRules;
           ${write}
         })()`
         );
-        // Longer than the wait of a rewrite the page's writes hold back.
-        await new Promise(resolve => setTimeout(resolve, 300));
+        await t.page.evaluate(`(${FRAMES})(${HELD})`);
         const during = await read();
         await side.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });
         await settle();
@@ -251,7 +268,7 @@ for (const [block, declarations] of Object.entries(BLOCKS))
               `for (const style of [document.getElementById('od-sheet').sheet.cssRules[0].style,
               document.getElementById('od').style]) { ${write} }`
             );
-            await new Promise(resolve => setTimeout(resolve, 300));
+            await t.page.evaluate(`(${FRAMES})(${HELD})`);
             const written = await readOrder();
             await side.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });
             await settle();

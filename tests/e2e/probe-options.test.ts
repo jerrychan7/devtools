@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import type { Page } from 'puppeteer-core';
 import { launch, setUpAndTearDown } from '../support/browser.ts';
 import type { Env } from '../support/browser.ts';
+import { WAIT_LIMIT } from '../../packages/devtools-anywhere/test-support/until.ts';
 
 let env: Env | undefined;
 let page: Page;
@@ -193,7 +194,7 @@ test('locked on, a page that refuses to be framed is shown on its own', async ()
     });
   });
   await page.goto(`${env?.baseUrl}/tests/e2e/pages/probe/locked-on.html`);
-  await page.waitForFunction(() => document.querySelector('html > devtools-anywhere'), { timeout: 8000 });
+  await page.waitForFunction(() => document.querySelector('html > devtools-anywhere'));
   assert.equal((await globalState()).shell, false);
   assert.equal(await page.evaluate(() => sessionStorage.getItem('devtools-anywhere:shell-refused')), '1');
 });
@@ -255,7 +256,7 @@ test('a page that registers <devtools-anywhere> itself gets no global element, a
   await page.evaluateOnNewDocument(() => customElements.define('devtools-anywhere', class extends HTMLElement {}));
   await page.goto(`${env?.baseUrl}/tests/e2e/pages/probe/zero-config.html`);
   for (let start = Date.now(); !warnings.some(w => w.includes('registered by the page'));) {
-    assert.ok(Date.now() - start < 5000, 'a warning');
+    assert.ok(Date.now() - start < WAIT_LIMIT, 'a warning');
     await new Promise(r => setTimeout(r, 50));
   }
   assert.equal(await page.evaluate(() => document.querySelector('html > devtools-anywhere')), null);

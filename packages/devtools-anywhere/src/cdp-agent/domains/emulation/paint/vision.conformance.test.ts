@@ -202,7 +202,7 @@ test('the filter comes back when the page takes the mask out with the rest of <h
 test('a page opening a popover whenever one opens does not loop with the mask', async () => {
   await t.ours.send('Emulation.setEmulatedVisionDeficiency', { type: 'deuteranopia' });
   try {
-    // For half a second, the page shows #again anew each time it opens: a toggle every task.
+    // For 30 frames, the page shows #again anew each time it opens: a toggle every task.
     const count = await t.page.evaluate(async () => {
       const again = document.getElementById('again') as HTMLElement;
       let toggles = 0;
@@ -215,7 +215,7 @@ test('a page opening a popover whenever one opens does not loop with the mask', 
       };
       document.addEventListener('toggle', onToggle, true);
       again.showPopover();
-      await new Promise(resolve => setTimeout(resolve, 500));
+      for (let i = 0; i < 30; i++) await new Promise(requestAnimationFrame);
       stop = true;
       document.removeEventListener('toggle', onToggle, true);
       return toggles;
@@ -268,11 +268,11 @@ test('a page removing the mask whenever it sees it does not loop with it', async
       });
       observer.observe(document.documentElement, { childList: true });
       document.querySelector('[data-devtools-anywhere="vision"]')?.remove();
-      await new Promise(resolve => setTimeout(resolve, 500));
+      for (let i = 0; i < 30; i++) await new Promise(requestAnimationFrame);
       observer.disconnect();
       return count;
     });
-    // Put back once a frame at most: about 30 times in half a second, not thousands.
+    // Put back once a frame at most: about 30 times in these frames, not thousands.
     assert.ok(removals < 100, `${removals} removals`);
     await t.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     assert.deepEqual(await pixel(), seen);

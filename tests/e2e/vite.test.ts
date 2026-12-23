@@ -12,6 +12,7 @@ import type { ViteDevServer } from 'vite';
 import devtoolsAnywhere from '@devtools-anywhere/vite-plugin';
 import { frontendRequest, setUpAndTearDown } from '../support/browser.ts';
 import { chromePath } from '../support/chrome-path.ts';
+import { WAIT_LIMIT } from '../../packages/devtools-anywhere/test-support/until.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let server: ViteDevServer | undefined;
@@ -107,7 +108,7 @@ test('the options become the probe script attributes', async () => {
 test('DevTools mounts and receives output from before any app code ran', async () => {
   const start = Date.now();
   let values: unknown[] = [];
-  while (Date.now() - start < 8000) {
+  while (Date.now() - start < WAIT_LIMIT) {
     values = await page.evaluate(() => {
       const frame = document.querySelector('devtools-anywhere')?.shadowRoot?.querySelector('iframe');
       if (frame && !frame.contentWindow) throw new Error('no frontend window');

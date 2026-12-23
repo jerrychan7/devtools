@@ -9,7 +9,8 @@
       // child-windows.js. The query names the case (`case`) and the base URL of the cross-origin
       // child (`child`, child-windows-child.html; `n` is set per element):
       // - case=order, mode=task|tasks: in document order e0 (embed), i1 (iframe), o1 (object),
-      //   e1 (embed), i2 (iframe), inserted by one script in one task, or one per task 300ms apart
+      //   e1 (embed), i2 (iframe), inserted by one script in one task, or one per task, once the one before
+      //   has loaded its child
       //   (inserted by the parser: child-windows-parsed.html)
       // - case=shadow: iframes i1 and i2 in the document tree, and between them an open shadow
       //   root holding a cross-origin iframe si, a same-origin embed se and a cross-origin embed sx
@@ -41,7 +42,12 @@
         ];
         const insert = ([tag, n]) => root.insertAdjacentHTML('beforeend', markup(tag, n));
         if (query.get('mode') === 'task') order.forEach(insert);
-        else order.forEach((item, i) => setTimeout(() => insert(item), 300 * i));
+        else {
+          // child-windows.js heard the child first.
+          const next = () => hellos.length < order.length && insert(order[hellos.length]);
+          addEventListener('message', next);
+          next();
+        }
       } else if (kind === 'shadow') {
         root.insertAdjacentHTML('beforeend', markup('iframe', 'i1'));
         const host = document.createElement('div');

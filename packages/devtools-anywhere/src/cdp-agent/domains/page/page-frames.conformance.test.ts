@@ -12,6 +12,7 @@ import {
   setUpAndTearDown,
 } from '../../../../test-support/conformance.ts';
 import type { Env, EventName, TestPage } from '../../../../test-support/conformance.ts';
+import { pageWitness } from '../../../../test-support/waits.ts';
 
 for (const key of ['id', 'parentId', 'parentFrameId']) VOLATILE.add(key);
 
@@ -185,8 +186,13 @@ test('removing an iframe detaches its frames, the innermost first', async () => 
 test('Page.disable stops the frame events', async () => {
   await t.ours.send('Page.disable');
   await t.ours.clear();
-  await t.page.evaluate(() => document.querySelector('#blank')?.remove());
-  await new Promise(resolve => setTimeout(resolve, 100));
+  const witness = await pageWitness(t, 'Page.frameDetached');
+  try {
+    await t.page.evaluate(() => document.querySelector('#blank')?.remove());
+    await witness.told();
+  } finally {
+    await witness.close();
+  }
   assert.deepEqual(await t.ours.events('Page.frameDetached'), []);
   await t.ours.send('Page.enable');
 });

@@ -12,8 +12,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Page } from 'puppeteer-core';
 import { startRemoteServer, type RemoteServer } from '@devtools-anywhere/remote-server';
-import { frontendRequest, launch, setUpAndTearDown } from '../../support/browser.ts';
+import { drawn, frontendRequest, launch, setUpAndTearDown } from '../../support/browser.ts';
 import type { Env } from '../../support/browser.ts';
+import { WAIT_LIMIT } from '../../../packages/devtools-anywhere/test-support/until.ts';
+import { waitFor } from '../../support/real-frontend.ts';
 
 let env: Env | undefined;
 let remote: RemoteServer | undefined;
@@ -39,18 +41,11 @@ const metrics = (width: number, height: number) => ({
   deviceScaleFactor: 1,
   mobile: false,
 });
-const pause = () => new Promise(r => setTimeout(r, 300));
 
-async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Promise<NonNullable<T>> {
-  const start = Date.now();
-  for (;;) {
-    const value = await Promise.resolve()
-      .then(get)
-      .catch(() => null);
-    if (value) return value;
-    if (Date.now() - start > timeout) throw new Error('timed out');
-    await new Promise(r => setTimeout(r, 100));
-  }
+/** Waits for `check`, up to WAIT_LIMIT: what is read then is the caller's to compare. */
+async function until(check: () => Promise<boolean>): Promise<void> {
+  for (const start = Date.now(); !(await check()) && Date.now() - start < WAIT_LIMIT;)
+    await new Promise(r => setTimeout(r, 50));
 }
 
 test("Chrome: overrides survive a reload, re-applied in the sessions' attach order", async () => {
@@ -62,51 +57,57 @@ test("Chrome: overrides survive a reload, re-applied in the sessions' attach ord
     Reflect.set(window, '__early', `${innerWidth}x${innerHeight}`);
   });
   await chrome.goto(env.baseUrl + '/packages/devtools-anywhere/test-support/fixture.html');
-  // innerWidth follows the override a frame later.
-  const size = async () => {
-    await pause();
-    return chrome.evaluate(() => `${innerWidth}x${innerHeight}`);
+  const read = () => chrome.evaluate(() => `${innerWidth}x${innerHeight}`);
+  /**
+   * The page's size once it is `expected`: innerWidth follows the override a frame or more later. It
+   * is read again some frames on, for a change that was not to come.
+   */
+  const size = async (expected: string) => {
+    await until(async () => (await read()) === expected);
+    await drawn(chrome, 3);
+    return read();
   };
-  const natural = await size();
+  await drawn(chrome);
+  const natural = await read();
   const a = await chrome.createCDPSession();
   const b = await chrome.createCDPSession();
   await a.send('Emulation.setDeviceMetricsOverride', metrics(400, 600));
   await chrome.reload();
   assert.equal(await chrome.evaluate(() => Reflect.get(window, '__early')), '400x600', 'never the own size');
-  assert.equal(await size(), '400x600', 'the override survives the reload');
+  assert.equal(await size('400x600'), '400x600', 'the override survives the reload');
   const rejectedOwn = await a.send('Emulation.setDeviceMetricsOverride', metrics(-5, 300)).then(
     () => 'ok',
     () => 'rejected'
   );
   assert.equal(rejectedOwn, 'rejected');
   await chrome.reload();
-  assert.equal(await size(), '400x600', "a rejected set keeps the session's override");
+  assert.equal(await size('400x600'), '400x600', "a rejected set keeps the session's override");
   const rejected = await b.send('Emulation.setDeviceMetricsOverride', metrics(-5, 300)).then(
     () => 'ok',
     () => 'rejected'
   );
   assert.equal(rejected, 'rejected');
   await chrome.reload();
-  assert.equal(await size(), '400x600', 'a rejected set is not kept');
+  assert.equal(await size('400x600'), '400x600', 'a rejected set is not kept');
   await b.send('Emulation.setDeviceMetricsOverride', metrics(700, 300));
   await a.send('Emulation.setDeviceMetricsOverride', metrics(450, 650));
-  assert.equal(await size(), '450x650');
+  assert.equal(await size('450x650'), '450x650');
   await chrome.reload();
-  assert.equal(await size(), '700x300', 'the later-attached session wins after the reload');
+  assert.equal(await size('700x300'), '700x300', 'the later-attached session wins after the reload');
   await a.send('Emulation.clearDeviceMetricsOverride');
-  assert.equal(await size(), natural, "A's clear ends B's override too");
+  assert.equal(await size(natural), natural, "A's clear ends B's override too");
   await chrome.reload();
-  assert.equal(await size(), '700x300', "but B's own is still on: the next reload applies it again");
+  assert.equal(await size('700x300'), '700x300', "but B's own is still on: the next reload applies it again");
   await b.send('Emulation.clearDeviceMetricsOverride');
   await chrome.reload();
-  assert.equal(await size(), natural, 'a cleared override is not');
+  assert.equal(await size(natural), natural, 'a cleared override is not');
   await a.send('Emulation.setDeviceMetricsOverride', metrics(400, 600));
   await b.send('Emulation.setDeviceMetricsOverride', metrics(700, 300));
   await a.send('Emulation.setDeviceMetricsOverride', metrics(400, 600));
-  assert.equal(await size(), '700x300', 'setting its own again does nothing while the page has one');
+  assert.equal(await size('700x300'), '700x300', 'setting its own again does nothing while the page has one');
   await b.send('Emulation.clearDeviceMetricsOverride');
   await a.send('Emulation.setDeviceMetricsOverride', metrics(400, 600));
-  assert.equal(await size(), '400x600', 'but does once the page has none');
+  assert.equal(await size('400x600'), '400x600', 'but does once the page has none');
   await a.send('Emulation.clearDeviceMetricsOverride');
   await a.detach();
   await b.detach();
@@ -144,11 +145,14 @@ class Client {
 }
 
 let shell: Page;
+/** The remote clients there have been. */
+const clients: Client[] = [];
 let natural = '';
 
 /**
- * The page iframe's size, once it is `expected` (or a timeout has passed) and has stayed so for a
- * while: overrides go through the remote server and the shell, and are re-sent after a reload.
+ * The page iframe's size, once it is `expected` (or a timeout has passed) and still is some frames
+ * on. Overrides go through the remote server and the shell, and are re-sent after a reload: a
+ * command each remote client still there sends then is answered behind those.
  */
 async function pageSize(expected: string) {
   const read = () =>
@@ -157,8 +161,16 @@ async function pageSize(expected: string) {
       if (!view) throw new Error('no page window');
       return `${view.innerWidth}x${view.innerHeight}`;
     });
-  await waitFor(async () => (await read()) === expected, 5000).catch(() => {});
-  await pause();
+  const answered = async () => {
+    for (const client of clients)
+      if (client.socket.readyState === WebSocket.OPEN)
+        // An error while the page is between two instances.
+        await waitFor(async () => 'result' in Object(await client.call('Runtime.evaluate', { expression: '0' })));
+  };
+  await answered();
+  await until(async () => (await read()) === expected);
+  await answered();
+  await drawn(shell, 3);
   return read();
 }
 
@@ -185,14 +197,23 @@ async function reloadPage() {
   );
 }
 
+/** A target as the server lists it. */
+interface Listed {
+  url: string;
+  webSocketDebuggerUrl: string;
+  clients: number;
+}
+
 async function connect(tag = 'remote-emulation'): Promise<Client> {
   assert.ok(remote);
   const at = new URL(remote.url).origin;
   const listed = await waitFor(async () => {
-    const list: { url: string; webSocketDebuggerUrl: string }[] = await (await fetch(`${at}/json/list`)).json();
+    const list: Listed[] = await (await fetch(`${at}/json/list`)).json();
     return list.find(t => t.url.includes(tag));
   });
-  return Client.connect(listed.webSocketDebuggerUrl);
+  const client = await Client.connect(listed.webSocketDebuggerUrl);
+  clients.push(client);
+  return client;
 }
 
 test("in shell mode, a remote client's override survives the page's reloads, as in Chrome", async () => {
@@ -409,7 +430,11 @@ test("the shell forgets a client's attach time when its session ends, whichever 
   });
   await shell.waitForFunction(() => Reflect.get(window, '__left') === true);
   b.socket.close();
-  await pause();
+  // The relay has seen B go.
+  await waitFor(async () => {
+    const list: Listed[] = await (await fetch(`${at}/json/list`)).json();
+    return !list.find(t => t.url.includes('remote-forget'))?.clients;
+  });
   assert.equal(
     await shell.evaluate(
       () => !!document.querySelector<HTMLIFrameElement>('#devtools-anywhere-page')?.contentWindow?.DevtoolsAnywhere

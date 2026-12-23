@@ -13,6 +13,8 @@ import { readFile } from 'node:fs/promises';
 import type { Page } from 'puppeteer-core';
 import { PROBE_BUNDLE, launch, openPage, setUpAndTearDown } from '../../../../../../test-support/conformance.ts';
 import type { Env, EventName, EventParams, Side, TestPage } from '../../../../../../test-support/conformance.ts';
+import { settled, until } from '../../../../../../test-support/waits.ts';
+import { PAGE_WAIT_LIMIT } from '../../../../../../test-support/until.ts';
 
 let env: Env | undefined;
 
@@ -45,27 +47,30 @@ async function withPage(
 
 /**
  * Waits until `side` has told `count` events `method` since it was last cleared, then makes sure
- * no more come: one more command's round trip and a quiet moment.
+ * no more come: frames, an idle period (ours checks the texts of sheets in one, and may tell of a
+ * change then), and a command's round trip.
  */
-async function waitFor<E extends EventName>(side: Side, method: E, count: number): Promise<EventParams<E>[]> {
-  const start = Date.now();
-  while ((await side.events(method)).length < count) {
-    if (Date.now() - start > 5000) throw new Error(`${(await side.events(method)).length} of ${count} ${method}`);
-    await new Promise(r => setTimeout(r, 20));
-  }
-  // Settled: the same count after two more round trips, a moment apart each.
-  for (let i = 0; i < 2; i++) {
-    await side.send('DOM.getDocument', { depth: 0 });
-    await new Promise(r => setTimeout(r, 125));
-    const events = await side.events(method);
-    assert.equal(events.length, count, `${method}: ${JSON.stringify(events)}`);
-  }
-  return side.events(method);
+async function waitFor<E extends EventName>(
+  t: TestPage,
+  side: Side,
+  method: E,
+  count: number
+): Promise<EventParams<E>[]> {
+  await until(
+    async () => (await side.events(method)).length >= count,
+    `${count} ${method}`,
+    () => side.events(method)
+  );
+  await t.page.evaluate(() => new Promise(r => requestIdleCallback(r)));
+  await settled(t, { sides: [side] });
+  const events = await side.events(method);
+  assert.equal(events.length, count, `${method}: ${JSON.stringify(events)}`);
+  return events;
 }
 
 /** The events of the page's last change on both sides, which must be exactly `count` each. */
 async function both<E extends EventName>(t: TestPage, method: E, count: number) {
-  return { chrome: await waitFor(t.chrome, method, count), ours: await waitFor(t.ours, method, count) };
+  return { chrome: await waitFor(t, t.chrome, method, count), ours: await waitFor(t, t.ours, method, count) };
 }
 
 /**
@@ -90,13 +95,13 @@ async function label(side: Side, h: Protocol.CSS.CSSStyleSheetHeader): Promise<s
 }
 
 /** `isMutable` of every sheet, as enabling the CSS domain (again) tells, and the ids, by `label`. */
-async function mutable(side: Side, count: number): Promise<{ values: Mutable; ids: Map<string, string> }> {
+async function mutable(t: TestPage, side: Side, count: number): Promise<{ values: Mutable; ids: Map<string, string> }> {
   await side.send('CSS.disable');
   await side.clear();
   await side.send('CSS.enable');
   const values: Mutable = {};
   const ids = new Map<string, string>();
-  for (const { header } of await waitFor(side, 'CSS.styleSheetAdded', count)) {
+  for (const { header } of await waitFor(t, side, 'CSS.styleSheetAdded', count)) {
     const key = await label(side, header);
     assert.equal(ids.has(key), false, `two sheets labelled ${key}`);
     values[key] = header.isMutable;
@@ -108,9 +113,9 @@ async function mutable(side: Side, count: number): Promise<{ values: Mutable; id
 
 /** Chrome's values must be `expected`, and ours Chrome's. */
 async function compare(t: TestPage, count: number, expected: Mutable, message: string) {
-  const chrome = await mutable(t.chrome, count);
+  const chrome = await mutable(t, t.chrome, count);
   assert.deepEqual(chrome.values, expected, `chrome: ${message}`);
-  assert.deepEqual((await mutable(t.ours, count)).values, chrome.values, `ours: ${message}`);
+  assert.deepEqual((await mutable(t, t.ours, count)).values, chrome.values, `ours: ${message}`);
 }
 
 function idOf(ids: Map<string, string>, key: string): string {
@@ -230,7 +235,7 @@ async function importsOf(sheet: CSSStyleSheet | null | undefined): Promise<Map<s
     const start = Date.now();
     let imported = (rule as CSSImportRule).styleSheet;
     while (!imported?.cssRules.length) {
-      if (Date.now() - start > 5000) throw new Error(`${(rule as CSSImportRule).href} not loaded`);
+      if (Date.now() - start > PAGE_WAIT_LIMIT) throw new Error(`${(rule as CSSImportRule).href} not loaded`);
       await new Promise(r => setTimeout(r, 10));
       imported = (rule as CSSImportRule).styleSheet;
     }
@@ -248,7 +253,7 @@ const linked = (queries: string[]) =>
           const link = document.createElement('link');
           link.rel = 'stylesheet';
           link.href = `assets/frame.css?${q}`;
-          const timer = setTimeout(() => reject(new Error(`${link.href} not loaded`)), 5000);
+          const timer = setTimeout(() => reject(new Error(`${link.href} not loaded`)), PAGE_WAIT_LIMIT);
           link.onload = () => resolve(clearTimeout(timer));
           link.onerror = () => reject(new Error(`${link.href} failed`));
           document.head.append(link);
@@ -286,8 +291,8 @@ async function setUpSheets(styles: string[], text: string, links: string[], impo
     },
   });
 }
-// The page runs `setUpSheets` from its source: the helpers it calls must be there too.
-const SET_UP = `${importsOf.toString()}\nconst linked = ${linked.toString()};\n(${setUpSheets.toString()})`;
+// The page runs `setUpSheets` from its source: the helpers it calls, and what they use, must be there too.
+const SET_UP = `const PAGE_WAIT_LIMIT = ${PAGE_WAIT_LIMIT};\n${importsOf.toString()}\nconst linked = ${linked.toString()};\n(${setUpSheets.toString()})`;
 
 /** Runs `body` on a page set up by `setUpSheets`. */
 function withSheets(
@@ -315,7 +320,7 @@ test('isMutable: true for constructed sheets, false for others until the page ch
     const ids = { chrome: new Map<string, string>(), ours: new Map<string, string>() };
     for (const name of ['chrome', 'ours'] as const) {
       await t[name].send('CSS.enable');
-      ids[name] = (await mutable(t[name], SHEETS)).ids;
+      ids[name] = (await mutable(t, t[name], SHEETS)).ids;
     }
     await compare(t, SHEETS, initial, 'initial');
 
@@ -497,7 +502,7 @@ test('isMutable: writes through the style of @font-face, @page, margin and @posi
       const ids = { chrome: new Map<string, string>(), ours: new Map<string, string>() };
       for (const name of ['chrome', 'ours'] as const) {
         await t[name].send('CSS.enable');
-        ids[name] = (await mutable(t[name], count)).ids;
+        ids[name] = (await mutable(t, t[name], count)).ids;
       }
       let expected: Mutable = Object.fromEntries(RULE_KINDS.map(([id]) => [id, false]));
       for (const [target, , write, counts] of RULE_KINDS) {
@@ -530,7 +535,7 @@ test('isMutable: reading the styles of more rules than are watched does not coun
     const ids = { chrome: new Map<string, string>(), ours: new Map<string, string>() };
     for (const name of ['chrome', 'ours'] as const) {
       await t[name].send('CSS.enable');
-      ids[name] = (await mutable(t[name], 1)).ids;
+      ids[name] = (await mutable(t, t[name], 1)).ids;
     }
     await t.page.evaluate(() => {
       const rules = (document.getElementById('many') as HTMLStyleElement).sheet?.cssRules ?? [];
@@ -543,8 +548,8 @@ test('isMutable: reading the styles of more rules than are watched does not coun
       await side.send('CSS.getStyleSheetText', { styleSheetId: idOf(ids[name], 'many') });
     // Past the limit, ours gives up watching them: the text is serialized anew (one
     // styleSheetChanged, which Chrome does not send) but the sheet is not taken as mutated.
-    assert.deepEqual(await waitFor(t.chrome, 'CSS.styleSheetChanged', 0), []);
-    assert.deepEqual(await waitFor(t.ours, 'CSS.styleSheetChanged', 1), [{ styleSheetId: idOf(ids.ours, 'many') }]);
+    assert.deepEqual(await waitFor(t, t.chrome, 'CSS.styleSheetChanged', 0), []);
+    assert.deepEqual(await waitFor(t, t.ours, 'CSS.styleSheetChanged', 1), [{ styleSheetId: idOf(ids.ours, 'many') }]);
     await compare(t, 1, { many: false }, 'read only');
   }));
 
@@ -615,15 +620,15 @@ test('isMutable: true once a session edits a sheet, inspector sheets included', 
       for (const name of ['chrome', 'ours'] as const) {
         const side = t[name];
         await side.send('CSS.enable');
-        await waitFor(side, 'CSS.styleSheetAdded', PAGE_SHEETS);
+        await waitFor(t, side, 'CSS.styleSheetAdded', PAGE_SHEETS);
         await side.clear();
         const { frameTree } = await side.send('Page.getFrameTree');
         const { styleSheetId: inspector } = await side.send('CSS.createStyleSheet', { frameId: frameTree.frame.id });
         // Like Chrome, an inspector sheet is told immutable when made, and stays so until edited.
-        const [created] = await waitFor(side, 'CSS.styleSheetAdded', 1);
+        const [created] = await waitFor(t, side, 'CSS.styleSheetAdded', 1);
         assert.equal(created?.header.styleSheetId, inspector, name);
         assert.equal(created?.header.isMutable, false, name);
-        const { values, ids } = await mutable(side, PAGE_SHEETS + 1);
+        const { values, ids } = await mutable(t, side, PAGE_SHEETS + 1);
         assert.equal(values['inspector'], false, name);
 
         /** Runs an edit, then checks the sheet's text holds `expected`. */
@@ -701,10 +706,10 @@ test('isMutable: true once a session edits a sheet, inspector sheets included', 
         inspector: true,
       };
       // Chrome sees our edits, made through the CSSOM, and our inspector sheet, a <style>.
-      const chrome = await mutable(t.chrome, PAGE_SHEETS + 2);
+      const chrome = await mutable(t, t.chrome, PAGE_SHEETS + 2);
       assert.deepEqual(chrome.values, { ...expected, 'ours-inspector': true });
       // Ours, for every sheet Chrome's session did not edit, as Chrome.
-      const ours = await mutable(t.ours, PAGE_SHEETS + 1);
+      const ours = await mutable(t, t.ours, PAGE_SHEETS + 1);
       const byChrome = edited.filter(k => k.startsWith('chrome-') || k.endsWith('-chrome'));
       const rest = (values: Mutable) =>
         Object.fromEntries(Object.entries(values).filter(([k]) => !byChrome.includes(k) && k !== 'ours-inspector'));

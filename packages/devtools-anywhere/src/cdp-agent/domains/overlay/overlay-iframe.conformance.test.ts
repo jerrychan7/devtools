@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { until } from '../../../../test-support/waits.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 type DomNode = Protocol.DOM.Node;
 
@@ -64,7 +66,7 @@ async function nodeIn(side: Side, id: string): Promise<DomNode> {
 const drawnQuads = async () => {
   let paths: { path: unknown[] }[] | undefined;
   // Drawn once inspector-overlay.js is loaded.
-  for (let i = 0; i < 100 && !paths; i++) {
+  for (const start = Date.now(); !paths && Date.now() - start < WAIT_LIMIT;) {
     const calls = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
     paths = (calls.find(c => c[0] === 'drawHighlight')?.[1] as { paths?: { path: unknown[] }[] } | undefined)?.paths;
     if (!paths) await t.page.evaluate(() => new Promise(r => requestAnimationFrame(r)));
@@ -126,11 +128,11 @@ test('inspect mode picks the node under the mouse in an iframe, like Chrome', as
     await side.send('Overlay.setInspectMode', { mode: 'searchForNode', highlightConfig: {} });
     await t.page.mouse.move(point.x, point.y);
     await t.page.mouse.click(point.x, point.y);
-    let requested: Protocol.Overlay.InspectNodeRequestedEvent[] = [];
-    for (let i = 0; i < 40 && !requested.length; i++) {
-      await new Promise(r => setTimeout(r, 25));
-      requested = await side.events('Overlay.inspectNodeRequested');
-    }
+    const requested = await until(
+      () => side.events('Overlay.inspectNodeRequested'),
+      events => events.length > 0,
+      'Overlay.inspectNodeRequested'
+    );
     seen.push(...(await t.page.evaluate(() => String(Reflect.get(window, '__ovSeen')))).split(',').filter(Boolean));
     await side.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} });
     const backendNodeId = requested[0]?.backendNodeId;
@@ -170,11 +172,11 @@ test('inspect mode picks nodes in an iframe added after it started, like Chrome'
     );
     await t.page.mouse.move(point.x, point.y);
     await t.page.mouse.click(point.x, point.y);
-    let requested: Protocol.Overlay.InspectNodeRequestedEvent[] = [];
-    for (let i = 0; i < 40 && !requested.length; i++) {
-      await new Promise(r => setTimeout(r, 25));
-      requested = await side.events('Overlay.inspectNodeRequested');
-    }
+    const requested = await until(
+      () => side.events('Overlay.inspectNodeRequested'),
+      events => events.length > 0,
+      'Overlay.inspectNodeRequested'
+    );
     await side.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: {} });
     await t.page.evaluate(() => document.querySelector('iframe[data-late]')?.remove());
     const backendNodeId = requested[0]?.backendNodeId;

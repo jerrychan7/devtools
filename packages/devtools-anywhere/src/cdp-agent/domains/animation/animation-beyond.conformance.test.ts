@@ -4,7 +4,6 @@ import { openPage } from '../../../../test-support/conformance.ts';
 import {
   EVENTS,
   env,
-  sleep,
   until,
   fence,
   aFramePast,
@@ -203,12 +202,13 @@ describe('Animation, beyond getAnimations()', () => {
         add('ended', { duration: 100 });
         add('long', { duration: 1000, delay: 100, endDelay: 50 });
       });
-      await sleep(400);
       const state = (id: string) =>
         t.page.evaluate(n => {
           const animation = Reflect.get(window, n) as Animation;
           return [animation.playState, Math.round(Number(animation.currentTime))];
         }, `__${id}`);
+      await until(async () => (await side.events('Animation.animationStarted'))[1], 'both starts');
+      await t.page.evaluate(() => (Reflect.get(window, '__ended') as Animation).finished.then(() => undefined));
       // Chrome takes `currentTimes` as seconds (see above): only times past the end compare.
       await side.send('Animation.seekAnimations', { animations: ['1'], currentTimes: [1e6] });
       const ended = await state('ended');
@@ -217,9 +217,12 @@ describe('Animation, beyond getAnimations()', () => {
       // about 1 run in 20 under load): a frame's slack.
       const [playState, time] = await state('long');
       const long = [playState, aFramePast(Number(time), 1150, side === t.chrome)];
-      await t.page.evaluate(() => (Reflect.get(window, '__long') as Animation).pause());
       // Paused for good: one still pending pause takes the time of the frame it is paused in.
-      await sleep(100);
+      await t.page.evaluate(() => {
+        const animation = Reflect.get(window, '__long') as Animation;
+        animation.pause();
+        return animation.ready.then(() => undefined);
+      });
       await side.send('Animation.seekAnimations', { animations: ['2'], currentTimes: [1e6] });
       return { ended, long, paused: await state('long') };
     });
@@ -233,14 +236,23 @@ describe('Animation, beyond getAnimations()', () => {
         const div = document.body.appendChild(document.createElement('div'));
         Reflect.set(window, '__pending', div.animate({ opacity: [0, 1] }, 10000));
       });
-      // Sleeps, not fences: a fence's own animation moves the frame the reverse is taken in.
-      await sleep(200);
+      // No fence before the rate is taken: its own animation moves the frame the reverse is taken in.
+      await until(async () => (await side.events('Animation.animationStarted'))[0], 'the start');
+      // Far enough from its start to run back for a while.
+      await until(async () => {
+        const time = await t.page.evaluate(() => Number((Reflect.get(window, '__pending') as Animation).currentTime));
+        return time >= 200 ? time : undefined;
+      }, 'the animation to be 200ms in');
       await side.clear();
       // The rate is set while the reverse is pending, in the same frame as a rule (not guaranteed).
       await t.page.evaluate(() => (Reflect.get(window, '__pending') as Animation).updatePlaybackRate(-2));
       await side.send('Animation.setPlaybackRate', { playbackRate: 0.5 });
-      await sleep(300);
-      const reported = (await side.events('Animation.animationUpdated')).map(e => e.animation.playbackRate);
+      const updates = async () =>
+        (await side.events('Animation.animationUpdated')).filter(e => !e.animation.name.startsWith('fence'));
+      await until(async () => (await updates())[0], 'an update');
+      // Then the last of them: none is still to come after a fence.
+      await fence(t, side);
+      const reported = (await updates()).map(e => e.animation.playbackRate);
       await side.send('Animation.disable');
       const after = await t.page.evaluate(() => (Reflect.get(window, '__pending') as Animation).playbackRate);
       return { reported: reported.at(-1), after };
@@ -258,19 +270,83 @@ describe('Animation, beyond getAnimations()', () => {
       const id = (await until(async () => (await side.events('Animation.animationStarted'))[0], 'the start')).animation
         .id;
       await side.clear();
-      await t.page.evaluate(() => {
+      const moved = await t.page.evaluate(() => {
         const animation = Reflect.get(window, '__moved') as Animation;
-        animation.startTime = Number(animation.startTime) - 1000;
+        return Number((animation.startTime = Number(animation.startTime) - 1000));
       });
       await side.send('Animation.setTiming', { animationId: id, duration: 20000, delay: 0 });
       await fence(t, side);
-      return (await side.events('Animation.animationUpdated')).filter(e => !e.animation.name.startsWith('fence'))
-        .length;
+      return (await side.events('Animation.animationUpdated'))
+        .filter(e => !e.animation.name.startsWith('fence'))
+        .map(({ animation }) => ({
+          moved: Math.abs(animation.startTime - moved) < 1,
+          duration: animation.source?.duration,
+        }));
     });
-    // Only that the result matches Chrome's: the two changes may fall in different frames here, so
-    // this passes without the fix too. The test below puts them in one frame, on our side only.
-    assert.equal(chrome, 1);
-    assert.equal(ours, chrome);
+    // An update is sent 50ms after a change, with the changes made meanwhile in it: one for both, or,
+    // when setTiming came later than that, one for each. Either way the first has the page's change.
+    // The test below makes both in one frame.
+    const last = { moved: true, duration: 20000 };
+    for (const [name, updates] of Object.entries({ chrome, ours }))
+      assert.deepEqual(updates, updates.length === 1 ? [last] : [{ moved: true, duration: 10000 }, last], name);
+  });
+
+  test("the panel's new timing is reported with an update once the animation runs, as in Chrome", async () => {
+    const [chrome, ours] = await onEachSide(async (t, side) => {
+      await t.page.evaluate(() => {
+        const add = (id: string, duration: number) => {
+          const animation = document.body
+            .appendChild(document.createElement('div'))
+            .animate({ opacity: [0, 1] }, duration);
+          animation.id = id;
+          Reflect.set(window, `__${id}`, animation);
+        };
+        add('runs', 100000);
+        add('ended', 100);
+      });
+      const starts = await until(async () => {
+        const list = await side.events('Animation.animationStarted');
+        return list.length >= 2 ? list : undefined;
+      }, 'the starts');
+      const idOf = (name: string) => starts.find(e => e.animation.name === name)?.animation.id ?? '';
+      await t.page.evaluate(() => (Reflect.get(window, '__ended') as Animation).finished.then(() => undefined));
+      await fence(t, side);
+      await side.clear();
+      /** The timing in each update that follows `act`: a fence comes after them all. */
+      const updates = async (act: () => Promise<unknown>) => {
+        await act();
+        await fence(t, side);
+        const list = (await side.events('Animation.animationUpdated'))
+          .filter(e => !e.animation.name.startsWith('fence'))
+          .map(({ animation: a }) => [a.name, a.playState, a.source?.duration, a.source?.delay]);
+        await side.clear();
+        return list;
+      };
+      const time = (name: string, duration: number, delay: number) =>
+        side.send('Animation.setTiming', { animationId: idOf(name), duration, delay });
+      const pause = (paused: boolean) =>
+        side.send('Animation.setPaused', { animations: [idOf('runs')], paused }).then(() =>
+          // The pause or the play is taken by a later frame.
+          t.page.evaluate(() => (Reflect.get(window, '__runs') as Animation).ready.then(() => undefined))
+        );
+      return {
+        running: await updates(() => time('runs', 200000, 10)),
+        same: await updates(() => time('runs', 200000, 10)),
+        finished: await updates(() => time('ended', 50, 0)),
+        pause: await updates(() => pause(true)),
+        paused: await updates(() => time('runs', 300000, 0)),
+        played: await updates(() => pause(false)),
+      };
+    });
+    assert.deepEqual(chrome, {
+      running: [['runs', 'running', 200000, 10]],
+      same: [],
+      finished: [['ended', 'finished', 50, 0]],
+      pause: [],
+      paused: [],
+      played: [['runs', 'running', 300000, 0]],
+    });
+    assert.deepEqual(ours, chrome);
   });
 
   test("the page's change to a start time in the panel's frame is reported (ours, one frame)", async () => {
@@ -278,7 +354,7 @@ describe('Animation, beyond getAnimations()', () => {
     const t = await openPage(env, [...EVENTS]);
     try {
       await t.ours.send('Animation.enable');
-      const updates = await t.page.evaluate(async () => {
+      const moved = await t.page.evaluate(async () => {
         const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
         const div = document.body.appendChild(document.createElement('div'));
         const animation = div.animate({ opacity: [0, 1] }, 10000);
@@ -288,13 +364,20 @@ describe('Animation, beyond getAnimations()', () => {
         const started = window.__ours.find(e => e.method === 'Animation.animationStarted');
         const id = String(Object(Object(started?.params).animation).id);
         window.__ours.length = 0;
-        animation.startTime = Number(animation.startTime) - 1000;
+        const moved = Number(animation.startTime) - 1000;
+        animation.startTime = moved;
         await window.__session.call('Animation.setTiming', { animationId: id, duration: 20000, delay: 0 });
-        await frame();
-        await frame();
-        return window.__ours.filter(e => e.method === 'Animation.animationUpdated').length;
+        return moved;
       });
-      assert.equal(updates, 1);
+      await fence(t, t.ours);
+      const updates = (await t.ours.events('Animation.animationUpdated'))
+        .filter(e => !e.animation.name.startsWith('fence'))
+        .map(({ animation: a }) => ({
+          moved: Math.abs(a.startTime - moved) < 1,
+          duration: a.source?.duration,
+        }));
+      // One update for both changes, as Chrome's of those less than 50ms apart.
+      assert.deepEqual(updates, [{ moved: true, duration: 20000 }]);
     } finally {
       await t.page.close();
     }
@@ -370,12 +453,13 @@ describe('Animation, beyond getAnimations()', () => {
     assert.ok(env);
     const t = await openPage(env, [...EVENTS]);
     try {
-      const result = await t.page.evaluate(async () => {
+      await t.page.evaluate(async () => {
         const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
         const call = (method: string, params = {}) => window.__session.call(method, params);
         await call('Animation.enable');
         const div = document.body.appendChild(document.createElement('div'));
         const animation = div.animate({ opacity: [0, 1] }, 100000);
+        Reflect.set(window, '__left', animation);
         await frame();
         await frame();
         await call('Animation.setPlaybackRate', { playbackRate: 0.5 });
@@ -386,14 +470,18 @@ describe('Animation, beyond getAnimations()', () => {
         void call('Animation.disable');
         void call('Animation.enable');
         window.__ours.length = 0;
-        for (let i = 0; i < 5; i++) await frame();
-        const kinds = window.__ours
-          .map(e => e.method)
-          .filter(m => m === 'Animation.animationStarted' || m === 'Animation.animationUpdated');
-        await call('Animation.disable');
-        return { rate: animation.playbackRate, kinds };
+        await animation.ready;
       });
-      assert.deepEqual(result, { rate: 1, kinds: ['Animation.animationStarted'] });
+      await fence(t, t.ours);
+      const count = async (method: 'Animation.animationStarted' | 'Animation.animationUpdated') =>
+        (await t.ours.events(method)).filter(e => !e.animation.name.startsWith('fence')).length;
+      const kinds = {
+        started: await count('Animation.animationStarted'),
+        updated: await count('Animation.animationUpdated'),
+      };
+      await t.ours.send('Animation.disable');
+      const rate = await t.page.evaluate(() => (Reflect.get(window, '__left') as Animation).playbackRate);
+      assert.deepEqual({ rate, ...kinds }, { rate: 1, started: 1, updated: 0 });
     } finally {
       await t.page.close();
     }
@@ -406,12 +494,13 @@ describe('Animation, beyond getAnimations()', () => {
     assert.ok(env);
     const t = await openPage(env, [...EVENTS]);
     try {
-      const result = await t.page.evaluate(async () => {
+      await t.page.evaluate(async () => {
         const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
         const call = (method: string, params = {}) => window.__session.call(method, params);
         await call('Animation.enable');
         const div = document.body.appendChild(document.createElement('div'));
         const animation = div.animate({ opacity: [0, 1] }, 100000);
+        Reflect.set(window, '__left', animation);
         await frame();
         await frame();
         await call('Animation.setPlaybackRate', { playbackRate: 0.25 });
@@ -421,14 +510,15 @@ describe('Animation, beyond getAnimations()', () => {
         void call('Animation.disable');
         void call('Animation.enable');
         window.__ours.length = 0;
-        for (let i = 0; i < 5; i++) await frame();
-        const updated = window.__ours
-          .filter(e => e.method === 'Animation.animationUpdated')
-          .map(e => Number(Object(Object(e.params).animation).playbackRate));
-        await call('Animation.disable');
-        return { rate: animation.playbackRate, updated };
+        await animation.ready;
       });
-      assert.deepEqual(result, { rate: 2, updated: [2] });
+      await fence(t, t.ours);
+      const updated = (await t.ours.events('Animation.animationUpdated'))
+        .filter(e => !e.animation.name.startsWith('fence'))
+        .map(e => e.animation.playbackRate);
+      await t.ours.send('Animation.disable');
+      const rate = await t.page.evaluate(() => (Reflect.get(window, '__left') as Animation).playbackRate);
+      assert.deepEqual({ rate, updated }, { rate: 2, updated: [2] });
     } finally {
       await t.page.close();
     }

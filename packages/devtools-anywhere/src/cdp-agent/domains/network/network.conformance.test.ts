@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, EventName, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -38,11 +39,7 @@ async function request(expression: string, marker: string, finalEvent: EventName
     const final: { requestId: string }[] = await side.events(finalEvent);
     return final.some(e => e.requestId === sent.requestId);
   };
-  const start = Date.now();
-  while (!((await settled(t.ours)) && (await settled(t.chrome)))) {
-    if (Date.now() - start > 5000) throw new Error(`timed out waiting for ${finalEvent} of ${marker}`);
-    await new Promise(r => setTimeout(r, 20));
-  }
+  await until(async () => (await settled(t.ours)) && (await settled(t.chrome)), `${finalEvent} of ${marker}`);
   const pick = async (side: Side) => {
     const sent = (await side.events('Network.requestWillBeSent')).find(e => e.request.url.includes(marker));
     assert.ok(sent, `no request to ${marker}`);

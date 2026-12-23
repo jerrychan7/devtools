@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import type { Env } from '../../../../../../tests/support/browser.ts';
 import { launchOopif } from '../../../../test-support/oopif/oopif.ts';
 import { chromeSide, get, type MergedSide, oursSide } from '../../../../test-support/oopif/merged-sides.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let ours: MergedSide | undefined;
@@ -62,7 +63,7 @@ async function childObject(side: MergedSide): Promise<string> {
 
 /** Waits for an event matching `match`, from `since` on. */
 async function waitFor(side: MergedSide, since: number, match: (e: { method: string; params: object }) => boolean) {
-  for (let i = 0; i < 50; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     const found = (await side.events()).slice(since).find(match);
     if (found) return found;
     await new Promise(r => setTimeout(r, 100));

@@ -107,7 +107,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 跨源样式表
 
 - **Chrome**：拿得到每张样式表的原文，也能编辑。
-- **devtools-anywhere**：需要 CORS；只读。没有 CORS 时 `CSS.getStyleSheetText` 报错，也不显示规则。
+- **devtools-anywhere**：需要 CORS；只读。没有 CORS 时 `CSS.getStyleSheetText` 报错，也不显示规则；文件没能加载的样式表，报告时 `loadingFailed` 仍为 false，因为页面得不到读不了它的原因。
 
 <a id="style-sheet-text"></a>
 
@@ -140,7 +140,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 强制 `:hover`、`:focus` 等
 
 - **Chrome**：在所有样式表里强制状态。
-- **devtools-anywhere**：不覆盖 `@import` 和 `adoptedStyleSheets` 的样式表。被强制的元素带有属性 `data-devtools-anywhere-force`，客户端看不到它，但指名它的查询能找到：`DOM.querySelector`、`DOM.querySelectorAll`，以及用选择器（如 `[data-devtools-anywhere-force]`）或 XPath 表达式（如 `//*[@data-devtools-anywhere-force]`）的 `DOM.performSearch`。devtools-anywhere 的样式表隐藏在文档或 shadow root 里时，页面在探针取得访问器之后才包装的 `adoptedStyleSheets` 访问器 wrapper，对该树的读取和赋值不再被调用；在探针之前包装的仍会被调用（见[页面的 wrapper](#emulated-media)）。
+- **devtools-anywhere**：不覆盖 `@import` 和 `adoptedStyleSheets` 的样式表。被强制的元素带有属性 `data-devtools-anywhere-force`，页面的 MutationObserver 收不到它的记录（[探针没有 hook 到的](#forced-colors)除外），客户端也看不到它，但指名它的查询能找到：`DOM.querySelector`、`DOM.querySelectorAll`，以及用选择器（如 `[data-devtools-anywhere-force]`）或 XPath 表达式（如 `//*[@data-devtools-anywhere-force]`）的 `DOM.performSearch`。devtools-anywhere 的样式表隐藏在文档或 shadow root 里时，页面在探针取得访问器之后才包装的 `adoptedStyleSheets` 访问器 wrapper，对该树的读取和赋值不再被调用；在探针之前包装的仍会被调用（见[页面的 wrapper](#emulated-media)）。
 
 <a id="animations"></a>
 
@@ -152,6 +152,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **调速期间开始的动画**：开始时间与 Chrome 有偏差，因为 Chrome 是把文档时间线放慢。
 - **pending 的动画**：一直 pending 的动画（时间线不活动）在 `disable` 后保留面板设的速率。
 - **已结束的动画**：`getAnimations()` 之外已结束的动画若不是通过 `play()` 重新开始，则看不到。
+- **更新事件**（`animationUpdated`）：报告的改动与 Chrome 159 相同，也在 50ms 后发出，但有几处例外：样式改了已结束动画的时间参数或关键帧，要等它再次运行才看得到；开始时间在一帧之内改了又改回去，不会报告；CSS 动画非常多时，其关键帧的改动（`@keyframes`、`animation-timing-function`）可能晚几帧才看到，因为每帧只比较半毫秒内比得完的那些；关键帧数量改变只报告一次，Chrome 则在动画运行期间每 50ms 重复一次。
 - **文档范围**：只覆盖页面自己和同源 frame 的文档。
 - **shadow 树**：shadow 树里的动画也会列出（包括声明式的、宿主后插入的、iframe 里的），但拿不到 closed 声明式 shadow root 里的（页面拿不到它的引用），也拿不到 UA shadow 树里的（如 `input::placeholder` 的）。
 - **`::backdrop`**：Chrome 指向伪元素本身。这里 `::backdrop` 的动画指向它的 `<dialog>`，即 Elements 面板能显示的节点（还没有 `::backdrop` 节点：见[路线图](roadmap.zh-CN.md#其他能在页面里补上的功能)）。
@@ -255,7 +256,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 跨域 iframe
 
 - **Chrome**：跨站（cross-site）的 iframe 在进程外，作为子 target 调试。
-- **devtools-anywhere**：需要 iframe 页面也加载探针，并且双方都配了[源名单](usage.zh-CN.md#跨域-iframe)，否则只显示为元素。要等 iframe 的探针运行后才连上：它的文档本身的请求报在它自己的会话里，而不是父页面的；导航后按 URL 设置的断点不会重新设上。导航后没有重新连接的页面，最多 10 秒后断开。
+- **devtools-anywhere**：需要 iframe 页面也加载探针，并且双方都配了[源名单](usage.zh-CN.md#跨域-iframe)，否则只显示为元素。要等 iframe 的探针运行后才连上：它的文档本身的请求报在它自己的会话里，而不是父页面的；导航后按 URL 设置的断点不会重新设上。导航后没有重新连接的页面，最多 10 秒后断开；只要探针在这段时间内（load 后则是 2 秒内）运行，不论 agent 的其余部分加载多久，target 都会保留，除非加载失败。
 - **原因**：页面拿不到跨域 iframe 的文档。
 - **与 Chrome 相同**：跨域 iframe 里的 `DOM.scrollIntoViewIfNeeded` 会继续滚动父页面。
 - **`DOM.scrollIntoViewIfNeeded`**：父页面在应答之后异步滚动。
@@ -314,7 +315,8 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **Chrome**：传输渲染好的页面画面。
 - **devtools-anywhere**：由 [snapDOM](https://github.com/zumerlab/snapdom) 从 DOM 重绘：canvas、视频、跨源图片可能缺失；每秒最多约 2 帧。输入以 `isTrusted: false` 的事件回放。
 - **enter 与 leave 事件**：回放的鼠标输入在经过的每个文档里都派发 `mouseenter`、`mouseleave`、`pointerenter`、`pointerleave`；Chrome 只在节点上加过这类监听器的文档里派发（加在 window 上的不算）。原因：页面看不到用 `addEventListener` 添加的监听器。
-- **鼠标不动时页面变化后的悬停**：与 Chrome 159 一样，页面在鼠标下变化（排版、移除、滚动）后，按鼠标的上一点重新取悬停，只派发边界事件。页面看不到排版，所以在会引起排版的变化之后重新取：悬停所在文档及其影子树的 DOM、属性和文本变化（closed 的声明式影子树页面拿不到，除非悬停就在其中）、加载、字体、滚动、视口尺寸变化、过渡与动画的开始和结束，动画进行时每帧都取。因此它也跟随 Chrome 要到下一次排版或鼠标移动才处理的变化：只改样式（`pointer-events`、`visibility`），以及 Chrome 不在主线程上跑的 transform、opacity 动画。在重新取悬停的那一帧里，它可能排在变化之前就排队的页面 animation frame 回调之后，Chrome 的排在所有回调之前；滚动后，它排在页面在 window 上捕获阶段的 scroll 监听器、以及在 document 上先于 agent 添加的捕获监听器之后，Chrome 的在 scroll 事件之前。原因：页面看不到自己的排版和一帧里的各个步骤，它的代码只能按排队的先后插在其前或其间运行。
+- **拖放**：来自 DevTools 的鼠标输入在选中的文本上按下再拖动时，始终是普通拖动，页面照常收到移动和松开；Chrome 在按下后停留片刻再移动时会开始原生拖放，并取消指针（`pointercancel`）。原因：脚本派发的事件启动不了浏览器自己的拖放。
+- **鼠标不动时页面变化后的悬停**：与 Chrome 159 一样，页面在鼠标下变化（排版、移除、滚动）后，按鼠标的上一点重新取悬停，只派发边界事件。页面看不到排版，所以在会引起排版的变化之后重新取：悬停所在文档及其影子树的 DOM、属性和文本变化（closed 的声明式影子树页面拿不到，除非悬停就在其中）、加载、字体、滚动、视口尺寸变化、过渡与动画的开始和结束，动画进行时每帧都取。因此它也跟随 Chrome 要到下一次排版或鼠标移动才处理的变化：只改样式（`pointer-events`、`visibility`），以及 Chrome 不在主线程上跑的 transform、opacity 动画。在重新取悬停的那一帧里，它可能排在变化之前就排队的页面 animation frame 回调之后，Chrome 的排在所有回调之前；滚动后，它排在页面在 window 上捕获阶段的 scroll 监听器、以及在 document 上先于 agent 添加的捕获监听器之后，Chrome 的在 scroll 事件之前。原因：页面看不到自己的排版和一帧里的各个步骤，它的代码只能按排队的先后插在其前或其间运行。鼠标已在视口外、没有任何悬停时，页面变化后又在视口外按下或松开，Chrome 会多派发一次离开事件，这里不会：只监听悬停所在文档的变化。
 
 <a id="screenshots"></a>
 
@@ -374,7 +376,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **CPU 限速**（`Emulation.setCPUThrottlingRate` 大于 1）：做不到，返回错误。原因：Chrome 直接放慢页面脚本的执行；页面无法放慢或抢占自己的脚本。
 - **绘制闪烁、图层边框、广告高亮**（`Overlay.setShowPaintRects`、`setShowDebugBorders`、`setShowAdHighlights`）：做不到，开启时返回错误，关闭时返回成功。原因：这些由 Chrome 的合成器绘制，依据的是只有浏览器知道的信息：哪些区域重绘了、合成图层、广告标记认定的帧。
 - **滚动性能问题**（`Overlay.setShowScrollBottleneckRects`）：Chrome 159 开启合成器的五类调试矩形；其中来自页面的两类照 Chrome 的样子画出：阻塞（非 passive）的 `wheel`/`mousewheel` 监听区域，绿色；阻塞的 `touchstart`/`touchmove` 监听（`NONE`）和 CSS `touch-action` 形成的 touch action 区域，黄色，标签写允许的 touch action。另外三类不画：在主线程上滚动的滚动容器、主线程滚动命中测试区域、引起光栅化的滚动容器，由合成器按图层判定（实测 Chrome 159 对普通滚动容器一个都不画）。画出的区域取元素报告的盒（`getClientRects()`，变换过的元素取外接矩形），不是合成器按绘制图层算的命中测试区域，两者不同处会有出入；touch-action 会与祖先的取交集，但不像 Blink 那样在滚动容器处重置。只知道探针看见添加的监听器和 on* 处理函数：经别的 realm 原生 `addEventListener` 添加的不画，封闭的声明式 shadow root 和跨域 iframe 里的元素也不画。区域在滚动、窗口尺寸变化、顶层文档变动后重取，其余每 500 ms 重取一次，Chrome 则每帧重取。原因：哪些在主线程上滚动、命中测试区域，只有合成器知道。
-- **布局偏移区域**（`Overlay.setShowLayoutShiftRegions`）：闪烁的区域取浏览器在 `layout-shift` 条目里报告的偏移节点，至多 5 个，Chrome 的覆盖全部偏移节点；没有 `layout-shift` 条目的浏览器（Firefox、Safari）开启时返回错误。原因：页面只能从这些条目得知布局偏移。
+- **布局偏移区域**（`Overlay.setShowLayoutShiftRegions`）：闪烁的区域取浏览器在 `layout-shift` 条目里报告的偏移节点，至多 5 个，Chrome 的覆盖全部偏移节点；没有 `layout-shift` 条目的浏览器（Firefox、Safari）开启时返回错误；页面繁忙时闪框可能比 Chrome 晚几帧出现。原因：页面只能从这些条目得知布局偏移，而这些条目在该帧之后由单独的任务送来。
 - **帧渲染统计**（`Overlay.setShowFPSCounter`）：只显示帧率和帧图，没有 GPU 光栅化状态和 GPU 内存；帧取页面的动画帧，每次回调算已呈现，每错过一个刷新间隔算丢弃，所以空闲页面在这里读数接近刷新率，Chrome 接近 0，也分不出部分呈现的帧。原因：合成器的帧、GPU 状态和内存只有浏览器知道。
 - 页面做不到的命令一律返回错误「Not supported in the page: <原因>」；能做但还没做的见[路线图](roadmap.zh-CN.md)。
 
@@ -414,13 +416,14 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **调色板**：与 Chrome 一样，按页面的 `prefers-color-scheme` 取深色调色板（黑底白字）或浅色调色板（白底黑字）：与强制颜色一同模拟的那个，否则取浏览器自己的；两者任一变化时调色板跟着变。Chrome 还按元素使用的 `color-scheme` 取选中文字的颜色（`Highlight`）：在 `color-scheme: dark` 下，深色调色板里是 `rgba(26, 235, 255, 0.8)`，浅色里是 `rgba(55, 0, 110, 0.8)`。这里选中文字总是 Chrome 在浅色 `color-scheme` 下给的颜色，即 `rgba(0, 230, 255, 0.8)` 和 `rgba(5, 0, 73, 0.8)`。
 - **优先级**：Chrome 的强制颜色替换页面的颜色，无论特异性如何，包括 `!important` 声明和内联的 `!important` 声明。这里调色板的规则也带 `!important`，但特异性低，所以特异性更高的 `!important` 声明，以及内联的 `!important` 声明，保留自己的颜色。
 - **表单控件**：Chrome 由系统主题绘制它们，边框、宽度和强调色（复选框、单选框和滑块的勾选与填充）都来自系统。这里只改颜色：边框保留浏览器的宽度和样式，强调色是浏览器自己的。
-- **时机**：元素被加入页面时标记，模拟开始时已在页面里的元素在开始时标记。之后对它的渐变、背景或 `forced-color-adjust` 的改变（改 class、悬停样式，或父元素的 `forced-color-adjust` 被子元素继承），不会被看到；把元素移到另一个父元素下，或改分配到另一个 slot（改它的 `slot` 属性，或改宿主 shadow 树里的 slot），也不会被看到：它保留原来的标记，所以 `forced-color-adjust: preserve-parent-color` 的元素保留的是标记时所在的父元素或 slot 给它的结果。页面自己的 MutationObserver 若以添加元素来应答这些标记（比如每看到一次属性变化就添加一个），不会像在 Chrome 下那样保持静止，因为 Chrome 不写入任何这类页面能应答的东西。若它在标记的同一回合里应答（在观察者回调里、在微任务里，或在回合结束之前运行的任务里：回合由模拟在标记之后排入的一个零延迟定时器结束，不看任务是谁排入的；实测零延迟定时器、`MessageChannel` 消息和 `scheduler.postTask()` 回调都在它之前运行），该文档的扫描会把这些元素延后若干帧再标记：第一个延后的批次等 2 帧，之后每开一个新批次加倍，最多 64 帧（60 Hz 下约一秒）。批次等待期间到来的应答并入同一批，不延长等待。页面在标记的回合之外自己添加元素时，等待重新从 2 帧开始。这样的页面两秒内只添加几个元素（微任务和上述三种任务实测都是 6 个），元素在被标记之前显示自己的背景和渐变。强制颜色结束时这些等待被丢弃：下一次模拟从 2 帧重新开始。若它更晚才应答（在帧回调里，或带延迟的定时器里），这个应答与页面自己的添加无法区分，会立即标记：页面按它自己的节奏继续添加（60 Hz 下两秒内实测：帧回调应答 120 个，即每帧一个；50 ms 定时器应答 37 个）。页面自己添加的元素在加入的那一帧标记，除非它碰巧落在某次标记的同一回合里，比如分多个微任务或多个零延迟定时器加入的一批元素里靠后的部分：这些元素晚两帧标记（实测：一次调用加入 2000 个、连续 20 帧每帧 100 个、每帧一个持续三秒，都在加入的那一帧标记；分 20 个微任务或 20 个零延迟定时器加入 2000 个，2 帧之内标记完；这些方式接连进行时也在 2 帧之内）。等待按文档分别记：一个应答标记的 iframe 不会拖住页面的元素，页面也不会拖住 iframe 的。后台标签页里没有帧，等待靠定时器进行，而 Chrome 在后台会放慢定时器。
+- **时机**：元素被加入页面时标记，模拟开始时已在页面里的元素在开始时标记。之后对它的渐变、背景或 `forced-color-adjust` 的改变（改 class、悬停样式，或父元素的 `forced-color-adjust` 被子元素继承），不会被看到；把元素移到另一个父元素下，或改分配到另一个 slot（改它的 `slot` 属性，或改宿主 shadow 树里的 slot），也不会被看到：它保留原来的标记，所以 `forced-color-adjust: preserve-parent-color` 的元素保留的是标记时所在的父元素或 slot 给它的结果。页面自己添加的元素在加入的那一帧标记，偶尔晚一两帧：页面若连续 64 次添加元素、每次距上次标记都不到两帧，或者这期间写下的标记超过 1024 个，接下来的元素会先搁置一帧、再两帧，依次加倍，以判断页面是不是在应答标记（见下面的「页面的 MutationObserver」）；搁置满一帧之后页面仍在添加，说明是它自己要加的，全部立即标记，计数重新开始（实测：一次调用加入 2000 个，都在加入的那一帧标记；分 20 个或 2000 个微任务、20 个零延迟定时器加入 2000 个，连续 8 帧每帧 2000 个，连续 30 帧每帧 100 个，每帧一个持续五秒，都在一帧之内；CPU 减速 4 倍时相同）。
+- **页面的 MutationObserver**：收不到这些标记的记录，回调和 `takeRecords()` 都是如此；没有其他记录时回调不会被调用，所以页面不会应答标记。记录按属性名认出，因此页面自己写这个属性时也收不到记录。构造器没有被探针 hook 的观察器仍能看到标记：探针运行之前创建的、自己没有探针的同源 iframe 在其 load 事件之前创建的，以及用刚加入的 iframe 的 `MutationObserver` 创建的（其窗口被 hook 之后，这样的观察器用 `takeRecords()` 也取不到标记）。页面通过这样的观察器以添加元素来应答标记时不会卡死：应答满 64 次或标记超过 1024 个之后，它添加的元素先搁置一帧，再两帧，依次加倍，最多 64 帧（60 Hz 下约一秒）；从连续第三次搁置起，每次只标记约 1024 个（实测：在回调、微任务、零延迟定时器、消息、`scheduler.postTask()` 或帧回调里应答，两秒内约添加 70 个）。元素在被标记之前显示自己的背景和渐变。用超过两帧的定时器应答的页面按它自己的节奏继续（50 ms 定时器，两秒 39 个）。对每个标记应答多个元素的页面仍会增长，只是更慢：每个标记应答两个时，八秒内添加约 27000 个，两帧之间最长停顿一秒。计数按文档分别记，强制颜色结束时丢弃。后台标签页里没有帧，搁置靠定时器进行，而 Chrome 在后台会放慢定时器。
 - **伪元素**：`::before` 和 `::after` 的文字、边框和阴影取调色板的颜色，阴影去掉，背景透明：它覆盖的内容会透出来，而 Chrome 会把它的画布色盖在上面。它们上面的渐变不会被去掉。
 - **衬底**：文字画在绘制过的边框或半透明背景之上时，Chrome 在文字后面画一块衬底，改变了文字下面的像素；这里不改变它们。
 - **计算值**：对大多数元素，`getComputedStyle()` 把 `text-decoration-color` 和 `column-rule-color` 报成调色板的颜色，而 Chrome 保留页面的颜色；`color-scheme` 报成页面的值，而 Chrome 计算为 `light dark`。根元素和 `<body>` 的 `background-color` 读到的是画布色（深色调色板为 `rgb(0, 0, 0)`，浅色为 `rgb(255, 255, 255)`），而 Chrome 保留页面的值、把画布色画在它后面；其他元素的背景读数与 Chrome 一致，即按页面给的不透明度取画布色（深色调色板下，不透明的为 `rgb(0, 0, 0)`，50% 的为 `rgba(0, 0, 0, 0.5)`），只有半透明背景不透明度的取整和低于 2.5% 的背景（见上）不同。透明背景保留页面的值 `rgba(0, 0, 0, 0)`，而在浅色调色板下 Chrome 读作 `rgba(255, 255, 255, 0)`。
 - **保留颜色的元素**：`forced-color-adjust: none` 的元素若从父元素取颜色（自己没有设 `color`，或 `background-color: inherit`），得到的是父元素强制之后的颜色（调色板的颜色），而 Chrome 给它页面给父元素的颜色。`forced-color-adjust: preserve-parent-color` 沿扁平树读取（取元素被分配到的 slot），闭合的 shadow root 除外：其 slot 不向页面暴露（`assignedSlot` 为 null），被分配进去的元素按其 DOM 父元素的子元素处理。
 - **查询**：指名该标记的查询能找到被标记的元素，尽管客户端看不到这个属性：`DOM.querySelector`、`DOM.querySelectorAll`，以及用选择器（如 `[data-devtools-anywhere-forced-colors]`）或 XPath 表达式（如 `//*[@data-devtools-anywhere-forced-colors]`）的 `DOM.performSearch`。按文本的搜索不会匹配它。
-- **页面自己看到的**：页面的脚本和 MutationObserver 能看到这些标记，它的 `outerHTML` 也含有这些标记；只有 devtools-anywhere 的客户端看到的是页面写入的原样。
+- **页面自己看到的**：页面的脚本读取时能看到这些标记（`getAttribute()`、选择器、`outerHTML`），但它的 MutationObserver 收不到标记的记录（见上）；devtools-anywhere 的客户端看到的是页面写入的原样。
 - **框架**：调色板覆盖同源 iframe，以及 devtools-anywhere 知道的 shadow root（其中闭合的，只包括探针记录下的）；跨域 iframe 的文档够不着。
 
 <a id="safe-area-insets"></a>

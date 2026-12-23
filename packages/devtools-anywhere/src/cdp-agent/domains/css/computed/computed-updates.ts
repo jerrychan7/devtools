@@ -1,4 +1,5 @@
 import type { Protocol } from 'devtools-protocol';
+import { newObserver } from '../../../core/natives';
 import { documentOf, isElement, realmOf } from '../../../core/realm';
 import { type Inspectable, type NodeRegistry, PseudoElement, isOwn } from '../../../core/nodes/nodes';
 import { CdpError } from '../../../core/session';
@@ -97,7 +98,8 @@ export class ComputedStyleUpdates {
       this.timer = null;
       return;
     }
-    this.observer ??= new MutationObserver(records => {
+    // The browser's own constructor: the agent's marks, of which the page's gives no records, change styles too.
+    this.observer ??= newObserver(records => {
       // A shadow root may have come with the new elements: observe it too.
       if (records.some(r => r.addedNodes.length)) this.observe();
       this.check();

@@ -73,12 +73,13 @@ type Listener<T> = (value: T) => void;
 /**
  * How long, in ms, a cross-origin iframe's target outlives its link while the element is still
  * there: for the iframe's next document (a reload, a navigation) to link again and carry the
- * target on, as Chrome keeps the target across the iframe's navigations.
+ * target on, as Chrome keeps the target across the iframe's navigations. Only till that document's
+ * probe says its agent is coming ({@link ChildTargets.expect}): then for as long as it takes.
  */
 export const RELINK_TIMEOUT = 10_000;
 /**
- * How long, in ms, once the iframe's next document has loaded: one with the probe has said hello
- * by then, and one without it (or not trusting this page) never will.
+ * How long, in ms, once the iframe's next document has loaded: one with the probe has said its
+ * agent is coming, or hello, by then, and one without it (or not trusting this page) never will.
  */
 export const RELINK_AFTER_LOAD = 2000;
 
@@ -176,7 +177,9 @@ export class ChildTargets {
   readonly #children = new Set<ChildLink>();
   readonly #listeners = new Set<(link: ChildLink, previous: ChildLink | undefined) => void>();
   /** The last links of targets kept for the iframe's next document, by frame id, with what stops waiting. */
-  readonly #between = new Map<string, { link: ChildLink; stop: () => void }>();
+  readonly #between = new Map<string, { link: ChildLink; wait: (ms?: number) => void; stop: () => void }>();
+  /** The documents whose agent is coming ({@link expect}), by their iframe's element. */
+  readonly #expected = new Map<Element, { id: number; loaded: boolean }>();
   readonly #goneListeners = new Set<Listener<ChildLink>>();
   #parent: ParentLink | undefined;
   /** Whether the link to the parent merges this page's agent into the parent's (merged-frames.ts). */
@@ -216,6 +219,7 @@ export class ChildTargets {
     const previous = this.#between.get(link.frameId);
     previous?.stop();
     this.#between.delete(link.frameId);
+    this.#expected.delete(link.owner);
     this.#children.add(link);
     link.onClose(() => this.#closed(link));
     this.#listeners.forEach(listener => listener(link, previous?.link));
@@ -223,23 +227,63 @@ export class ChildTargets {
 
   /**
    * A link closed: its target ends at once when its element is gone, and is kept a while
-   * otherwise ({@link RELINK_TIMEOUT}), for the iframe's next document.
+   * otherwise ({@link RELINK_TIMEOUT}), for the iframe's next document; with no limit while that one's
+   * agent is coming ({@link expect}).
    */
   #closed(link: ChildLink): void {
     this.#children.delete(link);
     const { owner, frameId } = link;
-    if (!owner.isConnected) return this.#gone(link);
-    let timer = setTimeout(() => this.end(owner), RELINK_TIMEOUT);
-    const onLoad = () => {
+    if (!owner.isConnected) {
+      this.#expected.delete(owner);
+      return this.#gone(link);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    /** Ends the target in `ms`, or not by itself when undefined. */
+    const wait = (ms?: number) => {
       clearTimeout(timer);
-      timer = setTimeout(() => this.end(owner), RELINK_AFTER_LOAD);
+      if (ms !== undefined) timer = setTimeout(() => this.end(owner), ms);
     };
+    const onLoad = () => {
+      // The expected document's own load. Another is another document's, the expected one gone without
+      // a word (its process, say).
+      const expected = this.#expected.get(owner);
+      if (expected && !expected.loaded) return void (expected.loaded = true);
+      this.#expected.delete(owner);
+      wait(RELINK_AFTER_LOAD);
+    };
+    if (!this.#expected.has(owner)) wait(RELINK_TIMEOUT);
     owner.addEventListener('load', onLoad);
     const stop = () => {
       clearTimeout(timer);
       owner.removeEventListener('load', onLoad);
     };
-    this.#between.set(frameId, { link, stop });
+    this.#between.set(frameId, { link, wait, stop });
+  }
+
+  /**
+   * Document `id` of a target's iframe says that its agent is coming: once the last document's link
+   * is closed, which may be heard later, the target is kept until that agent links, however long its
+   * script takes. That ends with {@link unexpect}, {@link end} or another document's load.
+   */
+  expect(owner: Element, id: number): void {
+    this.#expected.set(owner, { id, loaded: false });
+    this.#betweenOf(owner)?.wait();
+  }
+
+  /**
+   * The agent of document `id` is not coming, unless it has linked already: the document has gone, the
+   * next one having the same time to link as after a link; or, `loaded`, it stays without an agent.
+   * Nothing if another document is expected since.
+   */
+  unexpect(owner: Element, id: number, loaded: boolean): void {
+    if (this.#expected.get(owner)?.id !== id) return;
+    this.#expected.delete(owner);
+    this.#betweenOf(owner)?.wait(loaded ? RELINK_AFTER_LOAD : RELINK_TIMEOUT);
+  }
+
+  #betweenOf(owner: Element) {
+    for (const between of this.#between.values()) if (between.link.owner === owner) return between;
+    return undefined;
   }
 
   #gone(link: ChildLink): void {
@@ -252,6 +296,7 @@ export class ChildTargets {
    * origin and is a frame of this page again.
    */
   end(owner: Element): void {
+    this.#expected.delete(owner);
     // A link still open is done with too: its document is gone, or going.
     for (const link of this.#children) if (link.owner === owner) link.close();
     for (const [frameId, { link, stop }] of this.#between) {

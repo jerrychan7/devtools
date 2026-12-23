@@ -16,6 +16,7 @@ import {
   type Side,
 } from '../../../../test-support/oopif/oopif-sides.ts';
 import { fixtureUrl, launchOopif, OopifPage } from '../../../../test-support/oopif/oopif.ts';
+import { WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 
@@ -42,6 +43,9 @@ async function open(query: Record<string, string>, file = 'frames/child-windows.
   return OopifPage.open(env, url.href);
 }
 
+/** Two frames drawn: Chrome updates what an embed shows as it updates the layout. */
+const DRAWN = 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))';
+
 /** The value of `expression` in the page's main frame. */
 async function value(page: OopifPage, expression: string, sessionId = page.sessionId): Promise<unknown> {
   const { result, exceptionDetails } = await page.cdp.send(
@@ -55,12 +59,12 @@ async function value(page: OopifPage, expression: string, sessionId = page.sessi
 
 /** Waits until the page has heard `count` hellos and things have settled, and returns them. */
 async function hellos(page: OopifPage, count: number): Promise<Hello[]> {
-  const start = Date.now();
-  while (Number(await value(page, 'hellos.length')) < count) {
-    if (Date.now() - start > 10_000) throw new Error(`fewer than ${count} hellos`);
-    await new Promise(r => setTimeout(r, 50));
-  }
-  await page.cdp.settle(500);
+  await until(
+    async () => Number(await value(page, 'hellos.length')),
+    heard => heard >= count,
+    `${count} hellos`
+  );
+  await page.settle();
   return (await value(page, 'hellos')) as Hello[];
 }
 
@@ -107,7 +111,7 @@ test('chrome: a cross-origin <embed> of a page is a child target, as a cross-ori
   const page = await OopifPage.open(env, linkedUrl(env, { owner: 'embed' }));
   try {
     await page.child('frame-link-child');
-    await page.cdp.settle();
+    await page.settle();
     const root = page.sessionId;
     const log = page.cdp.log.filter(e => e.sessionId === root);
     const attachedAt = log.findIndex(e => e.method === 'Target.attachedToTarget');
@@ -141,17 +145,19 @@ test('chrome: a cross-origin <embed> of a page is a child target, as a cross-ori
   }
 });
 
-// The order of window[i] is that of the child targets, which is not the document's but depends on
-// how the elements were inserted: iframes first when the parser or one script inserts them all, as
-// Chrome makes frames for objects and embeds later; among those, the order varies from run to run
-// when one script inserts them, so only the iframes leading is pinned there.
+// The order of window[i] is that in which Chrome made the frames (Page.frameAttached), which is not the
+// document's but depends on how the elements were inserted. An iframe gets its frame as it is inserted;
+// objects and embeds get theirs after the next layout, those it laid out in no set order (Chrome 159
+// keeps them in a hash set: LocalFrameView::part_update_set_). So the iframes come first when the parser
+// (before any layout) or one script inserts them all, and only their order is pinned there. The child
+// targets come in another order, that in which the documents' responses do.
 for (const [mode, order] of [
-  ['parser', ['i1', 'i2', 'o1', 'e0', 'e1']],
+  ['parser', null],
   ['task', null],
   // One per task: the order they are inserted in, here the document's.
   ['tasks', ['e0', 'i1', 'o1', 'e1', 'i2']],
 ] as const) {
-  test(`chrome: window[i] holds cross-origin embeds, in the order their targets come, inserted by ${mode} (Q4)`, async () => {
+  test(`chrome: window[i] holds cross-origin embeds, in the order their frames are made, inserted by ${mode} (Q4)`, async () => {
     // In document order: e0 (embed), i1 (iframe), o1 (object), e1 (embed), i2 (iframe).
     const page = await (mode === 'parser'
       ? open({}, 'frames/child-windows-parsed.html')
@@ -163,8 +169,12 @@ for (const [mode, order] of [
       assert.ok(heard.every(h => h.index >= 0));
       const byIndex = [...new Map(heard.map(h => [h.index, h.n])).entries()].sort(([a], [b]) => a - b);
       const windows = byIndex.map(([, n]) => n);
+      // Each is a child target, whose id is its frame's.
+      const names = new Map((await childTargets(page)).map(t => [t.targetId, t.n]));
+      assert.equal(names.size, 5);
+      const made = page.cdp.events('Page.frameAttached', page.sessionId);
       assert.deepEqual(
-        (await childTargets(page)).map(t => t.n),
+        made.map(e => names.get(String(e.params['frameId']))),
         windows
       );
       if (order) assert.deepEqual(windows, order);
@@ -233,8 +243,8 @@ for (const [kind, length, targets] of [
       await hellos(page, ['html', 'fallback', 'svghtml'].includes(kind) ? 1 : 0);
       if (kind === 'pdf') await page.child('blank.pdf');
       if (kind === 'svg') await page.child('shape.svg');
-      await new Promise(r => setTimeout(r, 500));
-      await page.cdp.settle(500);
+      await value(page, DRAWN);
+      await page.settle();
       assert.equal(await value(page, 'window.length'), length);
       const attached = await childTargets(page);
       assert.deepEqual(
@@ -275,8 +285,8 @@ for (const change of [
       assert.equal(before.length, 1);
       assert.ok(before.frameId);
       await value(page, change);
-      await new Promise(r => setTimeout(r, 500));
-      await page.cdp.settle(500);
+      await value(page, DRAWN);
+      await page.settle();
       assert.deepEqual(await shape(), before);
     } finally {
       page.close();
@@ -370,13 +380,13 @@ test('ours: a cross-origin <embed> linked is a child target, its node a frame ow
 /**
  * What a side's client is told of the EMBED, sent without a frame, once its cross-origin document
  * loads: the DOM events about it since `from`, each with whether it carries a frame id and a
- * content document, waiting till one carries the frame id (or 5 s).
+ * content document, waiting till one carries the frame id (or WAIT_LIMIT).
  */
 async function embedResent(side: Side, from: number) {
   const about = (all: Received[]) =>
     all.slice(from).filter(e => /^DOM\.childNode(Inserted|Removed)$/.test(e.method) && e.sessionId === '');
   let found: Received[] = [];
-  for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT; await new Promise(r => setTimeout(r, 50))) {
     found = about(await side.events());
     if (found.some(e => (get(e.params, 'node') as Protocol.DOM.Node | undefined)?.frameId)) break;
   }

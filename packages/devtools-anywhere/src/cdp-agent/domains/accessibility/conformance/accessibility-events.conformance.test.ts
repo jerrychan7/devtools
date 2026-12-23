@@ -5,14 +5,18 @@ import type { CDPSession } from 'puppeteer-core';
 import { launch, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../../test-support/conformance.ts';
 import { openAxPage, setBody } from '../../../../../test-support/accessibility.ts';
+import { settled, until } from '../../../../../test-support/waits.ts';
 
 let env: Env | undefined;
 let t: TestPage;
 /** A Chrome session of its own, whose nodesUpdated events are kept in `chromeEvents`. */
 let chrome: CDPSession;
 const chromeEvents: Protocol.Accessibility.NodesUpdatedEvent[] = [];
+/** Another session of Chrome's, only told of `#w`, for `fence`; ours is `window.__fence`. */
+let watcher: CDPSession;
+const watched: Protocol.Accessibility.NodesUpdatedEvent[] = [];
 
-const FIXTURE = `<div id=a><button id=b>Go</button><p id=c>text</p><span id=d>dd</span></div><p><span id=e>ee</span></p>`;
+const FIXTURE = `<div id=a><button id=b>Go</button><p id=c>text</p><span id=d>dd</span></div><p><span id=e>ee</span></p><section><p id=w>w</p></section>`;
 
 setUpAndTearDown(
   async () => {
@@ -29,11 +33,60 @@ setUpAndTearDown(
     chrome = await t.page.createCDPSession();
     chrome.on('Accessibility.nodesUpdated', e => chromeEvents.push(e));
     await chrome.send('DOM.getDocument', { depth: -1 });
+    // Made after the sessions compared, so told after them.
+    watcher = await t.page.createCDPSession();
+    watcher.on('Accessibility.nodesUpdated', e => watched.push(e));
+    await watcher.send('Accessibility.enable');
+    await t.page.evaluate(async base => {
+      const session = window.DevtoolsAnywhere.createCdpSession({
+        loadAccessibility: () => import(base + '/packages/devtools-anywhere/dist/accessibility.js'),
+      });
+      const seen: string[] = [];
+      session.onMessage(m => {
+        if (JSON.parse(m).method === 'Accessibility.nodesUpdated') seen.push(m);
+      });
+      Reflect.set(window, '__fence', { session, seen });
+      await session.call('Accessibility.enable', {});
+    }, env.baseUrl);
   },
   () => env?.close()
 );
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+let fences = 0;
+/**
+ * Waits until both sides have told of a change made now to `#w`, a node only sessions of its own were given:
+ * the changes before it have been told by then to the sessions compared.
+ */
+async function fence() {
+  await settled(t, { sides: [t.ours] });
+  const { root } = await watcher.send('DOM.getDocument', { depth: 0 });
+  const { nodeId } = await watcher.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#w' });
+  // Not getPartialAXTree, whose nodes nodesUpdated does not report.
+  await watcher.send('Accessibility.getAXNodeAndAncestors', { nodeId });
+  await t.page.evaluate(async () => {
+    const { session } = Reflect.get(window, '__fence') as { session: typeof window.__session };
+    const call = (method: string, params: object) => session.call(method, params) as Promise<unknown>;
+    const { root } = (await call('DOM.getDocument', { depth: 0 })) as Protocol.DOM.GetDocumentResponse;
+    const { nodeId } = (await call('DOM.querySelector', {
+      nodeId: root.nodeId,
+      selector: '#w',
+    })) as Protocol.DOM.QuerySelectorResponse;
+    await call('Accessibility.getAXNodeAndAncestors', { nodeId });
+  });
+  const name = `fence${++fences}`;
+  await t.page.evaluate(name => document.getElementById('w')?.setAttribute('aria-label', name), name);
+  await until(() => JSON.stringify(watched).includes(`"${name}"`), `Chrome's ${name}`);
+  await until(
+    () =>
+      t.page.evaluate(
+        name => (Reflect.get(window, '__fence') as { seen: string[] }).seen.some(m => m.includes(`"${name}"`)),
+        name
+      ),
+    `our ${name}`
+  );
+  // The events sent before a reply have come with it.
+  await chrome.send('Animation.getPlaybackRate');
+}
 
 /** The backend node id of `#id` on our side and on Chrome's (the same page, the same ids). */
 async function backendIds(id: string): Promise<{ ours: number; chrome: number }> {
@@ -83,7 +136,7 @@ async function fresh() {
   await setBody(t, FIXTURE);
   await Promise.all([t.ours.send('Accessibility.enable'), chrome.send('Accessibility.enable')]);
   await giveNodes();
-  await sleep(200);
+  await fence();
   await clear();
 }
 
@@ -92,11 +145,11 @@ async function clear() {
   await t.ours.clear();
 }
 
-/** Runs `change` in the page and gives the nodes each side reported, as `role:name`, after a while. */
+/** Runs `change` in the page and gives the nodes each side reported, as `role:name`. */
 async function after(change: string): Promise<{ ours: string[][]; chrome: string[][] }> {
   await clear();
   await t.page.evaluate(change);
-  await sleep(400);
+  await fence();
   const label = (e: Protocol.Accessibility.NodesUpdatedEvent) =>
     e.nodes.map(n => `${String(n.role?.value)}:${String(n.name?.value ?? '')}`);
   const ours = (await t.ours.events('Accessibility.nodesUpdated')).map(label);
@@ -205,7 +258,7 @@ describe('Accessibility.nodesUpdated', () => {
     }
     // A style change the observer does not see (the CSSOM) still shows in the next command.
     await t.page.evaluate(() => document.head.appendChild(document.createElement('style')));
-    await sleep(100);
+    await fence();
     await t.page.evaluate(() => [...document.styleSheets].at(-1)?.insertRule('#b { display: none }'));
     const { nodes } = await t.ours.send('Accessibility.getPartialAXTree', {
       backendNodeId: b.ours,

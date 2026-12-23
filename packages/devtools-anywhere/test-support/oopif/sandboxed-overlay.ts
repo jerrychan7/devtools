@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import type { Env } from '../../../../tests/support/browser.ts';
 import { launchOopif } from './oopif.ts';
 import { chromeSide, get, type MergedOptions, type MergedSide, oursSide } from './merged-sides.ts';
+import { WAIT_LIMIT } from '../until.ts';
 
 let env: Env | undefined;
 
@@ -27,10 +28,10 @@ export const HIGHLIGHTS = "window.__devtoolsAnywhereTest.overlay.drawnCalls().fi
 export const HIGHLIGHT_SHOWN =
   'document.querySelectorAll(\'[data-devtools-anywhere="overlay-highlight-drawing"]\').length';
 
-/** HIGHLIGHT_SHOWN once drawn, or after a while if never (inspector-overlay.js loads first, the iframe's agent answers). */
+/** HIGHLIGHT_SHOWN once drawn, or 0 if never (inspector-overlay.js loads first, the iframe's agent answers). */
 export async function oursHighlightShown(side: MergedSide): Promise<unknown> {
   let shown: unknown = 0;
-  for (let i = 0; i < 50 && !shown; i++)
+  for (const start = Date.now(); !shown && Date.now() - start < WAIT_LIMIT;)
     shown = get(
       get(
         await side.send('Runtime.evaluate', {
@@ -47,7 +48,7 @@ export async function oursHighlightShown(side: MergedSide): Promise<unknown> {
 
 /** Our highlight's drawHighlight data, once drawn (inspector-overlay.js loads first, the iframe's agent answers). */
 export async function oursHighlight(side: MergedSide): Promise<Record<string, unknown>> {
-  for (let i = 0; i < 100; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     const reply = await side.send('Runtime.evaluate', {
       returnByValue: true,
       awaitPromise: true,

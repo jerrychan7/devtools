@@ -3,6 +3,7 @@ import { after, before } from 'node:test';
 import puppeteer, { type Browser, type Frame, type Page } from 'puppeteer-core';
 import { startServer } from '../../playground/server.ts';
 import { chromePath } from './chrome-path.ts';
+import { WAIT_LIMIT } from '../../packages/devtools-anywhere/test-support/until.ts';
 
 const CHROME = chromePath();
 
@@ -14,6 +15,14 @@ export interface Env {
   browser: Browser;
   close(): Promise<void>;
 }
+
+/**
+ * When the machine is short of memory, Chrome drops the pages of its back/forward cache
+ * (CacheLimitPrunedOnCriticalMemoryPressure), and keeps none until the pressure ends. Without this feature it does
+ * not react to it (Chrome 159, back_forward_cache_impl.cc). Memory.setPressureNotificationsSuppressed is not enough:
+ * it holds the level there was, critical too.
+ */
+const KEEP_BFCACHE = '--disable-features=BFCachePerformanceManagerPolicy';
 
 /**
  * `args` are extra Chrome flags, e.g. to turn on an experimental feature. `defaultViewport: null`
@@ -31,8 +40,9 @@ export async function launch(
     browser = await puppeteer.launch({
       executablePath: CHROME,
       headless: true,
-      args,
-      protocolTimeout: 30_000,
+      // A new array: Puppeteer takes the features out of the one it is given.
+      args: [...args, KEEP_BFCACHE],
+      protocolTimeout: WAIT_LIMIT,
       ...options,
     });
   } catch (e) {
@@ -86,6 +96,12 @@ export function setUpAndTearDown(setUp: () => Promise<unknown>, tearDown: () => 
     await tearDown();
   });
 }
+
+/** Waits until `page` has run `count` animation frames. It must be in front: one behind another runs none. */
+export const drawn = (page: Page | Frame, count = 2): Promise<void> =>
+  page.evaluate(async count => {
+    for (let i = 0; i < count; i++) await new Promise(resolve => requestAnimationFrame(resolve));
+  }, count);
 
 /**
  * Sends a request from the DevTools frontend in the panel's iframe to its element (embedder.ts),

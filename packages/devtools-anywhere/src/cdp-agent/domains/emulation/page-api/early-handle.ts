@@ -1,7 +1,7 @@
 // What the early bundle (early-entry.ts) leaves for the agent: the copy of the emulation Chrome keeps
 // across reloads that both read, and the state of what the early bundle wrapped, which the agent's
-// modules take over instead of wrapping again. Imports a constant and types only.
-import { takeCopy, type CopyHolder } from '../../../probe/early-copy';
+// modules take over instead of wrapping again. Imports little: the early bundle is small.
+import { tabOpener, takeCopy, type CopyHolder } from '../../../probe/early-copy';
 import { PROBE_KEY } from '../../../probe/types';
 import type { GeoState } from './geolocation-realm';
 import type { IdleState } from './idle-realm';
@@ -99,9 +99,9 @@ export function maskOf(w: object): Mask {
  * of this origin and has them: Chrome gives the two pages the same ones, live, whichever sets them
  * (measured on 159: they are its renderer's), so this tab's wrappers read the same object.
  */
-export function openerTimeLocale(w: object): TimeLocale | undefined {
+export function openerTimeLocale(w: Window): TimeLocale | undefined {
   try {
-    const opener = Reflect.get(w, 'opener') as object | null;
+    const opener = tabOpener(w);
     return opener ? earlyHandle(opener)?.timeLocale?.state : undefined;
   } catch {
     // Another origin's.
@@ -110,9 +110,9 @@ export function openerTimeLocale(w: object): TimeLocale | undefined {
 }
 
 /** The tellers the opener of `w` shares its time zone and locale with (publishTimeLocale), if any. */
-export function openerTells(w: object): Set<() => void> | undefined {
+export function openerTells(w: Window): Set<() => void> | undefined {
   try {
-    const opener = Reflect.get(w, 'opener') as object | null;
+    const opener = tabOpener(w);
     return opener ? earlyHandle(opener)?.timeLocale?.tells : undefined;
   } catch {
     // Another origin's.
@@ -136,7 +136,7 @@ export function publishTimeLocale(w: object, state: TimeLocale, tells: Set<() =>
  * a reloaded or navigated opener (measured on 159). While the opener's new document has none yet, or once
  * it is closed, the last ones stay. Undefined when this tab was not opened by such a page.
  */
-export function linkedTimeLocale(w: object): TimeLocale | undefined {
+export function linkedTimeLocale(w: Window): TimeLocale | undefined {
   let last = openerTimeLocale(w);
   if (!last) return undefined;
   const current = (): TimeLocale => (last = openerTimeLocale(w) ?? (last as TimeLocale));

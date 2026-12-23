@@ -12,6 +12,7 @@ import {
   setUpAndTearDown,
 } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { pageWitness } from '../../../../test-support/waits.ts';
 
 for (const key of ['id', 'parentId']) VOLATILE.add(key);
 
@@ -109,8 +110,13 @@ test('the top page', async () => {
 test('Page.disable stops the navigations, and enabling again reports each one once', async () => {
   await both(side => side.send('Page.disable'));
   await both(side => side.clear());
-  await t.page.evaluate(`document.querySelector('#f').contentWindow.location.hash = 'off';`);
-  await new Promise(resolve => setTimeout(resolve, 100));
+  const witness = await pageWitness(t, 'Page.navigatedWithinDocument');
+  try {
+    await t.page.evaluate(`document.querySelector('#f').contentWindow.location.hash = 'off';`);
+    await witness.told();
+  } finally {
+    await witness.close();
+  }
   // Nothing is reported while disabled.
   assert.deepEqual(await both(side => side.events('Page.navigatedWithinDocument')), [[], []]);
   for (const side of [t.ours, t.chrome]) {

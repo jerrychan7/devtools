@@ -27,7 +27,7 @@ beforeEach(async () => {
 afterEach(() => t.page.close());
 
 /** Waits until `condition`, evaluated in the page, holds. */
-const until = (condition: string) => t.page.waitForFunction(condition, { timeout: 5000 });
+const until = (condition: string) => t.page.waitForFunction(condition);
 
 /** What each side gives for `read` under `set`, cleared with `clear` after; they must be the same. */
 async function both<T>(

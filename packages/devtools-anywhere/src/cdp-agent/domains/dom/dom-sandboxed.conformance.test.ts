@@ -13,6 +13,7 @@ import {
   oursSide,
   type Received,
 } from '../../../../test-support/oopif/merged-sides.ts';
+import { until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 const sides: { name: string; side: MergedSide }[] = [];
@@ -28,7 +29,6 @@ setUpAndTearDown(
   }
 );
 
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const children = (node: unknown): unknown[] => {
   const list = get(node, 'children');
   return Array.isArray(list) ? list : [];
@@ -85,8 +85,8 @@ test('getDocument without pierce: the document only, its children by requestChil
     const doc = get(find(root, isIframe), 'contentDocument');
     assert.ok(doc);
     const before = (await side.events()).length;
+    // Its events come before its reply, on both sides.
     await side.send('DOM.requestChildNodes', { nodeId: get(doc, 'nodeId'), depth: 2 });
-    await wait(200);
     const set = (await side.events()).slice(before).filter(e => e.method === 'DOM.setChildNodes');
     return {
       doc: { childNodeCount: get(doc, 'childNodeCount'), children: get(doc, 'children') },
@@ -197,10 +197,14 @@ test('a reloaded sandboxed frame: its iframe removed and inserted with the new d
     const before = (await side.events()).length;
     await side.send('Runtime.evaluate', { expression: 'document.getElementById("child").src += "&r=1"' });
     let events: Received[] = [];
-    for (let i = 0; i < 40 && !events.some(e => e.method === 'DOM.childNodeInserted'); i++) {
-      await wait(100);
-      events = (await side.events()).slice(before);
-    }
+    await until(
+      async () => {
+        events = (await side.events()).slice(before);
+        return events.some(e => e.method === 'DOM.childNodeInserted');
+      },
+      'the iframe inserted again',
+      () => events.map(e => e.method)
+    );
     const removed = events.find(e => e.method === 'DOM.childNodeRemoved');
     const inserted = events.find(e => e.method === 'DOM.childNodeInserted');
     const node = get(inserted?.params, 'node');
