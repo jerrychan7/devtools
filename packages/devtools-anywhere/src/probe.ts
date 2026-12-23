@@ -32,7 +32,8 @@
 //
 // With `data-frame-origins`, it loads the bundle too, which links the agents of the cross-origin
 // iframes of those origins that trust this page (frame-links/); with `data-parent-origins`, in an
-// iframe, that of its parent, if of one of those origins and trusting it.
+// iframe, that of its parent, if of one of those origins and trusting it; the probe tells the parent
+// at once that the agent is coming, for the parent to wait for it (frame-links/announce.ts).
 //
 // Outside shell mode it unregisters the shell's Service Worker if one is left over (shell mode
 // ended without exitShell): recognized by its script URL, which the shell gives `probe` (ending
@@ -57,6 +58,7 @@ import type { WorkerPolicy } from './cdp-agent/probe/worker-policy';
 import { WORKER_SCRIPT } from './cdp-agent/worker/protocol';
 import type { DevtoolsAnywhereApi } from './api';
 import { BUNDLE_SCRIPT, EARLY_SCRIPT, PROBE_SCRIPT } from './embedder';
+import { announceAgent } from './frame-links/announce';
 import type { ProbeScriptAttributes } from './probe-script';
 import { REWRITE_CACHE, SHELL_HANDSHAKE, SHELL_QUERY, SHELL_REMOTE } from './shell-messages';
 
@@ -246,10 +248,12 @@ const hasApi = <K extends 'connectRemote' | 'createGlobalElement' | 'linkFrames'
 // shows DevTools, and the elements the page places take the shell's frontend (see element/index.ts).
 if (script && bundle && (frontend || remoteUrl || shellPage || frameOrigins || parentOrigins) && !shellTop) {
   probe.ownUrls.add(bundle);
+  const settled = parentOrigins ? announceAgent(parentOrigins) : undefined;
 
   const start = () => {
     const api: unknown = Reflect.get(window, 'DevtoolsAnywhere');
     if ((frameOrigins || parentOrigins) && hasApi(api, 'linkFrames')) api.linkFrames({ frameOrigins, parentOrigins });
+    settled?.();
     if (shellPage) {
       // The shell's answer, once: its server, or none.
       const onAnswer = (event: MessageEvent) => {
@@ -282,6 +286,7 @@ if (script && bundle && (frontend || remoteUrl || shellPage || frameOrigins || p
     const loader = document.createElement('script');
     loader.src = bundle;
     loader.onload = start;
+    if (settled) loader.onerror = settled;
     document.head.appendChild(loader);
   };
   // Load the larger bundle only after the page itself has loaded.

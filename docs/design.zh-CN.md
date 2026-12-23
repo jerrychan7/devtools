@@ -74,7 +74,7 @@ minify 后约 27 KB（原始字节，不按 gzip；包含外壳模式、自动�
 - **双向信任。** 父页面列出它的 DevTools 可以调试的 iframe（`data-frame-origins`），iframe 列出可以调试它的页面（`data-parent-origins`）；两个名单默认都为空，只有双方互相列出才会建立链接。只有一方不够：父页面的名单防止页面把自己的 DevTools 交给它没选择的 iframe，iframe 的名单防止任何嵌入它的页面读取它。
 - **握手。** iframe 的 agent 就绪时（或父页面 ping 时：父页面的 agent 就绪、从往返缓存恢复、或自己被链接到它的父页面）向父页面发 hello。hello 和 ping 不带页面的任何内容，所以名单含通配符时可以发往任意源；父页面对受信任的 hello 回一个 welcome，只发往从 hello 读到的 iframe 的确切源，带上 frame id 和一个 `MessagePort`，iframe 再校验 welcome 的来源。端口上传 CDP 消息；由于端口没有关闭事件，关闭的一方发 bye。
 - **子 target 与会话。** 父页面的 Target 域把链接公布为 `iframe` target（`Target.setAutoAttach`），按 `sessionId` 路由消息。每个附加它的客户端都通过自己的端口与 iframe 的 agent 建立独立会话，和 Chrome 给每个客户端独立会话一样；会话结束时停用该客户端在那里启用的内容。
-- **重新链接。** 链接关闭时如果元素已移除，target 立即结束；否则保留 target 等待 iframe 的下一个文档：10 秒，或 iframe 再次加载后 2 秒。这样导航时 target 得以保留，而换成没有探针（或不再受信任）的页面时不会留下失效的 target。
+- **重新链接。** 链接关闭时如果元素已移除，target 立即结束；否则保留 target 等待 iframe 的下一个文档：10 秒，或 iframe 再次加载后 2 秒。这样导航时 target 得以保留，而换成没有探针（或不再受信任）的页面时不会留下失效的 target。这两个时长只用来等下一个文档的探针：bundle 在页面 load 之后才加载，弱网下可能慢得多。所以探针一运行就告诉受信任的父页面「agent 稍后到」，父页面随后不限时地等，直到收到 hello、元素被移除、父页面离开，或探针告知 bundle 加载失败（再等 2 秒）或文档要离开（重新按上述时长等再下一个文档）。消息带文档的 id，因为下一个文档的「稍后到」可能先于本文档的「离开」到达；两者都没有而又 load 了一次，也结束等待。它与 hello 受同样的校验，并且只能保留已有的 target：受信任源的页面可以一直不发 hello 来占住自己的 target，但不会久于它的文档。没有这条消息时（旧版探针）仍按上述时长。
 
 ### 5. 沙箱 iframe（并入）
 

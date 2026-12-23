@@ -256,7 +256,7 @@ Not merged (off, or no probe in it):
 ### Cross-origin iframes
 
 - **Chrome**: cross-site iframes are out of process, and debugged as child targets.
-- **devtools-anywhere**: only with the probe in the iframe's page and both [origin lists](usage.md#cross-origin-iframes); otherwise shown as elements only. Linked once the iframe's probe runs: its document's own request is reported in its session, not the parent's; breakpoints by URL are not set again after it navigates. A page that does not link again after a navigation is detached up to 10 s later.
+- **devtools-anywhere**: only with the probe in the iframe's page and both [origin lists](usage.md#cross-origin-iframes); otherwise shown as elements only. Linked once the iframe's probe runs: its document's own request is reported in its session, not the parent's; breakpoints by URL are not set again after it navigates. A page that does not link again after a navigation is detached up to 10 s later; one whose probe runs within that time (2 s after its load) keeps its target however long the rest of the agent takes to load, unless that fails.
 - **Why**: a page cannot reach a cross-origin iframe's document.
 - **Same as Chrome**: `DOM.scrollIntoViewIfNeeded` in a cross-origin iframe scrolls the parent pages on too.
 - **`DOM.scrollIntoViewIfNeeded`**: the parent pages are scrolled asynchronously, after the answer.

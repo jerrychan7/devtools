@@ -256,7 +256,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 ### 跨域 iframe
 
 - **Chrome**：跨站（cross-site）的 iframe 在进程外，作为子 target 调试。
-- **devtools-anywhere**：需要 iframe 页面也加载探针，并且双方都配了[源名单](usage.zh-CN.md#跨域-iframe)，否则只显示为元素。要等 iframe 的探针运行后才连上：它的文档本身的请求报在它自己的会话里，而不是父页面的；导航后按 URL 设置的断点不会重新设上。导航后没有重新连接的页面，最多 10 秒后断开。
+- **devtools-anywhere**：需要 iframe 页面也加载探针，并且双方都配了[源名单](usage.zh-CN.md#跨域-iframe)，否则只显示为元素。要等 iframe 的探针运行后才连上：它的文档本身的请求报在它自己的会话里，而不是父页面的；导航后按 URL 设置的断点不会重新设上。导航后没有重新连接的页面，最多 10 秒后断开；只要探针在这段时间内（load 后则是 2 秒内）运行，不论 agent 的其余部分加载多久，target 都会保留，除非加载失败。
 - **原因**：页面拿不到跨域 iframe 的文档。
 - **与 Chrome 相同**：跨域 iframe 里的 `DOM.scrollIntoViewIfNeeded` 会继续滚动父页面。
 - **`DOM.scrollIntoViewIfNeeded`**：父页面在应答之后异步滚动。

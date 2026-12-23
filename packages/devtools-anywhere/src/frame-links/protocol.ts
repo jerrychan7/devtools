@@ -2,6 +2,7 @@
 // cdp-agent/core/frames/child-targets.ts), both with the bundle loaded, each trusting the other's origin
 // (probe-script.ts, data-frame-origins and data-parent-origins):
 //
+//   iframe → parent window   { type: FRAME_COMING, id, stage }  from its probe, before its bundle is there
 //   iframe → parent window   { type: FRAME_HELLO, id, ns? }  when its agent is ready, or pinged
 //   parent → iframe window   { type: FRAME_PING }            when the parent's agent is ready, or has let its links go
 //   parent → iframe window   { type: FRAME_WELCOME, id, frameId, parentFrameId, parentTargetId } + a MessagePort
@@ -10,9 +11,14 @@
 //                            that attaches the iframe's target: a CDP session of its own, over
 //                            that port, with the same bye; it ends with the link too
 //
-// `id` names the iframe's document: a hello the parent has answered already (it hears one per
+// The probe loads the bundle only once its page has loaded, which takes as long as the network does:
+// FRAME_COMING has the parent keep the iframe's target meanwhile (ChildTargets.expect). It is only a
+// hint: without it (an older probe, a bundle loaded without one) the parent waits for fixed times, and
+// an older parent ignores it. Its `id` is the probe's own, not the hello's.
+//
+// A hello's `id` names the iframe's document: a hello the parent has answered already (it hears one per
 // ping) is not answered again, and a welcome for an earlier document is ignored. Neither hello
-// nor ping carries anything of the page, so that they may go to every origin (`*`) when a list
+// nor ping nor coming carries anything of the page, so that they may go to every origin (`*`) when a list
 // has a wildcard, which postMessage cannot address; the welcome, with the port, goes to the
 // iframe's exact origin, as read from its hello, and the iframe checks the welcome's origin.
 //
@@ -23,6 +29,8 @@
 // one the iframe accepts; the iframe takes a `merge` welcome only when its own origin is opaque.
 import type { OriginPattern } from './origins';
 
+/** Posted by an iframe's probe to its parent window, as it runs and once more ({@link FrameComing}). */
+export const FRAME_COMING = 'devtools-anywhere:frame-coming';
 /** Posted by an iframe's page to its parent window: it asks for a link. */
 export const FRAME_HELLO = 'devtools-anywhere:frame-hello';
 /**
@@ -41,6 +49,18 @@ export const FRAME_BYE = 'devtools-anywhere:frame-bye';
  * ends it (what it enabled disabled) on that port's bye.
  */
 export const FRAME_OPEN_SESSION = 'devtools-anywhere:frame-open-session';
+
+/** What an iframe's probe says of its document's agent. */
+export interface FrameComing {
+  type: typeof FRAME_COMING;
+  /** Names the document: the next one's `coming` may be heard before this one's `leaving`. */
+  id: number;
+  /**
+   * `coming`: the probe runs, a hello will follow. Then one of `settled`: the bundle has run, its hello
+   * said before this if it says one, or failed to load; `leaving`: the document goes before that.
+   */
+  stage: 'coming' | 'settled' | 'leaving';
+}
 
 export interface FrameHello {
   type: typeof FRAME_HELLO;
@@ -85,6 +105,13 @@ const field = (data: unknown, name: string): unknown =>
 
 /** Whether `data` is a message of `type`. */
 export const isMessage = (data: unknown, type: string): boolean => field(data, 'type') === type;
+
+export function readComing(data: unknown): FrameComing | null {
+  const id = field(data, 'id');
+  const stage = field(data, 'stage');
+  if (!isMessage(data, FRAME_COMING) || typeof id !== 'number') return null;
+  return stage === 'coming' || stage === 'settled' || stage === 'leaving' ? { type: FRAME_COMING, id, stage } : null;
+}
 
 export function readHello(data: unknown): FrameHello | null {
   const id = field(data, 'id');
