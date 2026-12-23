@@ -51,6 +51,8 @@ export class RawCdp {
   /** Told of each event once it is logged. */
   readonly listeners = new Set<(e: Recorded) => void>();
   #ws: WebSocket;
+  /** When the last event came. */
+  #heard = Date.now();
   #nextId = 1;
   #pending = new Map<number, { sessionId: string; reply(reply: Reply): void }>();
   /** The session each attached session was attached on. */
@@ -69,6 +71,7 @@ export class RawCdp {
         const params = msg.params ?? {};
         const event = { sessionId: msg.sessionId ?? '', method: msg.method, params };
         this.log.push(event);
+        this.#heard = Date.now();
         const target = String(params['sessionId']);
         if (msg.method === 'Target.attachedToTarget') this.#parents.set(target, msg.sessionId ?? '');
         if (msg.method === 'Target.detachedFromTarget') this.#detached(target);
@@ -125,15 +128,22 @@ export class RawCdp {
     return this.log.filter(e => e.method === method && (sessionId === undefined || e.sessionId === sessionId));
   }
 
-  /** Waits for the `count`th event that matches, counting those already logged. */
-  async waitFor(match: (e: Recorded) => boolean, count = 1, timeout = 5000): Promise<Recorded> {
-    const start = Date.now();
-    for (;;) {
-      const found = this.log.filter(match);
-      const hit = found[count - 1];
-      if (hit) return hit;
-      if (Date.now() - start > timeout) throw new Error(`timed out waiting for event #${count}`);
-      await new Promise(r => setTimeout(r, 20));
+  /**
+   * Waits until `find` gives something, looking again as events come. A page still loading keeps
+   * sending them, however slow the machine is, so the wait fails once none has come for `quiet` ms
+   * (as long as `launch` gives a command); `limit` ends one whose events never end. The error says what was awaited and what is under way.
+   */
+  async until<T>(find: () => T | undefined, what: string, { quiet = 30_000, limit = 60_000 } = {}): Promise<T> {
+    for (const start = Date.now(); ; await new Promise(r => setTimeout(r, 20))) {
+      const found = find();
+      if (found !== undefined) return found;
+      const now = Date.now();
+      if (now - Math.max(start, this.#heard) <= quiet && now - start <= limit) continue;
+      const last = this.log.slice(-5).map(e => e.method);
+      throw new Error(
+        `timed out waiting for ${what} after ${now - start} ms, ${now - this.#heard} ms after the last event; ` +
+          `under way: ${underWay(this.log) ?? 'nothing'}; last events: ${last.join(', ')}`
+      );
     }
   }
 
@@ -312,7 +322,7 @@ export class OopifPage {
     return page.orClose(async () => {
       await page.setUp(sessionId, autoAttach);
       await cdp.send('Page.navigate', { url }, sessionId);
-      await cdp.waitFor(e => e.method === 'Page.loadEventFired' && e.sessionId === sessionId);
+      await cdp.until(() => cdp.events('Page.loadEventFired', sessionId)[0], `the load of ${url}`);
       return page;
     });
   }
@@ -382,20 +392,16 @@ export class OopifPage {
    * The latest child session whose target's URL contains `part`. A child target is attached
    * with an empty URL, which targetInfoChanged fills in once it commits.
    */
-  async child(part: string, timeout = 5000): Promise<string> {
-    const start = Date.now();
-    for (;;) {
+  child(part: string): Promise<string> {
+    return this.cdp.until(() => {
       const info = this.cdp.log.findLast(
         e =>
           (e.method === 'Target.attachedToTarget' || e.method === 'Target.targetInfoChanged') &&
           String((e.params['targetInfo'] as { url: string }).url).includes(part)
       );
       const targetId = (info?.params['targetInfo'] as { targetId: string } | undefined)?.targetId;
-      const found = this.children.findLast(c => c.targetId === targetId);
-      if (found) return found.sessionId;
-      if (Date.now() - start > timeout) throw new Error(`no child target for ${part}`);
-      await new Promise(r => setTimeout(r, 20));
-    }
+      return this.children.findLast(c => c.targetId === targetId)?.sessionId;
+    }, `a child target for ${part}`);
   }
 
   close(): void {
