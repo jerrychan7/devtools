@@ -187,13 +187,16 @@ async function inRule(rule: string, selector: string, head = '.selector'): Promi
   });
 }
 
-/** Whether an editor of the Styles pane has the focus. */
-const editing = () =>
-  frontend.evaluate(() => {
+/** Whether an editor of the Styles pane matching `selector` has the focus. */
+const focused = (selector: string) =>
+  frontend.evaluate(selector => {
     let active: Element | null = document.activeElement;
     while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-    return active instanceof HTMLElement && active.isContentEditable;
-  });
+    return active instanceof HTMLElement && active.isContentEditable && active.matches(selector);
+  }, selector);
+
+/** Whether an editor of the Styles pane has the focus. */
+const editing = () => focused('*');
 
 /**
  * Clicks `target` until its own editor has the focus: the editable element is `target`, holds
@@ -217,25 +220,77 @@ async function edit(target: () => Promise<ElementHandle<Element>>, added = false
   });
 }
 
+/**
+ * Waits until the editor that has the focus matches `selector` and holds `text`, its suggestion's
+ * greyed-out rest aside.
+ */
+const editorHolds = (text: string, selector = '*') =>
+  waitFor(() =>
+    frontend.evaluate(
+      (text, selector) => {
+        let active: Element | null = document.activeElement;
+        while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+        if (!(active instanceof HTMLElement) || !active.isContentEditable || !active.matches(selector)) return false;
+        const typed = active.cloneNode(true);
+        if (typed instanceof Element) for (const el of typed.querySelectorAll('.auto-complete-text')) el.remove();
+        return typed.textContent === text;
+      },
+      text,
+      selector
+    )
+  );
+
+/** Types `text` over what the editor that has the focus holds, all selected: each key once it shows the last. */
+async function keys(text: string, selector?: string) {
+  for (let i = 0; i < text.length; i++) {
+    await page.keyboard.type(text.charAt(i));
+    await editorHolds(text.slice(0, i + 1), selector);
+  }
+}
+
 /** Types `text` into the editor that has the focus, and commits it. */
 async function type(text: string) {
   await waitFor(editing);
-  // Its suggestions keep up with slow typing only.
-  await page.keyboard.down('Meta');
-  await page.keyboard.press('a');
-  await page.keyboard.up('Meta');
-  await page.keyboard.type(text, { delay: 40 });
+  await keys(text);
   await page.keyboard.press('Enter');
   // Committing moves on to the next property's editor: leave it.
   await idle(frontend);
   await page.keyboard.press('Escape');
 }
 
+/**
+ * Types `value` into the value editor that has the focus, and commits it once `property` computes
+ * to `computed`. The pane applies a value as it is typed, one edit at a time. Upstream drops a
+ * value committed while such an edit is unanswered: its answer redraws the section, and the
+ * committed edit is skipped as its row is gone (StylePropertyTreeElement.applyStyleText). Chrome's
+ * own DevTools does the same when CSS.setStyleTexts is slow to answer.
+ */
+async function typeValue(value: string, property: string, computed: string) {
+  await waitFor(() => focused('.value'));
+  await keys(value, '.value');
+  await waitFor(() =>
+    page.evaluate(
+      (property, computed) => {
+        const el = document.getElementById('e2e');
+        return !!el && getComputedStyle(el).getPropertyValue(property) === computed;
+      },
+      property,
+      computed
+    )
+  );
+  // The answer to that edit has reached the pane.
+  await idle(frontend);
+  await page.keyboard.press('Enter');
+  // Committing moves on to the next property's name, or a new one's: leave it.
+  await waitFor(() => focused('.webkit-css-property'));
+  await page.keyboard.press('Escape');
+}
+
 test('the Styles pane edits a value, as written in the sheet', { skip }, async () => {
   await edit(() => find('.webkit-css-property', 'color'));
   await page.keyboard.press('Tab');
-  await type('blue');
-  await waitFor(async () => (await state('color')).computed === 'rgb(0, 0, 255)');
+  await typeValue('blue', 'color', 'rgb(0, 0, 255)');
+  assert.equal((await state('color')).computed, 'rgb(0, 0, 255)');
   assert.equal((await state('color')).text, '.e2e {\n  color: blue;\n  padding: 1px;\n}\n' + MORE);
 });
 
@@ -259,11 +314,10 @@ test('adding a property and removing it', { skip }, async () => {
   // A click past the last property starts a new one.
   await edit(() => inRule('.e2e', '.sidebar-pane-closing-brace'), true);
   // A colon, not Tab, ends the name: Tab would take the suggestion shown.
-  await page.keyboard.type('margin:', { delay: 40 });
-  await page.keyboard.type('3px', { delay: 40 });
-  await page.keyboard.press('Enter');
-  await page.keyboard.press('Escape');
-  await waitFor(async () => (await state('margin-top')).computed === '3px');
+  await keys('margin', '.webkit-css-property');
+  await page.keyboard.type(':');
+  await typeValue('3px', 'margin-top', '3px');
+  assert.equal((await state('margin-top')).computed, '3px');
   assert.match((await state('margin')).text, /margin: 3px;/);
   // An empty name removes it.
   await edit(() => find('.webkit-css-property', 'margin'));
@@ -302,12 +356,10 @@ test('a new rule from the toolbar applies to the element', { skip }, async () =>
   await waitFor(editing);
   await idle(frontend);
   await page.keyboard.press('Tab');
-  await idle(frontend);
-  await waitFor(editing);
-  await page.keyboard.type('outline-style:', { delay: 40 });
-  await page.keyboard.type('dotted', { delay: 40 });
-  await page.keyboard.press('Enter');
-  await page.keyboard.press('Escape');
-  await waitFor(async () => (await state('outline-style')).computed === 'dotted');
+  await editorHolds('', '.webkit-css-property');
+  await keys('outline-style', '.webkit-css-property');
+  await page.keyboard.type(':');
+  await typeValue('dotted', 'outline-style', 'dotted');
+  assert.equal((await state('outline-style')).computed, 'dotted');
   assert.deepEqual(errors, []);
 });
