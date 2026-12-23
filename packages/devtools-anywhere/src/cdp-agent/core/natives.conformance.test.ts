@@ -9,6 +9,7 @@ import { readFile } from 'node:fs/promises';
 import type { Page } from 'puppeteer-core';
 import { PROBE_BUNDLE, launch, openPage, setUpAndTearDown } from '../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../test-support/until.ts';
 
 declare global {
   interface Window {
@@ -136,7 +137,7 @@ const FRAMES = 'new Promise(r => requestAnimationFrame(() => requestAnimationFra
 /** Waits until `condition` holds in the world of `apart`, read again each frame. */
 async function untilApart(t: TestPage, condition: string, what: string): Promise<void> {
   for (const start = Date.now(); !(await apart(t, `${FRAMES}.then(() => ${condition})`));)
-    if (Date.now() - start > 10_000) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() - start > WAIT_LIMIT) throw new Error(`timed out waiting for ${what}`);
 }
 
 let env: Env | undefined;
@@ -255,7 +256,7 @@ test('a rewrite the page keeps putting back is paced, with no call of the agent 
   await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 7 } });
   // The agent's frames and timers run meanwhile, till the rewrite was held and resumed.
   for (const start = Date.now(); (await t.page.evaluate(() => window.__natRestores)) < 2;) {
-    if (Date.now() - start > 10_000) throw new Error('timed out waiting for the page to put its text back twice');
+    if (Date.now() - start > WAIT_LIMIT) throw new Error('timed out waiting for the page to put its text back twice');
     await apart(t, FRAMES);
   }
   await t.ours.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });

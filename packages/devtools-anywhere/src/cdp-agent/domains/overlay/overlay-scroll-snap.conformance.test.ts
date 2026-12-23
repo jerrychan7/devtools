@@ -13,6 +13,7 @@ import { launch, openPage, setUpAndTearDown } from '../../../../test-support/con
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, mismatches, newMismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
 import { frames as framesOf } from '../../../../test-support/waits.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -115,7 +116,7 @@ const frames = () => t.page.evaluate(() => new Promise(r => requestAnimationFram
 
 /** What our overlay drew last, once it drew `count` calls (inspector-overlay.js loads first). */
 async function drawn(count: number): Promise<[string, Record<string, unknown>][]> {
-  for (let i = 0; i < 100; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     await frames();
     const calls = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
     if (calls.length === count) return calls as [string, Record<string, unknown>][];

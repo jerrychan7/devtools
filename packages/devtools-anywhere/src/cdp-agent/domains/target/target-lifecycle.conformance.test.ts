@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { chromeSide, get, oursSide, type Received, type Side } from '../../../../test-support/oopif/oopif-sides.ts';
 import { fixtureUrl, launchOopif, THIRD_HOST } from '../../../../test-support/oopif/oopif.ts';
 import type { Env } from '../../../../test-support/conformance.ts';
-import { until } from '../../../../test-support/until.ts';
+import { WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 
@@ -267,7 +267,7 @@ async function grandchild(side: Side) {
 }
 
 /** The iframe's own iframe's session, once its main context has been reported on it. */
-async function grandchildSession(side: Side, timeout = 10000): Promise<string> {
+async function grandchildSession(side: Side, timeout = WAIT_LIMIT): Promise<string> {
   for (const start = Date.now(); ; await new Promise(r => setTimeout(r, 20))) {
     const all = await side.events();
     const session = get(

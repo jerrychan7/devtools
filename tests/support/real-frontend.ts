@@ -7,6 +7,7 @@ import { launch, setUpAndTearDown } from './browser.ts';
 
 export { setUpAndTearDown };
 import type { Env } from './browser.ts';
+import { PAGE_WAIT_LIMIT, WAIT_LIMIT } from '../../packages/devtools-anywhere/test-support/until.ts';
 
 export const built = existsSync(new URL('../../packages/devtools-frontend/dist/anywhere_app.html', import.meta.url));
 export const skip = built ? false : 'run `pnpm --filter @devtools-anywhere/devtools-frontend build:frontend` first';
@@ -15,7 +16,7 @@ export const skip = built ? false : 'run `pnpm --filter @devtools-anywhere/devto
  * Calls `get` until it gives something truthy, which is returned. An error it throws counts as not
  * yet. Timing out reports `get` itself, what it last gave and the last error it threw.
  */
-export async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Promise<NonNullable<T>> {
+export async function waitFor<T>(get: () => T | Promise<T>, timeout = WAIT_LIMIT): Promise<NonNullable<T>> {
   const start = Date.now();
   let error: unknown;
   for (;;) {
@@ -81,7 +82,7 @@ export const sentCommands = (frontend: Frame) => frontend.evaluate(() => window.
  * Waits until the frontend has nothing left to do: each command it sent is answered (but for
  * those of ENDLESS), what it posted its embedder has arrived, and two frames on it has sent no more.
  */
-export async function idle(frontend: Frame, timeout = 15000): Promise<void> {
+export async function idle(frontend: Frame, timeout = PAGE_WAIT_LIMIT): Promise<void> {
   await recordCommands(frontend);
   const left = await frontend.evaluate(async timeout => {
     const commands = window.__commands;

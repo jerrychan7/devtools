@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import type { Frame, Page } from 'puppeteer-core';
 import { launch, setUpAndTearDown } from '../support/browser.ts';
 import type { Env } from '../support/browser.ts';
+import { WAIT_LIMIT } from '../../packages/devtools-anywhere/test-support/until.ts';
 
 let env: Env | undefined;
 let page: Page;
@@ -25,7 +26,7 @@ async function frontendOf(selector: string, frame: Page | Frame = page): Promise
     const handle = await frame.$(selector);
     const inner = await (await handle?.$('pierce/iframe'))?.contentFrame();
     if (inner && (await inner.evaluate(() => (window.received ?? []).length > 0).catch(() => false))) return inner;
-    assert.ok(Date.now() - start < 5000, `the frontend of ${selector}`);
+    assert.ok(Date.now() - start < WAIT_LIMIT, `the frontend of ${selector}`);
     await new Promise(r => setTimeout(r, 50));
   }
 }
@@ -42,7 +43,7 @@ const logged = (frontend: Frame, text: string) =>
 
 const waitLogged = async (frontend: Frame, text: string) => {
   for (let start = Date.now(); !(await logged(frontend, text));) {
-    assert.ok(Date.now() - start < 5000, `logged ${text}`);
+    assert.ok(Date.now() - start < WAIT_LIMIT, `logged ${text}`);
     await new Promise(r => setTimeout(r, 50));
   }
 };

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import type { CDPSession, Page } from 'puppeteer-core';
 import { CDP_BUNDLE, launch, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env } from '../../../../test-support/conformance.ts';
-import { until } from '../../../../test-support/until.ts';
+import { PAGE_WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 type Json = Record<string, unknown>;
 interface Event {
@@ -139,17 +139,18 @@ async function oursSide(env: Env): Promise<WSide> {
       const sessionId = onWorker ? await workerSession() : undefined;
       if (onWorker) assert.ok(sessionId, 'no worker session');
       const reply = await page.evaluate(
-        async (message: Json) => {
+        async (message: Json, limit: number) => {
           const w = window as unknown as { __msgs: Json[]; __session: { dispatch(m: string): Promise<void> } };
           await w.__session.dispatch(JSON.stringify(message));
-          for (let i = 0; i < 200; i++) {
+          for (const start = Date.now(); Date.now() - start < limit;) {
             const found = w.__msgs.find(m => m['id'] === message['id'] && m['sessionId'] === message['sessionId']);
             if (found) return found;
             await new Promise(r => setTimeout(r, 25));
           }
           return { error: { message: 'no reply' } };
         },
-        { id, method, params, ...(sessionId && { sessionId }) }
+        { id, method, params, ...(sessionId && { sessionId }) },
+        PAGE_WAIT_LIMIT
       );
       const error = reply['error'] as Json | undefined;
       if (error) throw new Error(`Protocol error (${method}): ${String(error['message'])}`);

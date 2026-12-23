@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { PAGE_WAIT_LIMIT, WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -63,7 +64,7 @@ async function on(
     sent = (await side.events('Network.requestWillBeSent')).filter(e => e.request.url.includes(marker));
     const done = await ended();
     if (sent.length === 3 && sent.every(s => done.includes(s.requestId))) break;
-    assert.ok(Date.now() - start < 5000, `requests to ${marker} did not end`);
+    assert.ok(Date.now() - start < WAIT_LIMIT, `requests to ${marker} did not end`);
     await new Promise(r => setTimeout(r, 20));
   }
   const failed = await side.events('Network.loadingFailed');
@@ -102,7 +103,7 @@ async function sentTo(side: Side, marker: string) {
   const start = Date.now();
   for (;;) {
     const sent = (await side.events('Network.requestWillBeSent')).find(e => e.request.url.includes(marker));
-    if (sent || Date.now() - start > 5000) return sent;
+    if (sent || Date.now() - start > WAIT_LIMIT) return sent;
     await new Promise(r => setTimeout(r, 20));
   }
 }
@@ -151,9 +152,7 @@ describe('Network conditions', () => {
       await side.send('Network.emulateNetworkConditions', offline);
       const during = await t.page.evaluate(() => navigator.onLine);
       await side.send('Network.emulateNetworkConditions', ONLINE);
-      await t.page.waitForFunction(() => document.documentElement.dataset['events']?.endsWith('online '), {
-        timeout: 5000,
-      });
+      await t.page.waitForFunction(() => document.documentElement.dataset['events']?.endsWith('online '));
       return {
         during,
         after: await t.page.evaluate(() => navigator.onLine),
@@ -352,9 +351,9 @@ describe('User agent override', () => {
         };
       };
       const loaded = f => new Promise(r => f.addEventListener('load', r, { once: true }));
-      // Until the window has the override (both sides should give it), for at most 2 s.
+      // Until the window has the override (both sides should give it), for as long as a wait may take.
       const overridden = async w => {
-        for (const start = performance.now(); performance.now() - start < 2000; )
+        for (const start = performance.now(); performance.now() - start < ${PAGE_WAIT_LIMIT}; )
           if (w.navigator.userAgent === 'Frame/1.0 (Y)') return;
           else await new Promise(r => setTimeout(r, 10));
       };

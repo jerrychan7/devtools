@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -31,7 +32,7 @@ describe('Reporting API', () => {
     });
     const start = Date.now();
     const of = async (side: Side) => (await side.events('Network.reportingApiReportAdded')).map(e => e.report);
-    while ((!(await of(t.ours)).length || !(await of(t.chrome)).length) && Date.now() - start < 5000)
+    while ((!(await of(t.ours)).length || !(await of(t.chrome)).length) && Date.now() - start < WAIT_LIMIT)
       await new Promise(r => setTimeout(r, 50));
     const pick = (r: Protocol.Network.ReportingApiReport) => ({
       initiatorUrl: r.initiatorUrl,

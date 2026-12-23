@@ -8,6 +8,7 @@ import { launch, sameOnBoth, setUpAndTearDown } from '../../../../test-support/c
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { openEmulationPage } from '../../../../test-support/emulation-fixture.ts';
 import { frames, settled, until } from '../../../../test-support/waits.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -471,7 +472,8 @@ for (const scheme of ['light', 'dark'] as const)
       const start = Date.now();
       let last = await read();
       for (let same = 0; same < 15; same++) {
-        if (Date.now() - start > 20_000) throw new Error(`still changing after 20 s, last read: ${String(last)}`);
+        if (Date.now() - start > WAIT_LIMIT)
+          throw new Error(`still changing after ${WAIT_LIMIT} ms, last read: ${String(last)}`);
         await frames(t.page, 1);
         const value = await read();
         if (value !== last) same = -1;

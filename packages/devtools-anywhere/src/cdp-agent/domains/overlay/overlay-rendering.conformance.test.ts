@@ -5,6 +5,7 @@ import { launch, openPage, setUpAndTearDown } from '../../../../test-support/con
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, type Pixels } from '../../../../test-support/png-pixels.ts';
 import { drawn } from '../../../../../../tests/support/browser.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -116,16 +117,18 @@ const GREY = [204, 204, 204];
 /**
  * Screenshots until the points are within `tolerance` of `want` in every channel, and answers them: what
  * a command draws or takes away reaches the screen some frames later, more of them on a busy machine.
- * Fails after 10s, saying what it waited for and what the points were.
+ * Fails after WAIT_LIMIT, saying what it waited for and what the points were.
  */
 async function shotOf(points: number[][], want: number[][], tolerance: number, what: string): Promise<number[][]> {
-  const until = Date.now() + 10_000;
+  const until = Date.now() + WAIT_LIMIT;
   for (;;) {
     const p = await shot();
     const seen = points.map(point => pixel(p, point));
     if (close([seen], [want], tolerance)) return seen;
     if (Date.now() > until)
-      throw new Error(`Waited 10s for ${what}: ${JSON.stringify(want)}, the points are ${JSON.stringify(seen)}`);
+      throw new Error(
+        `Waited ${WAIT_LIMIT} ms for ${what}: ${JSON.stringify(want)}, the points are ${JSON.stringify(seen)}`
+      );
   }
 }
 

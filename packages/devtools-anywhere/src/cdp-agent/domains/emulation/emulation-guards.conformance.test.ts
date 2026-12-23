@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
-import { until } from '../../../../test-support/until.ts';
+import { WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -46,7 +46,7 @@ const emulatedPadding = (id: string) =>
   );
 
 /** Gives what `wait` gives, or fails saying that `what` did not come: the limit is for a page that hangs only. */
-async function within<T>(wait: Promise<T>, what: string, limit = 20_000): Promise<T> {
+async function within<T>(wait: Promise<T>, what: string, limit = WAIT_LIMIT): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`timed out after ${limit} ms waiting for ${what}`)), limit);

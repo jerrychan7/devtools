@@ -10,6 +10,7 @@ import type { Page } from 'puppeteer-core';
 import { drawn, frontendRequest, launch } from '../../support/browser.ts';
 import type { Env } from '../../support/browser.ts';
 import { CDP_BUNDLE, setUpAndTearDown } from '../../../packages/devtools-anywhere/test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../packages/devtools-anywhere/test-support/until.ts';
 
 let env: Env | undefined;
 let page: Page;
@@ -26,9 +27,9 @@ setUpAndTearDown(
 
 const metrics = (width: number, height: number) => ({ width, height, deviceScaleFactor: 1, mobile: false });
 
-/** Waits for `check`, up to 5 s: what is read then is the caller's to compare. */
+/** Waits for `check`, up to WAIT_LIMIT: what is read then is the caller's to compare. */
 async function until(check: () => Promise<boolean>): Promise<void> {
-  for (const start = Date.now(); !(await check()) && Date.now() - start < 5000;)
+  for (const start = Date.now(); !(await check()) && Date.now() - start < WAIT_LIMIT;)
     await new Promise(r => setTimeout(r, 50));
 }
 

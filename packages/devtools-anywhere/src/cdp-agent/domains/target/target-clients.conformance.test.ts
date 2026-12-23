@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { get, linkedUrl } from '../../../../test-support/oopif/oopif-sides.ts';
 import { launchOopif, RawCdp } from '../../../../test-support/oopif/oopif.ts';
 import type { Env } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 
@@ -24,7 +25,7 @@ interface Client {
   events(): Promise<{ sessionId: string; method: string; params: unknown }[]>;
 }
 
-async function waitFor<T>(get: () => Promise<T | undefined>, timeout = 5000): Promise<T> {
+async function waitFor<T>(get: () => Promise<T | undefined>, timeout = WAIT_LIMIT): Promise<T> {
   const start = Date.now();
   for (;;) {
     const value = await get();

@@ -13,6 +13,7 @@ import {
   setUpAndTearDown,
 } from '../../../../test-support/conformance.ts';
 import type { Env, EventName, EventParams, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 type DomNode = Protocol.DOM.Node;
 type Commands = ProtocolMapping.Commands;
@@ -206,7 +207,7 @@ async function eventsOf(expression: string, settled: (events: Event[]) => boolea
   const start = Date.now();
   for (;;) {
     const [ours, chrome] = [await collect(t.ours), await collect(t.chrome)];
-    if ((settled(ours) && settled(chrome)) || Date.now() - start > 5000) return { ours, chrome };
+    if ((settled(ours) && settled(chrome)) || Date.now() - start > WAIT_LIMIT) return { ours, chrome };
     await new Promise(r => setTimeout(r, 20));
   }
 }

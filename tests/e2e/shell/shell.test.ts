@@ -5,6 +5,7 @@ import type { Page } from 'puppeteer-core';
 import type { Protocol } from 'devtools-protocol';
 import { devtoolsShown, frontendRequest, launch, setUpAndTearDown } from '../../support/browser.ts';
 import type { Env } from '../../support/browser.ts';
+import { WAIT_LIMIT } from '../../../packages/devtools-anywhere/test-support/until.ts';
 
 let env: Env | undefined;
 let page: Page;
@@ -38,7 +39,7 @@ const shellState = () =>
 
 type ShellState = Awaited<ReturnType<typeof shellState>>;
 
-async function waitFor(predicate: (state: ShellState) => boolean, timeout = 5000) {
+async function waitFor(predicate: (state: ShellState) => boolean, timeout = WAIT_LIMIT) {
   const start = Date.now();
   for (;;) {
     let state: ShellState | undefined;

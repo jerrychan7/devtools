@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import type { Page } from 'puppeteer-core';
 import { drawn, launch, setUpAndTearDown } from '../../support/browser.ts';
 import type { Env } from '../../support/browser.ts';
+import { WAIT_LIMIT } from '../../../packages/devtools-anywhere/test-support/until.ts';
 
 const built = existsSync(new URL('../../../packages/devtools-frontend/dist/anywhere_app.html', import.meta.url));
 const skip = built ? false : 'run `pnpm --filter @devtools-anywhere/devtools-frontend build:frontend` first';
@@ -20,7 +21,7 @@ setUpAndTearDown(
   () => env?.close()
 );
 
-async function waitFor(check: () => Promise<boolean>, what: string, timeout = 15000): Promise<void> {
+async function waitFor(check: () => Promise<boolean>, what: string, timeout = WAIT_LIMIT): Promise<void> {
   const start = Date.now();
   while (!(await check())) {
     if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${what}`);

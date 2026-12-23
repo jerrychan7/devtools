@@ -15,6 +15,7 @@ import type { Env, EventName, TestPage } from '../../../../test-support/conforma
 import { fixtureUrl, launchOopif } from '../../../../test-support/oopif/oopif.ts';
 import { chromeSide, get, type MergedSide, oursSide } from '../../../../test-support/oopif/merged-sides.ts';
 import { until } from '../../../../test-support/waits.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 for (const key of ['id', 'parentId', 'parentFrameId']) VOLATILE.add(key);
 
@@ -61,7 +62,7 @@ async function recorded() {
 async function sameLoader(marker: string) {
   for (const side of [t.ours, t.chrome]) {
     let sent: Protocol.Network.RequestWillBeSentEvent | undefined;
-    for (let i = 0; i < 100 && !sent; i++) {
+    for (const start = Date.now(); !sent && Date.now() - start < WAIT_LIMIT;) {
       sent = (await side.events('Network.requestWillBeSent')).find(e => e.request.url.includes(marker));
       if (!sent) await new Promise(r => setTimeout(r, 20));
     }
@@ -192,9 +193,9 @@ describe('a sandboxed iframe merged into the page', () => {
     return side.send('Runtime.evaluate', { contextId: get(created?.params['context'], 'id'), expression });
   }
 
-  /** Polls `get` till it gives a value, for up to 5 s; undefined if it never does. */
+  /** Polls `get` till it gives a value, for up to WAIT_LIMIT; undefined if it never does. */
   async function poll<T>(get: () => Promise<T | undefined>): Promise<T | undefined> {
-    for (let i = 0; i < 100; i++) {
+    for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
       const value = await get();
       if (value !== undefined) return value;
       await new Promise(r => setTimeout(r, 50));

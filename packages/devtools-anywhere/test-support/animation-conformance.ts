@@ -2,6 +2,7 @@ import { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { VOLATILE, launch, missingFields, openPage } from './conformance.ts';
 import type { Env, Side, TestPage } from './conformance.ts';
+import { WAIT_LIMIT } from './until.ts';
 
 // Shared by the Animation domain's conformance tests: the browser, the helpers, Chrome's own fields.
 
@@ -26,7 +27,7 @@ after(() => env?.close());
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 export async function until<T>(read: () => Promise<T | undefined>, what: string): Promise<T> {
-  for (const start = Date.now(); Date.now() - start < 5000; await sleep(20)) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT; await sleep(20)) {
     const value = await read();
     if (value !== undefined) return value;
   }

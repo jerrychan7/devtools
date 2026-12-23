@@ -9,6 +9,7 @@ import type { Env } from '../../../../test-support/conformance.ts';
 import { launchOopif } from '../../../../test-support/oopif/oopif.ts';
 import { chromeSide, get, oursSide, type Side } from '../../../../test-support/oopif/oopif-sides.ts';
 import { until } from '../../../../test-support/waits.ts';
+import { PAGE_WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 
@@ -268,7 +269,7 @@ async function overlay(side: Side) {
     side,
     `(async () => {
       const content = () => window.__devtoolsAnywhereTest?.overlay.drawnCalls().find(c => c[0] === 'drawHighlight')?.[1]?.paths?.[0]?.path;
-      for (let i = 0; i < 100 && !content(); i++) await new Promise(r => setTimeout(r, 50));
+      for (const start = Date.now(); !content() && Date.now() - start < ${PAGE_WAIT_LIMIT};) await new Promise(r => setTimeout(r, 50));
       const q = content()?.filter(v => typeof v === 'number');
       return q && [q[0], q[1], q[4], q[5]].map(Math.round); })()`,
     side.child

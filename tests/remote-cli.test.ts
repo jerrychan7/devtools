@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { WAIT_LIMIT } from '../packages/devtools-anywhere/test-support/until.ts';
 
 const FRONTENDS = fileURLToPath(new URL('e2e/frontends/', import.meta.url));
 
@@ -19,7 +20,7 @@ function run(args: string[], meanwhile?: (out: string) => Promise<void>): Promis
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error(`timed out: ${out}`));
-    }, 10000);
+    }, WAIT_LIMIT);
     const done = () => {
       clearTimeout(timer);
       child.kill();

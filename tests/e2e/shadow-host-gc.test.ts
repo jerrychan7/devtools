@@ -115,7 +115,7 @@ test('a shadow host moved away and back still has iframes added in its shadow tr
       const received = (frame?.contentWindow as (Window & { received?: Received }) | null | undefined)?.received;
       return (received ?? []).filter(m => m.method === 'Page.frameAttached').length > before;
     },
-    { timeout: 5000 },
+    {},
     before
   );
 });

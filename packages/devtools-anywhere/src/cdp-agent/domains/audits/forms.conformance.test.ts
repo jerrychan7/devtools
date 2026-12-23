@@ -2,7 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side } from '../../../../test-support/conformance.ts';
-import { until } from '../../../../test-support/until.ts';
+import { WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 setUpAndTearDown(
@@ -51,7 +51,7 @@ async function expectSteps(steps: [script: string, expected: string[]][]) {
       const others = (issues: string[]) => issues.filter(issue => !issue.includes(' fence-'));
       const same = () =>
         JSON.stringify(chrome) === JSON.stringify(want) && JSON.stringify(ours) === JSON.stringify(want);
-      for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
+      for (const start = Date.now(); Date.now() - start < WAIT_LIMIT; await new Promise(r => setTimeout(r, 50))) {
         chrome = others(await formIssues(t.chrome));
         ours = others(await formIssues(t.ours));
         if (same()) break;
@@ -366,7 +366,7 @@ describe('Audits form issues', () => {
       ];
       let chrome: string[] = [];
       let ours: string[] = [];
-      for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
+      for (const start = Date.now(); Date.now() - start < WAIT_LIMIT; await new Promise(r => setTimeout(r, 50))) {
         chrome = await formIssues(t.chrome);
         ours = await formIssues(t.ours);
         if (JSON.stringify([chrome, ours]) === JSON.stringify([want, want])) break;
@@ -409,7 +409,7 @@ describe('Audits form issues', () => {
       assert.deepEqual(await t.page.evaluate(n => window.__ours.slice(n).map(m => m.method), before), []);
       // Enabling again finds it, as a first enable would.
       await t.ours.send('Audits.enable');
-      for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
+      for (const start = Date.now(); Date.now() - start < WAIT_LIMIT; await new Promise(r => setTimeout(r, 50))) {
         if ((await formIssues(t.ours)).length) break;
       }
       assert.deepEqual(await formIssues(t.ours), ['FormEmptyIdAndNameAttributesForInputError r1 ']);

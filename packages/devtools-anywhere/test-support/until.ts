@@ -1,4 +1,17 @@
 /**
+ * How long a wait of the tests may take, in ms: as long as `launch` gives a command, and as Puppeteer's own
+ * waitFor* give a condition by default. It only ends a wait for what never comes, and says what that was: no
+ * test may pass or fail by it, however slow the machine is.
+ */
+export const WAIT_LIMIT = 30_000;
+
+/**
+ * The same for a wait that runs in the page, within one command: less than the command is given, so that the
+ * wait's own message is what is reported.
+ */
+export const PAGE_WAIT_LIMIT = 25_000;
+
+/**
  * Reads until `done` accepts what was read, and returns it. Fails after `timeout` ms, saying what
  * was waited for and what was read last. The timeout only bounds a wait that will not end: a test
  * must not depend on it.
@@ -22,7 +35,7 @@ export async function until<T>(
   read: () => unknown,
   doneOrWhat: ((value: T) => boolean) | string,
   whatOrLast?: string | (() => unknown),
-  timeout = 10_000
+  timeout = WAIT_LIMIT
 ): Promise<T> {
   const there = typeof doneOrWhat === 'string';
   const what = there ? doneOrWhat : whatOrLast;

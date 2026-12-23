@@ -7,6 +7,7 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Env, EventName, EventParams, Side, TestPage } from '../../../../../test-support/conformance.ts';
 import { addStyle, matched, nodeId, rule, style } from '../../../../../test-support/css-source.ts';
+import { WAIT_LIMIT } from '../../../../../test-support/until.ts';
 
 let env: Env | undefined;
 /** Our agent on one page, Chrome on another. */
@@ -52,7 +53,7 @@ async function each<T>(fn: (side: Side, t: TestPage) => Promise<T>): Promise<[T,
 
 /** The events of `method` since the last clear, once there is one (polled: they come over CDP). */
 async function arrived<E extends EventName>(side: Side, method: E): Promise<EventParams<E>[]> {
-  for (let deadline = Date.now() + 5000; ; await new Promise(r => setTimeout(r, 20))) {
+  for (let deadline = Date.now() + WAIT_LIMIT; ; await new Promise(r => setTimeout(r, 20))) {
     const events = await side.events(method);
     if (events.length || Date.now() > deadline) return events;
   }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -347,7 +348,7 @@ test('the window controls overlay ends the highlight, as Chrome does', async () 
       height: 50,
       color: { r: 0, g: 255, b: 0 },
     });
-    for (let i = 0; i < 100 && !(await highlightBoxes()).length; i++) await frames();
+    for (const start = Date.now(); !(await highlightBoxes()).length && Date.now() - start < WAIT_LIMIT;) await frames();
     assert.notDeepEqual(await highlightBoxes(), []);
     await t.ours.send('Overlay.setShowWindowControlsOverlay', config ? { windowControlsOverlayConfig: config } : {});
     assert.deepEqual(await highlightBoxes(), []);
@@ -371,7 +372,7 @@ async function highlightLeft(side: Side, run: (side: Side) => Promise<unknown>):
     return Array.from(pixels.data.slice(at, at + 3)).join() === '250,200,0';
   };
   // Ours draws once inspector-overlay.js is loaded.
-  for (let i = 0; i < 50 && !(await shown()); i++) await frames();
+  for (const start = Date.now(); !(await shown()) && Date.now() - start < WAIT_LIMIT;) await frames();
   await run(side);
   await frames();
   const left = await shown();
@@ -584,7 +585,7 @@ test('highlightFrame and highlightNode draw as Chrome draws them', async () => {
     await show(p.ours);
     // Ours draws once inspector-overlay.js is loaded.
     let ours = await shot();
-    for (let i = 0; i < 50 && mismatches(chrome, ours, all, 64); i++) {
+    for (const start = Date.now(); mismatches(chrome, ours, all, 64) && Date.now() - start < WAIT_LIMIT;) {
       await frames();
       ours = await shot();
     }
@@ -701,7 +702,7 @@ test('a persistent overlay that fails to compute leaves the others drawn, frame 
     });
     /** The width of the container drawn, once drawn. */
     const drawnWidth = async () => {
-      for (let i = 0; i < 100; i++) {
+      for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
         const width = await page.page.evaluate(
           () =>
             new Promise<number | undefined>(r =>
@@ -719,7 +720,7 @@ test('a persistent overlay that fails to compute leaves the others drawn, frame 
     };
     assert.equal(await drawnWidth(), 60);
     await page.page.evaluate(() => document.getElementById('good')?.style.setProperty('width', '90px'));
-    for (let i = 0; i < 100 && (await drawnWidth()) !== 90; i++);
+    for (const start = Date.now(); (await drawnWidth()) !== 90 && Date.now() - start < WAIT_LIMIT;);
     assert.equal(await drawnWidth(), 90);
   } finally {
     await page.page.close();

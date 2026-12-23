@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import type { ElementHandle, Frame, Page } from 'puppeteer-core';
 import { launch, setUpAndTearDown } from '../support/browser.ts';
 import type { Env } from '../support/browser.ts';
+import { waitFor } from '../support/real-frontend.ts';
 
 const built = existsSync(new URL('../../packages/devtools-frontend/dist/anywhere_app.html', import.meta.url));
 const skip = built ? false : 'run `pnpm --filter @devtools-anywhere/devtools-frontend build:frontend` first';
@@ -36,18 +37,6 @@ setUpAndTearDown(
   },
   () => env?.close()
 );
-
-async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Promise<NonNullable<T>> {
-  const start = Date.now();
-  for (;;) {
-    const value = await Promise.resolve()
-      .then(get)
-      .catch(() => null);
-    if (value) return value;
-    if (Date.now() - start > timeout) throw new Error('timed out');
-    await new Promise(r => setTimeout(r, 100));
-  }
-}
 
 /** The first element of the frontend, shadow trees included, that matches. */
 const find = (selector: string, text = '') =>

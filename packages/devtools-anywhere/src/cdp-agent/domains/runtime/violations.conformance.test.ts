@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { Page } from 'puppeteer-core';
 import { CDP_BUNDLE, launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
-import { until } from '../../../../test-support/until.ts';
+import { PAGE_WAIT_LIMIT, WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 setUpAndTearDown(
@@ -26,7 +26,7 @@ const CONFIG = [
 
 /** One side's violation messages, the time in them apart. */
 async function violations(side: Side, count: number) {
-  for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 20))) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT; await new Promise(r => setTimeout(r, 20))) {
     const entries = (await side.events('Log.entryAdded')).map(e => e.entry).filter(e => e.source === 'violation');
     if (entries.length >= count) {
       return entries
@@ -155,11 +155,15 @@ describe('Log.startViolationsReport', () => {
     assert.ok(env);
     const scope = env.baseUrl + '/packages/devtools-anywhere/test-support/';
     // The worker notes every fetch event; a cache-only fetch from the page would still be one.
-    await t.page.evaluate(async s => {
-      await navigator.serviceWorker.register(s + 'sw-fetch-log.js', { scope: s });
-      for (const start = Date.now(); !navigator.serviceWorker.controller; await new Promise(r => setTimeout(r, 50)))
-        if (Date.now() - start > 10000) throw new Error('timed out waiting for the worker to control the page');
-    }, scope);
+    await t.page.evaluate(
+      async (s, limit) => {
+        await navigator.serviceWorker.register(s + 'sw-fetch-log.js', { scope: s });
+        for (const start = Date.now(); !navigator.serviceWorker.controller; await new Promise(r => setTimeout(r, 50)))
+          if (Date.now() - start > limit) throw new Error('timed out waiting for the worker to control the page');
+      },
+      scope,
+      PAGE_WAIT_LIMIT
+    );
     try {
       await t.page.evaluate(`new Promise(r => {
         const script = document.createElement('script');
@@ -285,7 +289,7 @@ describe('Log.startViolationsReport in a parsed inline script', () => {
           .map(p => p.entry)
           .filter(e => e.source === 'violation')
           .map(e => ({ url: e.url, lineNumber: e.lineNumber, text: e.text }));
-      for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 20))) {
+      for (const start = Date.now(); Date.now() - start < WAIT_LIMIT; await new Promise(r => setTimeout(r, 20))) {
         const marked = (entries: { text: string }[]) => entries.some(e => e.text.startsWith("'setTimeout'"));
         if (marked(chromeEntries) && marked(await ours())) break;
       }

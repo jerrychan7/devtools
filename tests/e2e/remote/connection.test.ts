@@ -7,6 +7,7 @@ import type { Page } from 'puppeteer-core';
 import type { Protocol } from 'devtools-protocol';
 import { launch, setUpAndTearDown } from '../../support/browser.ts';
 import type { Env } from '../../support/browser.ts';
+import { WAIT_LIMIT } from '../../../packages/devtools-anywhere/test-support/until.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const BUNDLE = path.join(root, 'packages/devtools-anywhere/dist/devtools-anywhere.iife.js');
@@ -46,7 +47,7 @@ const received = () =>
     if (!frontend) throw new Error('no frontend frame');
     return frontend.received || [];
   });
-async function waitFor(predicate: (messages: ReceivedMessage[]) => boolean, timeout = 3000) {
+async function waitFor(predicate: (messages: ReceivedMessage[]) => boolean, timeout = WAIT_LIMIT) {
   const start = Date.now();
   for (;;) {
     const messages = await received();

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -239,7 +240,7 @@ test('without requestIdleCallback: warmed up from timers', async () => {
   try {
     assert.equal(await checks('.lz7'), 0);
     const start = Date.now();
-    while ((await checks('.lz7')) === 0 && Date.now() - start < 3000) await new Promise(r => setTimeout(r, 50));
+    while ((await checks('.lz7')) === 0 && Date.now() - start < WAIT_LIMIT) await new Promise(r => setTimeout(r, 50));
     assert.equal(await checks('.lz7'), 1);
   } finally {
     await t.ours.send('CSS.disable');

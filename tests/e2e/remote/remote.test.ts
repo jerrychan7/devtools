@@ -8,6 +8,7 @@ import type { Frame, Page } from 'puppeteer-core';
 import { startRemoteServer, type RemoteServer } from '@devtools-anywhere/remote-server';
 import { drawn, launch, type Env, setUpAndTearDown } from '../../support/browser.ts';
 import { DETACH_METHOD, HELLO_METHOD, PAGEHIDE_METHOD } from '../../../packages/relay-core/src/protocol.ts';
+import { waitFor } from '../../support/real-frontend.ts';
 
 const built = existsSync(new URL('../../../packages/devtools-frontend/dist/anywhere_app.html', import.meta.url));
 
@@ -43,18 +44,6 @@ setUpAndTearDown(
 );
 
 const origin = () => new URL(remote.url).origin;
-
-async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Promise<NonNullable<T>> {
-  const start = Date.now();
-  for (;;) {
-    const value = await Promise.resolve()
-      .then(get)
-      .catch(() => null);
-    if (value) return value;
-    if (Date.now() - start > timeout) throw new Error('timed out');
-    await new Promise(r => setTimeout(r, 100));
-  }
-}
 
 const targets = async (): Promise<Listed[]> => (await fetch(`${origin()}/json/list?token=${TOKEN}`)).json();
 const target = () => waitFor(async () => (await targets()).find(t => t.title === 'remote page'));

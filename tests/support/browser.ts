@@ -3,6 +3,7 @@ import { after, before } from 'node:test';
 import puppeteer, { type Browser, type Frame, type Page } from 'puppeteer-core';
 import { startServer } from '../../playground/server.ts';
 import { chromePath } from './chrome-path.ts';
+import { WAIT_LIMIT } from '../../packages/devtools-anywhere/test-support/until.ts';
 
 const CHROME = chromePath();
 
@@ -41,7 +42,7 @@ export async function launch(
       headless: true,
       // A new array: Puppeteer takes the features out of the one it is given.
       args: [...args, KEEP_BFCACHE],
-      protocolTimeout: 30_000,
+      protocolTimeout: WAIT_LIMIT,
       ...options,
     });
   } catch (e) {

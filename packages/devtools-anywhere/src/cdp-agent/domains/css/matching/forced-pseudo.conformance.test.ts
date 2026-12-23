@@ -420,7 +420,7 @@ test('the layer order follows a @media condition changing while forced', async (
           const el = document.getElementById('fw');
           return el !== null && getComputedStyle(el).color === want;
         },
-        { timeout: 2000 },
+        {},
         expected
       )
       .then(

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import type { Frame, Page } from 'puppeteer-core';
 import { launch, setUpAndTearDown } from '../support/browser.ts';
 import type { Env } from '../support/browser.ts';
+import { WAIT_LIMIT } from '../../packages/devtools-anywhere/test-support/until.ts';
 
 let env: Env | undefined;
 let page: Page;
@@ -29,7 +30,7 @@ setUpAndTearDown(
         frontend = found;
         break;
       }
-      assert.ok(Date.now() - start < 5000, 'the fake frontend');
+      assert.ok(Date.now() - start < WAIT_LIMIT, 'the fake frontend');
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     // The same color on both sides, so that an overlay over either shows.

@@ -117,7 +117,7 @@ const waitGrip = (height: number) =>
       const root = document.querySelector('devtools-anywhere')?.shadowRoot;
       return root?.querySelector<HTMLElement>('[title="Drag to resize"]')?.offsetHeight === height;
     },
-    { timeout: 3000 },
+    {},
     height
   );
 

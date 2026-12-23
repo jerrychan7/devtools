@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -29,7 +30,7 @@ async function settle() {
   };
   const start = Date.now();
   while (!((await done(t.ours)) && (await done(t.chrome)))) {
-    if (Date.now() - start > 5000) throw new Error('timed out waiting for the requests');
+    if (Date.now() - start > WAIT_LIMIT) throw new Error('timed out waiting for the requests');
     await new Promise(r => setTimeout(r, 20));
   }
 }

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import type { Protocol } from 'devtools-protocol';
 import { diffSubset, launch, openPage, setUpAndTearDown, waitForBoth } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
-import { until } from '../../../../test-support/until.ts';
+import { WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -641,7 +641,7 @@ describe('worlds of iframes', () => {
     );
     const [ours, chrome] = await both(async (side: Side) => {
       const old = ids[side === t.ours ? 0 : 1];
-      const deadline = Date.now() + 5000;
+      const deadline = Date.now() + WAIT_LIMIT;
       let next: Protocol.Runtime.ExecutionContextDescription | undefined;
       while (!next && Date.now() < deadline) {
         next = (await side.events('Runtime.executionContextCreated')).find(

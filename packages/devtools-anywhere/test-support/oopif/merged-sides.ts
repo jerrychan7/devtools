@@ -86,7 +86,6 @@ export async function oursSide(env: Env, { child, viewport, zoom }: MergedOption
   await page.goto(mergedUrl(env, { child, zoom }));
   await page.waitForFunction(() => 'DevtoolsAnywhere' in window);
   await page.waitForFunction(() => [...window.__devtoolsAnywhereTest.mergedFrames.frames()].length > 0, {
-    timeout: 5000,
     polling: 50,
   });
   await page.evaluate(() => {

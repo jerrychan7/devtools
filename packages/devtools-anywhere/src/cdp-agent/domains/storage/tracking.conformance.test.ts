@@ -180,7 +180,7 @@ async function seen(side: Side) {
 async function cleanUp(write: () => Promise<unknown>, ...events: EventName[]) {
   await clear();
   await t.page.evaluate(write);
-  for (const event of events) await waitForBoth(t, event, 1, 10_000);
+  for (const event of events) await waitForBoth(t, event);
   await fence();
   await clear();
 }
@@ -313,8 +313,8 @@ test('writes made by another tab are reported', async () => {
       };
     });
   });
-  await waitForBoth(t, 'Storage.cacheStorageContentUpdated', 1, 10_000);
-  await waitForBoth(t, 'Storage.indexedDBListUpdated', 1, 10_000);
+  await waitForBoth(t, 'Storage.cacheStorageContentUpdated');
+  await waitForBoth(t, 'Storage.indexedDBListUpdated');
   await sameEvents(seenByBucket);
   await cleanUp(
     async () => {
@@ -458,7 +458,7 @@ test('deleting a named bucket', async () => {
     chromeEvents.length = 0;
     await clear();
     await t.page.evaluate(() => navigator.storageBuckets.delete('to-delete'));
-    await waitForBoth(t, 'Storage.storageBucketDeleted', 1, 10_000);
+    await waitForBoth(t, 'Storage.storageBucketDeleted');
     await fence({ readers });
     const orderOf = (events: { method: string; params: unknown }[]) =>
       events.filter(e => e.method.startsWith('Storage.') && !ofFence(e)).map(e => e.method);

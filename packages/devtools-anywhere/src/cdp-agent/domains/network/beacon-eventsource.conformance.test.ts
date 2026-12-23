@@ -4,7 +4,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, EventName, Side, TestPage } from '../../../../test-support/conformance.ts';
-import { until } from '../../../../test-support/until.ts';
+import { PAGE_WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -185,7 +185,7 @@ const EVENT_SOURCE = `new Promise((resolve, reject) => {
     log.push('error ' + es.readyState);
     setTimeout(finish, 1000);
   };
-  const limit = setTimeout(() => reject(new Error('neither an event nor an error: ' + log)), 10000);
+  const limit = setTimeout(() => reject(new Error('neither an event nor an error: ' + log)), ${PAGE_WAIT_LIMIT});
   let finished = false;
   const finish = () => {
     if (finished) return;
@@ -261,8 +261,7 @@ describe('sendBeacon, EventSource and WebSocket', () => {
     await until(
       async () => (await log()).filter(l => l.startsWith('error')),
       errors => errors.length >= 3,
-      'three errors',
-      15_000
+      'three errors'
     );
     await offline(false);
     await t.page.evaluate(`window.__es.push('online')`);

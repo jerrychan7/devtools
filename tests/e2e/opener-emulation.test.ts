@@ -9,6 +9,8 @@ import { startRemoteServer, type RemoteServer } from '@devtools-anywhere/remote-
 import { startServer } from '../../playground/server.ts';
 import { launch, setUpAndTearDown } from '../support/browser.ts';
 import type { Env } from '../support/browser.ts';
+import { waitFor } from '../support/real-frontend.ts';
+import { WAIT_LIMIT } from '../../packages/devtools-anywhere/test-support/until.ts';
 
 let env: Env | undefined;
 let remote: RemoteServer | undefined;
@@ -29,18 +31,6 @@ setUpAndTearDown(
 );
 
 const KEY = 'devtools-anywhere:emulation';
-
-async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Promise<NonNullable<T>> {
-  const start = Date.now();
-  for (;;) {
-    const value = await Promise.resolve()
-      .then(get)
-      .catch(() => null);
-    if (value) return value;
-    if (Date.now() - start > timeout) throw new Error('timed out');
-    await new Promise(r => setTimeout(r, 100));
-  }
-}
 
 /** A stand-in remote DevTools client. */
 class Client {
@@ -223,8 +213,11 @@ test('restored from the back/forward cache, the page does not see the copy eithe
   }
 });
 
-/** What a tab opened on `target` sees of its opener's time zone and locale: at once, live, after the opener reloads. */
-async function openedOn(ours: boolean, target: string, tag: string) {
+/**
+ * What a tab opened on `target` sees of its opener's time zone and locale: at once, live, after the opener reloads.
+ * `shares`: whether it is to have the opener's, waited for; if not, it is given some time to take them wrongly.
+ */
+async function openedOn(ours: boolean, target: string, tag: string, shares: boolean) {
   assert.ok(env);
   const d = await drive(ours, env.baseUrl, tag);
   await d.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Tokyo' });
@@ -239,7 +232,7 @@ async function openedOn(ours: boolean, target: string, tag: string) {
   await tab.waitForFunction(() => document.readyState === 'complete');
   const settled = async (expected: string) => {
     // Ours hears it by message: given a few hellos to arrive. Chrome's are there at once.
-    await waitFor(async () => (await zone(tab)) === expected || null, 5000).catch(() => {});
+    await waitFor(async () => (await zone(tab)) === expected || null, shares ? WAIT_LIMIT : 5000).catch(() => {});
     return [await zone(tab), await tab.evaluate(() => Intl.DateTimeFormat().resolvedOptions().locale)];
   };
   const out: unknown[] = [await settled('Asia/Tokyo')];
@@ -260,18 +253,18 @@ test('a tab of the same site, another origin, shares its opener’s time zone an
   assert.ok(other);
   // The same host, another port.
   const target = other.url.replace('127.0.0.1', new URL(env?.baseUrl ?? '').hostname);
-  const chrome = await openedOn(false, target, 'site-chrome');
+  const chrome = await openedOn(false, target, 'site-chrome', true);
   assert.deepEqual(chrome[1], ['Europe/Berlin', 'de-DE']);
-  assert.deepEqual(await openedOn(true, target, 'site-ours'), chrome);
+  assert.deepEqual(await openedOn(true, target, 'site-ours', true), chrome);
 });
 
 test('a tab of another site does not', async () => {
   assert.ok(other && env);
   const host = new URL(env.baseUrl).hostname === 'localhost' ? '127.0.0.1' : 'localhost';
   const target = other.url.replace(new URL(other.url).hostname, host);
-  const chrome = await openedOn(false, target, 'cross-chrome');
+  const chrome = await openedOn(false, target, 'cross-chrome', false);
   assert.notEqual((chrome[0] as string[])[0], 'Asia/Tokyo');
-  assert.deepEqual(await openedOn(true, target, 'cross-ours'), chrome);
+  assert.deepEqual(await openedOn(true, target, 'cross-ours', false), chrome);
 });
 
 /** The page's frame: in shell mode, the shell's page iframe (the frontend's is elsewhere); else the main frame. */
@@ -445,7 +438,7 @@ test('hosts of several labels: shared within a registrable domain, not across a 
      * The opened tab's time zone, the cookies the opener wrote through the page's cookie setter other
      * than our probe's, and the warnings Chrome logged in the opener.
      */
-    const openedFrom = async (ours: boolean, opener: string, target: string, tag: string) => {
+    const openedFrom = async (ours: boolean, opener: string, target: string, tag: string, shares: boolean) => {
       const page = await dotted.browser.newPage();
       await page.evaluateOnNewDocument(() => {
         const writes: string[] = [];
@@ -492,7 +485,7 @@ test('hosts of several labels: shared within a registrable domain, not across a 
       const tab = await created;
       assert.ok(tab);
       await tab.waitForFunction(() => document.readyState === 'complete');
-      await waitFor(async () => (await zone(tab)) === 'Asia/Tokyo' || null, 4000).catch(() => {});
+      await waitFor(async () => (await zone(tab)) === 'Asia/Tokyo' || null, shares ? WAIT_LIMIT : 4000).catch(() => {});
       // The opener's, which tells the site of each message heard (the tab's first document cannot be hooked from here).
       const writes = await page.evaluate(() => Reflect.get(window, '__cookieWrites') as string[]);
       // Ours tells the site with a cookie of its own, set and removed through the page's setter (docs/limitations.md).
@@ -511,14 +504,19 @@ test('hosts of several labels: shared within a registrable domain, not across a 
       await page.close();
       return out;
     };
-    const cases: [string, string][] = [
-      [`http://a.example.com:${port(a)}`, `http://b.example.com:${port(b)}`],
-      [`http://a.github.io:${port(a)}`, `http://b.github.io:${port(b)}`],
+    /** The opener, the tab opened, and whether that has the opener's time zone. */
+    const cases: [string, string, boolean][] = [
+      [`http://a.example.com:${port(a)}`, `http://b.example.com:${port(b)}`, true],
+      [`http://a.github.io:${port(a)}`, `http://b.github.io:${port(b)}`, false],
     ];
     const chrome: unknown[] = [];
-    for (const [i, [opener, target]] of cases.entries()) {
-      chrome.push(await openedFrom(false, opener, target, `dotted-chrome-${i}`));
-      assert.deepEqual(await openedFrom(true, opener, target, `dotted-ours-${i}`), chrome[i], `${opener} → ${target}`);
+    for (const [i, [opener, target, shares]] of cases.entries()) {
+      chrome.push(await openedFrom(false, opener, target, `dotted-chrome-${i}`, shares));
+      assert.deepEqual(
+        await openedFrom(true, opener, target, `dotted-ours-${i}`, shares),
+        chrome[i],
+        `${opener} → ${target}`
+      );
     }
     // Chrome: example.com is a registrable domain, github.io a public suffix.
     assert.equal((chrome[0] as string[])[0], 'Asia/Tokyo');

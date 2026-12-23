@@ -14,6 +14,7 @@ import type { Page } from 'puppeteer-core';
 import { PROBE_BUNDLE, launch, openPage, setUpAndTearDown } from '../../../../../../test-support/conformance.ts';
 import type { Env, EventName, EventParams, Side, TestPage } from '../../../../../../test-support/conformance.ts';
 import { settled, until } from '../../../../../../test-support/waits.ts';
+import { PAGE_WAIT_LIMIT } from '../../../../../../test-support/until.ts';
 
 let env: Env | undefined;
 
@@ -234,7 +235,7 @@ async function importsOf(sheet: CSSStyleSheet | null | undefined): Promise<Map<s
     const start = Date.now();
     let imported = (rule as CSSImportRule).styleSheet;
     while (!imported?.cssRules.length) {
-      if (Date.now() - start > 5000) throw new Error(`${(rule as CSSImportRule).href} not loaded`);
+      if (Date.now() - start > PAGE_WAIT_LIMIT) throw new Error(`${(rule as CSSImportRule).href} not loaded`);
       await new Promise(r => setTimeout(r, 10));
       imported = (rule as CSSImportRule).styleSheet;
     }
@@ -252,7 +253,7 @@ const linked = (queries: string[]) =>
           const link = document.createElement('link');
           link.rel = 'stylesheet';
           link.href = `assets/frame.css?${q}`;
-          const timer = setTimeout(() => reject(new Error(`${link.href} not loaded`)), 5000);
+          const timer = setTimeout(() => reject(new Error(`${link.href} not loaded`)), PAGE_WAIT_LIMIT);
           link.onload = () => resolve(clearTimeout(timer));
           link.onerror = () => reject(new Error(`${link.href} failed`));
           document.head.append(link);
@@ -290,8 +291,8 @@ async function setUpSheets(styles: string[], text: string, links: string[], impo
     },
   });
 }
-// The page runs `setUpSheets` from its source: the helpers it calls must be there too.
-const SET_UP = `${importsOf.toString()}\nconst linked = ${linked.toString()};\n(${setUpSheets.toString()})`;
+// The page runs `setUpSheets` from its source: the helpers it calls, and what they use, must be there too.
+const SET_UP = `const PAGE_WAIT_LIMIT = ${PAGE_WAIT_LIMIT};\n${importsOf.toString()}\nconst linked = ${linked.toString()};\n(${setUpSheets.toString()})`;
 
 /** Runs `body` on a page set up by `setUpSheets`. */
 function withSheets(

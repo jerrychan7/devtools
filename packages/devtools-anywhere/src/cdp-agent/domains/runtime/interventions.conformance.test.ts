@@ -2,7 +2,7 @@ import { before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
-import { until } from '../../../../test-support/until.ts';
+import { WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 setUpAndTearDown(
@@ -14,7 +14,7 @@ setUpAndTearDown(
 
 /** One side's intervention messages, without the time and Chrome's stack trace. */
 async function interventions(side: Side, count: number) {
-  for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 20))) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT; await new Promise(r => setTimeout(r, 20))) {
     const entries = (await side.events('Log.entryAdded')).map(e => e.entry).filter(e => e.source === 'intervention');
     if (entries.length >= count) {
       return entries.map(({ source, level, text, url, lineNumber }) => ({ source, level, text, url, lineNumber }));

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import type { Page } from 'puppeteer-core';
 import { launch, setUpAndTearDown } from '../../../../../test-support/conformance.ts';
 import type { Env } from '../../../../../test-support/conformance.ts';
+import { PAGE_WAIT_LIMIT } from '../../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let page: Page;
@@ -33,7 +34,7 @@ setUpAndTearDown(
 );
 
 test("the CSS domain's edits call none of the page's CSSOM functions, and report nothing", async () => {
-  const seen = await page.evaluate(async () => {
+  const seen = await page.evaluate(async limit => {
     const session = window.DevtoolsAnywhere.createCdpSession();
     const changed: string[] = [];
     const added: { styleSheetId: string; ownerNode?: number; length: number; isConstructed: boolean }[] = [];
@@ -130,7 +131,7 @@ test("the CSS domain's edits call none of the page's CSSOM functions, and report
     // Nothing reported for ours, told by order rather than by a wait: a change of the page made
     // after them is, and alone.
     const changes = async (count: number) => {
-      for (let deadline = Date.now() + 5000; changed.length < count && Date.now() < deadline;)
+      for (let deadline = Date.now() + limit; changed.length < count && Date.now() < deadline;)
         await new Promise(r => setTimeout(r, 20));
       return { calls, changed: changed.length };
     };
@@ -149,7 +150,7 @@ test("the CSS domain's edits call none of the page's CSSOM functions, and report
       page,
       after: { ...(await changes(2)), rules },
     };
-  });
+  }, PAGE_WAIT_LIMIT);
   assert.deepEqual(seen, {
     kept: true,
     rules: 43,

@@ -6,6 +6,7 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { until } from '../../../../test-support/waits.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 type DomNode = Protocol.DOM.Node;
 
@@ -65,7 +66,7 @@ async function nodeIn(side: Side, id: string): Promise<DomNode> {
 const drawnQuads = async () => {
   let paths: { path: unknown[] }[] | undefined;
   // Drawn once inspector-overlay.js is loaded.
-  for (let i = 0; i < 100 && !paths; i++) {
+  for (const start = Date.now(); !paths && Date.now() - start < WAIT_LIMIT;) {
     const calls = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
     paths = (calls.find(c => c[0] === 'drawHighlight')?.[1] as { paths?: { path: unknown[] }[] } | undefined)?.paths;
     if (!paths) await t.page.evaluate(() => new Promise(r => requestAnimationFrame(r)));

@@ -151,7 +151,7 @@ test('a page that refuses to be framed is shown on its own, for the rest of the 
     });
   });
   await page.goto(url);
-  await page.waitForFunction(() => window.__pageScriptRan === true, { timeout: 8000 });
+  await page.waitForFunction(() => window.__pageScriptRan === true);
   assert.equal((await shellState()).inShell, false);
   await page.reload();
   await page.waitForFunction(() => window.__pageScriptRan === true);
@@ -161,10 +161,7 @@ test('a page that refuses to be framed is shown on its own, for the rest of the 
 test('a page that navigates the shell away is shown on its own after a few tries', async () => {
   await page.goto(url + '?bust');
   await page.waitForFunction(
-    () => window.__pageScriptRan === true && !document.getElementById('devtools-anywhere-page'),
-    {
-      timeout: 8000,
-    }
+    () => window.__pageScriptRan === true && !document.getElementById('devtools-anywhere-page')
   );
   assert.equal(await page.evaluate(() => sessionStorage.getItem('devtools-anywhere:shell-refused')), '1');
 });

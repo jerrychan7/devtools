@@ -2,7 +2,7 @@
 // page, for input or events to be through. None sleeps for a time to be long enough.
 import type { Page } from 'puppeteer-core';
 import type { EventName, Side, TestPage } from './conformance.ts';
-import { until } from './until.ts';
+import { PAGE_WAIT_LIMIT, until } from './until.ts';
 
 export { until };
 
@@ -12,19 +12,21 @@ export { until };
  */
 export async function frames(page: Pick<Page, 'evaluate'>, count: number): Promise<void> {
   const ran = await page.evaluate(
-    count =>
+    (count, timeout) =>
       new Promise<number>(resolve => {
         let done = 0;
-        const limit = setTimeout(() => resolve(done), 20_000);
+        const limit = setTimeout(() => resolve(done), timeout);
         requestAnimationFrame(function frame() {
           if (++done < count) return void requestAnimationFrame(frame);
           clearTimeout(limit);
           setTimeout(() => resolve(done));
         });
       }),
-    count
+    count,
+    PAGE_WAIT_LIMIT
   );
-  if (ran < count) throw new Error(`timed out after 20 s waiting for ${count} frames of the page, ${ran} ran`);
+  if (ran < count)
+    throw new Error(`timed out after ${PAGE_WAIT_LIMIT} ms waiting for ${count} frames of the page, ${ran} ran`);
 }
 
 /**

@@ -16,6 +16,7 @@ import {
   THIRD_HOST,
   type Step,
 } from '../../../../test-support/oopif/oopif.ts';
+import { until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 
@@ -303,12 +304,10 @@ test('ours: a detached iframe target starts clean when attached again, as a new 
     const evaluated = get(await ours.send('Runtime.evaluate', { expression: 'document.body' }, ours.child), 'result');
     await ours.send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true });
     await ours.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-    let session: unknown;
-    for (const start = Date.now(); session === undefined; await new Promise(r => setTimeout(r, 20))) {
+    const session = await until(async () => {
       const again = (await ours.events()).filter(e => e.method === 'Target.attachedToTarget' && e.sessionId === '');
-      session = again[1]?.params['sessionId'];
-      if (Date.now() - start > 5000) throw new Error('not attached again');
-    }
+      return again[1]?.params['sessionId'];
+    }, 'the iframe to be attached again');
     const child = String(session);
     // The old session's remote object is gone, as in a new Chrome session.
     const stale = await ours.send('Runtime.getProperties', { objectId: get(evaluated, 'objectId') }, child);

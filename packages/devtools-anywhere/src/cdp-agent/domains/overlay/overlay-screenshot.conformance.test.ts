@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -47,7 +48,7 @@ const CONFIG = { showInfo: true };
 async function start(side: Side) {
   await side.send('Overlay.setInspectMode', { mode: 'captureAreaScreenshot', highlightConfig: CONFIG });
   if (side === t.ours)
-    for (let i = 0; i < 100; i++) {
+    for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
       if (await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.screenshotReady())) break;
       await frames();
     }
@@ -458,7 +459,7 @@ test("the browser's own wheel scrolls the page under the tool, as Chrome's", asy
       await start(side);
       await t.page.mouse.move(100, 100);
       await t.page.mouse.wheel({ deltaY: 120 });
-      await t.page.waitForFunction(() => scrollY > 0, { timeout: 2000 }).catch(() => {});
+      await t.page.waitForFunction(() => scrollY > 0).catch(() => {});
       // Without the page's wheel listeners: Chrome's get the wheel, ours not, the overlay's iframe
       // having the browser's own mouse (docs/limitations.md); the scroll goes on to the page.
       const r = await t.page.evaluate(() => ({ scrolled: scrollY > 0 }));
@@ -480,9 +481,9 @@ test("the overlay's iframe taken out by the page mid-drag drops the drag: the mo
   // The page takes our layer out; it is put back as a new document, with no drag going.
   await t.page.evaluate(() => document.querySelector('[data-devtools-anywhere="overlay-screenshot"]')?.remove());
   for (
-    let i = 0;
-    i < 50 && !(await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.screenshotReady()));
-    i++
+    const start = Date.now();
+    !(await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.screenshotReady())) &&
+    Date.now() - start < WAIT_LIMIT;
   )
     await frames();
   await frames();

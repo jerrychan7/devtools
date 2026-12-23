@@ -6,6 +6,7 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../../../test-support/conformance.ts';
 import { settled, until } from '../../../../../../test-support/waits.ts';
+import { WAIT_LIMIT } from '../../../../../../test-support/until.ts';
 
 type DomNode = Protocol.DOM.Node;
 
@@ -134,7 +135,7 @@ async function appRule(call: (method: string, params?: object) => Promise<unknow
 
 /** The rule once found: a copy may still be loading. */
 async function eventually(call: (method: string, params?: object) => Promise<unknown>) {
-  for (let i = 0; i < 50; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     const found = await appRule(call).catch(() => null);
     if (found) return found;
     await new Promise(r => setTimeout(r, 100));

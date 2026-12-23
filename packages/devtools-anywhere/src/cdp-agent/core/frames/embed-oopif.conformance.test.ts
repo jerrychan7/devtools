@@ -16,6 +16,7 @@ import {
   type Side,
 } from '../../../../test-support/oopif/oopif-sides.ts';
 import { fixtureUrl, launchOopif, OopifPage } from '../../../../test-support/oopif/oopif.ts';
+import { WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 
@@ -58,11 +59,11 @@ async function value(page: OopifPage, expression: string, sessionId = page.sessi
 
 /** Waits until the page has heard `count` hellos and things have settled, and returns them. */
 async function hellos(page: OopifPage, count: number): Promise<Hello[]> {
-  const start = Date.now();
-  while (Number(await value(page, 'hellos.length')) < count) {
-    if (Date.now() - start > 10_000) throw new Error(`fewer than ${count} hellos`);
-    await new Promise(r => setTimeout(r, 50));
-  }
+  await until(
+    async () => Number(await value(page, 'hellos.length')),
+    heard => heard >= count,
+    `${count} hellos`
+  );
   await page.settle();
   return (await value(page, 'hellos')) as Hello[];
 }
@@ -379,13 +380,13 @@ test('ours: a cross-origin <embed> linked is a child target, its node a frame ow
 /**
  * What a side's client is told of the EMBED, sent without a frame, once its cross-origin document
  * loads: the DOM events about it since `from`, each with whether it carries a frame id and a
- * content document, waiting till one carries the frame id (or 5 s).
+ * content document, waiting till one carries the frame id (or WAIT_LIMIT).
  */
 async function embedResent(side: Side, from: number) {
   const about = (all: Received[]) =>
     all.slice(from).filter(e => /^DOM\.childNode(Inserted|Removed)$/.test(e.method) && e.sessionId === '');
   let found: Received[] = [];
-  for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 50))) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT; await new Promise(r => setTimeout(r, 50))) {
     found = about(await side.events());
     if (found.some(e => (get(e.params, 'node') as Protocol.DOM.Node | undefined)?.frameId)) break;
   }

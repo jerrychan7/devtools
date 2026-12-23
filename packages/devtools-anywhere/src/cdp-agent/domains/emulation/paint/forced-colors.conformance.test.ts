@@ -10,6 +10,7 @@ import type { Frame } from 'puppeteer-core';
 import type { Env, Side, TestPage } from '../../../../../test-support/conformance.ts';
 import { frames } from '../../../../../test-support/waits.ts';
 import { agreement, decodePng, mismatches, type Box, type Pixels } from '../../../../../test-support/png-pixels.ts';
+import { PAGE_WAIT_LIMIT, WAIT_LIMIT } from '../../../../../test-support/until.ts';
 
 /** Per channel, how far a pixel may be from Chrome's and still count as the same (antialiasing, dithering). */
 const TOLERANCE = 2;
@@ -435,7 +436,7 @@ for (const scheme of ['light', 'dark'] as const)
               el => getComputedStyle(el).backgroundImage !== 'none'
             ).length
         );
-      const until = Date.now() + 10_000;
+      const until = Date.now() + WAIT_LIMIT;
       let gradients = await left();
       while (gradients && Date.now() < until) {
         await new Promise(resolve => setTimeout(resolve, 50));
@@ -733,7 +734,7 @@ for (const scheme of ['light', 'dark'] as const)
      */
     const answering = async (frame: Frame, times: number, last = false): Promise<() => Promise<number>> => {
       await frame.evaluate(
-        (html, times, last) => {
+        (html, times, last, limit) => {
           const box = document.createElement('div');
           box.id = 'held';
           document.body.append(box);
@@ -748,28 +749,32 @@ for (const scheme of ['light', 'dark'] as const)
             observer.observe(box, { attributes: true, subtree: true });
             Reflect.set(window, '__held', { observer, added: () => added });
             box.insertAdjacentHTML('beforeend', html);
-            setTimeout(() => reject(new Error(`Waited 10s for ${times} answers to the marks: ${added}`)), 10_000);
+            setTimeout(
+              () => reject(new Error(`Waited ${limit} ms for ${times} answers to the marks: ${added}`)),
+              limit
+            );
           });
         },
         GRADIENT,
         times,
-        last
+        last,
+        PAGE_WAIT_LIMIT
       );
       return () =>
-        frame.evaluate(async () => {
+        frame.evaluate(async limit => {
           const state = Reflect.get(window, '__held') as { observer: MutationObserver; added(): number };
           state.observer.disconnect();
           const unmarked = () =>
             document.querySelectorAll('#held i:not([data-devtools-anywhere-forced-colors])').length;
-          const until = performance.now() + 10_000;
+          const until = performance.now() + limit;
           while (unmarked()) {
             if (performance.now() > until)
-              throw new Error(`Waited 10s for the last answers' marks: ${unmarked()} left`);
+              throw new Error(`Waited ${limit} ms for the last answers' marks: ${unmarked()} left`);
             await new Promise(resolve => setTimeout(resolve, 50));
           }
           document.getElementById('held')?.remove();
           return state.added();
-        });
+        }, PAGE_WAIT_LIMIT);
     };
 
     test('a document that answers the marks does not hold the scan of another, nor the next forced colors', async ctx => {

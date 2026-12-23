@@ -9,6 +9,7 @@ import type { Protocol } from 'devtools-protocol';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { decodePng, mismatches, type Pixels } from '../../../../test-support/png-pixels.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let t: TestPage;
@@ -121,7 +122,7 @@ const frames = () => t.page.evaluate(() => new Promise(r => requestAnimationFram
 
 /** What our overlay drew last, once it drew `count` calls (inspector-overlay.js loads first). */
 async function drawn(count: number): Promise<[string, Record<string, unknown>][]> {
-  for (let i = 0; i < 100; i++) {
+  for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
     await frames();
     const calls = await t.page.evaluate(() => window.__devtoolsAnywhereTest.overlay.drawnCalls());
     if (calls.length === count) return calls as [string, Record<string, unknown>][];
@@ -345,8 +346,7 @@ test('a draw that fails while the page has no root is tried again once the root 
   await t.page.evaluate(() => document.append(window.__root));
   // Tried again a while after the failure (drawing.ts's RETRY_AFTER), not never.
   await t.page.waitForFunction(
-    () => document.querySelector('[data-devtools-anywhere="overlay-device"]')?.shadowRoot?.firstElementChild,
-    { timeout: 6000 }
+    () => document.querySelector('[data-devtools-anywhere="overlay-device"]')?.shadowRoot?.firstElementChild
   );
   await t.ours.send('Overlay.setShowHinge', {});
   await drawn(0);
@@ -443,7 +443,7 @@ test('a hover drawing the page takes out is drawn again at once, not at the next
   await t.page.evaluate(() => document.querySelector('[data-devtools-anywhere="overlay-highlight-drawing"]')?.remove());
   // Put back by the top layer's observer, as a new document: the package goes in again and draws,
   // with no scroll or resize.
-  for (let i = 0; i < 20 && !(await installed()); i++) await frames();
+  for (const start = Date.now(); !(await installed()) && Date.now() - start < WAIT_LIMIT;) await frames();
   assert.equal(await installed(), true);
   await t.ours.send('Overlay.hideHighlight');
   await frames();

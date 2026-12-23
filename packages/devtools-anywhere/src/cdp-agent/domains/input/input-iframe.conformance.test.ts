@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { FENCE_KEY, frames, inputFence } from '../../../../test-support/waits.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 const FIXTURE = '/packages/devtools-anywhere/test-support/frames/frame-geometry.html';
 
@@ -129,8 +130,8 @@ async function run(side: Side, steps: (side: Side) => Promise<unknown>) {
   const start = Date.now();
   let result = await read();
   for (let stable = 0; stable < 6;) {
-    if (Date.now() - start > 20_000)
-      throw new Error(`what the page saw still changes after 20 s: ${JSON.stringify(result)}`);
+    if (Date.now() - start > WAIT_LIMIT)
+      throw new Error(`what the page saw still changes after ${WAIT_LIMIT} ms: ${JSON.stringify(result)}`);
     await frames(t.page, 3);
     const next = await read();
     stable = JSON.stringify(next) === JSON.stringify(result) ? stable + 1 : 0;

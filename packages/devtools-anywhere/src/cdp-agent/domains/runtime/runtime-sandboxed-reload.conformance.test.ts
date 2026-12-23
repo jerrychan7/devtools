@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import type { Env } from '../../../../../../tests/support/browser.ts';
 import { launchOopif } from '../../../../test-support/oopif/oopif.ts';
 import { chromeSide, get, type MergedSide, oursSide } from '../../../../test-support/oopif/merged-sides.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 let env: Env | undefined;
 let ours: MergedSide | undefined;
@@ -52,7 +53,7 @@ test("a sandboxed iframe reloading: its context destroyed, then the next one's c
     assert.ok(old !== undefined, 'the sandboxed frame has a context');
     await side.send('Runtime.evaluate', { expression: 'setTimeout(() => location.reload())', contextId: old });
     let after: typeof before = [];
-    for (let i = 0; i < 50; i++) {
+    for (const start = Date.now(); Date.now() - start < WAIT_LIMIT;) {
       after = (await side.events()).slice(before.length);
       if (after.some(e => contextOf(e, frameId) !== undefined)) break;
       await new Promise(r => setTimeout(r, 100));

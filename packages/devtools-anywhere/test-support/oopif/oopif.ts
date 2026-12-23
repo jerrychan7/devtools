@@ -4,6 +4,7 @@
 // for our agent's child targets. Findings are in oopif-notes.md.
 import type { ProtocolMapping } from 'devtools-protocol/types/protocol-mapping.js';
 import { launch, type Env } from '../../../../tests/support/browser.ts';
+import { WAIT_LIMIT } from '../until.ts';
 
 type Commands = ProtocolMapping.Commands;
 /** A command's params; `{}` for the commands that take none. */
@@ -133,7 +134,7 @@ export class RawCdp {
    * sending them, however slow the machine is, so the wait fails once none has come for `quiet` ms
    * (as long as `launch` gives a command); `limit` ends one whose events never end. The error says what was awaited and what is under way.
    */
-  async until<T>(find: () => T | undefined, what: string, { quiet = 30_000, limit = 60_000 } = {}): Promise<T> {
+  async until<T>(find: () => T | undefined, what: string, { quiet = WAIT_LIMIT, limit = 60_000 } = {}): Promise<T> {
     for (const start = Date.now(); ; await new Promise(r => setTimeout(r, 20))) {
       const found = find();
       if (found !== undefined) return found;
@@ -258,7 +259,7 @@ export async function settle(
   events: () => Promise<Recorded[]>,
   fence: () => Promise<unknown>,
   more: () => string | undefined | Promise<string | undefined> = () => undefined,
-  timeout = 15_000
+  timeout = WAIT_LIMIT
 ): Promise<void> {
   let seen = -1;
   for (const start = Date.now(); ;) {

@@ -10,6 +10,7 @@ import { build } from 'esbuild';
 import type { Page } from 'puppeteer-core';
 import { startRemoteServer, type RemoteServer } from '@devtools-anywhere/remote-server';
 import { launch, type Env, setUpAndTearDown } from '../../../../test-support/conformance.ts';
+import { WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 const support = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../test-support');
 
@@ -54,7 +55,7 @@ const out = (): Promise<Message[]> => page.evaluate(() => window.__harness?.out 
 const received = (name: string): Promise<Message[]> =>
   page.evaluate(name => window.__harness?.received(name) ?? [], name);
 
-async function waitFor<T>(get: () => Promise<T | undefined>, timeout = 5000): Promise<T> {
+async function waitFor<T>(get: () => Promise<T | undefined>, timeout = WAIT_LIMIT): Promise<T> {
   const start = Date.now();
   for (;;) {
     const value = await get();

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { frames as framesOf, inputFence } from '../../../../test-support/waits.ts';
+import { PAGE_WAIT_LIMIT } from '../../../../test-support/until.ts';
 
 // The page's boundary events (over, out, enter, leave) as the mouse moves between elements, into a
 // same-origin iframe and out of the viewport, and where input out of the viewport goes.
@@ -163,7 +164,7 @@ const changeThen =
           held.send();
           const { scheduling } = navigator;
           for (const start = performance.now(); !scheduling.isInputPending({ includeContinuous: true }); )
-            if (performance.now() - start > 10_000) throw new Error('timed out waiting for the input to be pending');
+            if (performance.now() - start > ${PAGE_WAIT_LIMIT}) throw new Error('timed out waiting for the input to be pending');
           (${change.toString()})();
         })()`
       );

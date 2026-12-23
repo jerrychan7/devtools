@@ -4,7 +4,7 @@ import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, TestPage } from '../../../../test-support/conformance.ts';
-import { until } from '../../../../test-support/until.ts';
+import { PAGE_WAIT_LIMIT, until } from '../../../../test-support/until.ts';
 
 let env: Env;
 let t: TestPage;
@@ -68,17 +68,18 @@ test('a registration made in another tab shows when the page gets focus', async 
  */
 const control = (script: string) =>
   t.page.evaluate(
-    async (src, s) => {
+    async (src, s, limit) => {
       const reg = await navigator.serviceWorker.register(src, { scope: s });
       const start = Date.now();
       while (navigator.serviceWorker.controller?.scriptURL !== src) {
-        if (Date.now() - start > 10000) throw new Error(`timed out waiting for ${src} to control the page`);
+        if (Date.now() - start > limit) throw new Error(`timed out waiting for ${src} to control the page`);
         if (reg.waiting?.scriptURL === src) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
         await new Promise(r => setTimeout(r, 50));
       }
     },
     script,
-    scope
+    scope,
+    PAGE_WAIT_LIMIT
   );
 
 /** The clients each side last listed on the worker of `script`, by the side's own target id. */
@@ -238,16 +239,17 @@ test('dispatchSyncEvent on a registration with no active worker succeeds without
 /** Registers `src` for the fixture's directory and waits until it is the waiting worker. */
 const waitFor = (src: string) =>
   t.page.evaluate(
-    async (src, s) => {
+    async (src, s, limit) => {
       const reg = await navigator.serviceWorker.register(src, { scope: s });
       const start = Date.now();
       while (reg.waiting?.scriptURL !== src) {
-        if (Date.now() - start > 10000) throw new Error(`timed out waiting for ${src} to wait`);
+        if (Date.now() - start > limit) throw new Error(`timed out waiting for ${src} to wait`);
         await new Promise(r => setTimeout(r, 50));
       }
     },
     src,
-    scope
+    scope,
+    PAGE_WAIT_LIMIT
   );
 const registered = (which: 'active' | 'waiting') =>
   t.page.evaluate(

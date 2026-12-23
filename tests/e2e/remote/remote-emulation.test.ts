@@ -14,6 +14,8 @@ import type { Page } from 'puppeteer-core';
 import { startRemoteServer, type RemoteServer } from '@devtools-anywhere/remote-server';
 import { drawn, frontendRequest, launch, setUpAndTearDown } from '../../support/browser.ts';
 import type { Env } from '../../support/browser.ts';
+import { WAIT_LIMIT } from '../../../packages/devtools-anywhere/test-support/until.ts';
+import { waitFor } from '../../support/real-frontend.ts';
 
 let env: Env | undefined;
 let remote: RemoteServer | undefined;
@@ -40,22 +42,10 @@ const metrics = (width: number, height: number) => ({
   mobile: false,
 });
 
-/** Waits for `check`, up to 5 s: what is read then is the caller's to compare. */
+/** Waits for `check`, up to WAIT_LIMIT: what is read then is the caller's to compare. */
 async function until(check: () => Promise<boolean>): Promise<void> {
-  for (const start = Date.now(); !(await check()) && Date.now() - start < 5000;)
+  for (const start = Date.now(); !(await check()) && Date.now() - start < WAIT_LIMIT;)
     await new Promise(r => setTimeout(r, 50));
-}
-
-async function waitFor<T>(get: () => T | Promise<T>, timeout = 15000): Promise<NonNullable<T>> {
-  const start = Date.now();
-  for (;;) {
-    const value = await Promise.resolve()
-      .then(get)
-      .catch(() => null);
-    if (value) return value;
-    if (Date.now() - start > timeout) throw new Error('timed out');
-    await new Promise(r => setTimeout(r, 100));
-  }
 }
 
 test("Chrome: overrides survive a reload, re-applied in the sessions' attach order", async () => {

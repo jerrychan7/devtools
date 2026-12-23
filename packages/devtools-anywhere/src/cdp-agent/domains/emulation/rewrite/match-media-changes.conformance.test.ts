@@ -305,7 +305,7 @@ test('an emulation undone in the frame it is set, by a width change or by cleari
     const untilSentinel = async (width: number) => {
       await t.page.setViewport({ width, height: 800 });
       await t.page
-        .waitForFunction(() => window.__mqChanges.some(c => c.label === 'sentinel'), { timeout: 10_000 })
+        .waitForFunction(() => window.__mqChanges.some(c => c.label === 'sentinel'))
         .catch(e => assert.fail(`waiting for the sentinel's change event: ${e}`));
       const fired = brief(await takeChanges(t));
       assert.equal(fired.pop(), 'sentinel.add1=true');
