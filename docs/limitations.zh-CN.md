@@ -315,6 +315,7 @@ devtools-anywhere 做不到的事，以及有意与 Chrome 不同的行为。接
 - **Chrome**：传输渲染好的页面画面。
 - **devtools-anywhere**：由 [snapDOM](https://github.com/zumerlab/snapdom) 从 DOM 重绘：canvas、视频、跨源图片可能缺失；每秒最多约 2 帧。输入以 `isTrusted: false` 的事件回放。
 - **enter 与 leave 事件**：回放的鼠标输入在经过的每个文档里都派发 `mouseenter`、`mouseleave`、`pointerenter`、`pointerleave`；Chrome 只在节点上加过这类监听器的文档里派发（加在 window 上的不算）。原因：页面看不到用 `addEventListener` 添加的监听器。
+- **拖放**：来自 DevTools 的鼠标输入在选中的文本上按下再拖动时，始终是普通拖动，页面照常收到移动和松开；Chrome 在按下后停留片刻再移动时会开始原生拖放，并取消指针（`pointercancel`）。原因：脚本派发的事件启动不了浏览器自己的拖放。
 - **鼠标不动时页面变化后的悬停**：与 Chrome 159 一样，页面在鼠标下变化（排版、移除、滚动）后，按鼠标的上一点重新取悬停，只派发边界事件。页面看不到排版，所以在会引起排版的变化之后重新取：悬停所在文档及其影子树的 DOM、属性和文本变化（closed 的声明式影子树页面拿不到，除非悬停就在其中）、加载、字体、滚动、视口尺寸变化、过渡与动画的开始和结束，动画进行时每帧都取。因此它也跟随 Chrome 要到下一次排版或鼠标移动才处理的变化：只改样式（`pointer-events`、`visibility`），以及 Chrome 不在主线程上跑的 transform、opacity 动画。在重新取悬停的那一帧里，它可能排在变化之前就排队的页面 animation frame 回调之后，Chrome 的排在所有回调之前；滚动后，它排在页面在 window 上捕获阶段的 scroll 监听器、以及在 document 上先于 agent 添加的捕获监听器之后，Chrome 的在 scroll 事件之前。原因：页面看不到自己的排版和一帧里的各个步骤，它的代码只能按排队的先后插在其前或其间运行。鼠标已在视口外、没有任何悬停时，页面变化后又在视口外按下或松开，Chrome 会多派发一次离开事件，这里不会：只监听悬停所在文档的变化。
 
 <a id="screenshots"></a>
