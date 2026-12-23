@@ -182,6 +182,9 @@ async function run(side: Side, steps: (Step | Action)[]) {
   changed = steps.some(step => typeof step === 'function');
   await side.send('Input.dispatchMouseEvent', move(50, 50) as never);
   await t.page.evaluate(() => {
+    // A drag of an earlier case leaves text selected. Chrome takes a press on it, once held for 150 ms,
+    // as the start of a drag and drop of that text, which cancels the pointer and keeps the mouse.
+    getSelection()?.removeAllRanges();
     if (window.__inputEvents) window.__inputEvents.length = 0;
   });
   for (const step of steps)
