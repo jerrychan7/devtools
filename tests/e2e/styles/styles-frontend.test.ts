@@ -15,6 +15,7 @@ import {
   waitFor,
   setUpAndTearDown,
 } from '../../support/real-frontend.ts';
+import { WAIT_LIMIT } from '../../../packages/devtools-anywhere/test-support/until.ts';
 
 let env: Env | undefined;
 let page: Page;
@@ -95,7 +96,7 @@ async function state(property: string) {
     try {
       return await readState(property);
     } catch (error) {
-      if (Date.now() - start > 15000) throw error;
+      if (Date.now() - start > WAIT_LIMIT) throw error;
       await new Promise(r => setTimeout(r, 100));
     }
   }
