@@ -224,6 +224,8 @@ test('the Sources panel shows source and Watch, without breakpoints or pausing c
   const addWatch = async () =>
     // asElement() is typed as a handle to any Node; the page function returns an Element or null.
     (await query('[aria-label="Add watch expression"]')).asElement() as ElementHandle<Element> | null;
+  // At rest first: a pane still being laid out moves the button between finding where it is and the click.
+  await idle(frontend);
   await (await waitFor(async () => laidOut(await addWatch()))).click();
   // As in Chrome, adding a watch expression starts editing it: its prompt takes the focus. That
   // prompt is clicked (other prompts may be in the DOM), which also gives the frontend's frame the keys.
@@ -236,9 +238,16 @@ test('the Sources panel shows source and Watch, without breakpoints or pausing c
         return active?.matches('.text-prompt[contenteditable]') ? active : null;
       })
     ).asElement() as ElementHandle<Element> | null;
-  await (await waitFor(async () => laidOut(await prompt()))).click();
+  await waitFor(prompt);
+  await idle(frontend);
+  const editing = await waitFor(async () => laidOut(await prompt()));
+  await editing.click();
   await frontend.page().keyboard.type('document.title');
-  await frontend.page().keyboard.press('Enter');
+  // Leaving the prompt commits it. Not Enter: once suggestions are shown, 250 ms after the first key, it takes
+  // the one selected and the prompt goes on being edited.
+  await editing.evaluate(el => {
+    if (el instanceof HTMLElement) el.blur();
+  });
   await waitFor(async () => (await text()).includes('document.title: "real frontend"'));
 
   // Clicking a line number sets no breakpoint.
