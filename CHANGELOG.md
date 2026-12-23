@@ -52,6 +52,7 @@ Based on Chrome 159 (159.0.8154.13).
 - A `<link>` or `@import` whose file is missing (a 404, say) is reported with `CSS.styleSheetAdded` as soon as its loading fails, as in Chrome 159: before, its empty sheet was told of only when something else changed the style sheets. Its header has `loadingFailed` true, but for a file from another origin without CORS (see [limitations](docs/limitations.md#cross-origin-style-sheets)).
 - The Accessibility pane no longer asks the page for the same data about 60 times a second once it has been opened, even while hidden, as Chrome 159's own DevTools does: it asks when another element is selected, or when the element, one of its ancestors or the page's nodes change. This spares the network and the phone in remote debugging.
 - A cross-origin iframe that navigates or reloads keeps its target, and its debugging session, however long its agent takes to load, as in Chrome 159. On a slow network the target was dropped 2 seconds after the page's load and came back as a new one. The iframe's page needs this version's probe.
+- A value typed quickly in the Styles pane is no longer lost when the page is slow to answer: committing it (Enter, Tab or a click elsewhere) while the preview of an earlier letter was still under way left the style at that letter (`color: b;` for `blue`), and Escape kept the preview instead of restoring the old value. Chrome 159's own DevTools does this too.
 
 ## 0.5.0
 

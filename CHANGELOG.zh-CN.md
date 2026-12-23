@@ -52,6 +52,7 @@
 - `<link>` 或 `@import` 的文件不存在（如返回 404）时，加载一失败就用 `CSS.styleSheetAdded` 报告，与 Chrome 159 一致：以前要等到别的样式表变动时，才会带出这张空样式表。它的 header 里 `loadingFailed` 为 true，没有 CORS 的跨源文件除外（见[限制](docs/limitations.zh-CN.md#cross-origin-style-sheets)）。
 - 无障碍面板打开过之后，不再每秒约 60 次向页面请求同一份数据（隐藏后也不停，Chrome 159 自带的 DevTools 也是这样）：只在选中别的元素，或该元素、它的祖先、页面的节点有变化时才请求。远程调试时省下网络和手机的开销。
 - 跨域 iframe 导航或重载后，不论它的 agent 加载多久，都保留原来的 target 和调试会话，与 Chrome 159 一致。此前在慢网络上，页面 load 2 秒后 target 就被移除，之后作为新 target 重新出现。iframe 页面需要使用本版本的探针。
+- 页面响应慢时，在样式面板里快速输入的值不再丢失：以前，如果前面字母的预览还没完成就提交（按 Enter、Tab 或点击别处），样式会停在那个字母上（输入 `blue`，留下 `color: b;`）；按 Esc 则会留下预览，不恢复原值。Chrome 159 自带的 DevTools 也有这个问题。
 
 ## 0.5.0
 

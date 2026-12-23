@@ -260,10 +260,8 @@ async function type(text: string) {
 
 /**
  * Types `value` into the value editor that has the focus, and commits it once `property` computes
- * to `computed`. The pane applies a value as it is typed, one edit at a time. Upstream drops a
- * value committed while such an edit is unanswered: its answer redraws the section, and the
- * committed edit is skipped as its row is gone (StylePropertyTreeElement.applyStyleText). Chrome's
- * own DevTools does the same when CSS.setStyleTexts is slow to answer.
+ * to `computed`: the value as typed was applied, and its edit answered, before it is committed. The
+ * tests that hold those answers back cover committing earlier.
  */
 async function typeValue(value: string, property: string, computed: string) {
   await waitFor(() => focused('.value'));
@@ -334,6 +332,169 @@ test('adding a property and removing it', { skip }, async () => {
   await page.keyboard.press('Enter');
   await waitFor(async () => (await state('margin-top')).computed !== '3px');
   assert.doesNotMatch((await state('margin')).text, /margin: 3px/);
+});
+
+/** Holds back the answers to CSS.setStyleTexts until released, as if the page were slow to give them. */
+async function holdEdits() {
+  const held = await frontend.evaluateHandle(async () => {
+    // The built frontend has no type declarations; only this much of it is used.
+    type Events = { dispatchEventToListeners(type: string, data: unknown): void };
+    type Host = { InspectorFrontendHost: { InspectorFrontendHostInstance: { events: Events } } };
+    const src = document.querySelector<HTMLScriptElement>('script[type=module]')?.src ?? '';
+    const { InspectorFrontendHost }: Host = await (await import(src)).modules['core/host/host.js']();
+    const { events } = InspectorFrontendHost.InspectorFrontendHostInstance;
+    const edits = new Set<number>();
+    const onSent = (e: MessageEvent) => {
+      if (e.source !== window || typeof e.data !== 'string') return;
+      const { id, method }: { id: number; method: string } = JSON.parse(e.data);
+      if (method === 'CSS.setStyleTexts') edits.add(id);
+    };
+    parent.addEventListener('message', onSent);
+    const answers: (() => void)[] = [];
+    // Every answer from the page goes through this method of the host's events.
+    const dispatch = events.dispatchEventToListeners;
+    events.dispatchEventToListeners = (type, data) => {
+      const answer = () => dispatch.call(events, type, data);
+      if (typeof data === 'string' && edits.has(JSON.parse(data).id)) answers.push(answer);
+      else answer();
+    };
+    return {
+      count: () => answers.length,
+      release() {
+        parent.removeEventListener('message', onSent);
+        events.dispatchEventToListeners = dispatch;
+        for (const answer of answers) answer();
+      },
+    };
+  });
+  return {
+    /** Until the page has applied an edit whose answer is held. */
+    arrived: () => waitFor(() => held.evaluate(held => held.count() > 0)),
+    release: () => held.evaluate(held => held.release()),
+  };
+}
+
+/**
+ * Waits until the suggestions shown, if any, are for `text`. They follow the text a little later,
+ * and Enter and Tab accept the one selected: `black`, for `blue` typed over the list for `b`.
+ */
+const suggestionsFollow = (text: string) =>
+  waitFor(() =>
+    frontend.evaluate(text => {
+      const walk = (root: Document | ShadowRoot): Element | null => {
+        const found = root.querySelector('.suggest-box .selected .suggestion-title');
+        if (found) return found;
+        for (const el of root.querySelectorAll('*')) {
+          const inside = el.shadowRoot && walk(el.shadowRoot);
+          if (inside) return inside;
+        }
+        return null;
+      };
+      const selected = walk(document)?.textContent;
+      return selected === undefined || (text !== '' && selected.startsWith(text));
+    }, text)
+  );
+
+/**
+ * Types `value` in the value editor that has the focus, its first letter's edit left unanswered:
+ * the rest is typed once the page has applied that one.
+ */
+async function typeUnanswered(value: string) {
+  await waitFor(() => focused('.value'));
+  const held = await holdEdits();
+  await keys(value.charAt(0), '.value');
+  await held.arrived();
+  for (let i = 1; i < value.length; i++) {
+    await page.keyboard.type(value.charAt(i));
+    await editorHolds(value.slice(0, i + 1), '.value');
+  }
+  await suggestionsFollow(value);
+  return held;
+}
+
+/** Leaves the editor that has the focus with Escape, the first of which only closes its suggestions. */
+const cancel = () =>
+  waitFor(async () => {
+    if (!(await editing())) return true;
+    await page.keyboard.press('Escape');
+    return false;
+  });
+
+/** The names and values the Styles pane shows in the section of the rule `.e2e`. */
+const shown = async () =>
+  (await inRule('.e2e', '.sidebar-pane-closing-brace')).evaluate(brace => {
+    const lines: string[] = [];
+    const walk = (root: Element | ShadowRoot) => {
+      for (const li of root.querySelectorAll('li')) {
+        const [name, value] = ['.webkit-css-property', '.value'].map(part =>
+          li.querySelector(part)?.textContent.trim()
+        );
+        // A shorthand's longhands are not listed.
+        if (name !== undefined && !li.closest('ol.children')) lines.push(`${name}: ${value}`);
+      }
+      for (const el of root.querySelectorAll('*')) if (el.shadowRoot) walk(el.shadowRoot);
+    };
+    const section = brace.closest('.styles-section');
+    if (section) walk(section);
+    return lines;
+  });
+
+const rule = (...declarations: string[]) => `.e2e {\n${declarations.map(d => `  ${d};\n`).join('')}}\n` + MORE;
+
+test('Escape takes back a preview that is still unanswered', { skip }, async () => {
+  await edit(() => find('.webkit-css-property', 'color'));
+  await page.keyboard.press('Tab');
+  const held = await typeUnanswered('green');
+  await cancel();
+  await held.release();
+  await idle(frontend);
+  assert.equal((await state('color')).text, rule('color: blue', 'padding: 1px'));
+  assert.deepEqual(await shown(), ['color: blue', 'padding: 1px']);
+});
+
+test('Escape removes a new property whose preview is still unanswered', { skip }, async () => {
+  await edit(() => inRule('.e2e', '.sidebar-pane-closing-brace'), true);
+  await keys('margin', '.webkit-css-property');
+  await page.keyboard.type(':');
+  const held = await typeUnanswered('3px');
+  await cancel();
+  await held.release();
+  await idle(frontend);
+  assert.equal((await state('margin-top')).text, rule('color: blue', 'padding: 1px'));
+  assert.deepEqual(await shown(), ['color: blue', 'padding: 1px']);
+});
+
+test('Tab commits a value whose preview is still unanswered, and the next one', { skip }, async () => {
+  await edit(() => find('.webkit-css-property', 'color'));
+  await page.keyboard.press('Tab');
+  const color = await typeUnanswered('green');
+  await page.keyboard.press('Tab');
+  await color.release();
+  // On to the name of the next property, and its value.
+  await editorHolds('padding', '.webkit-css-property');
+  await page.keyboard.press('Tab');
+  const padding = await typeUnanswered('2px');
+  await page.keyboard.press('Tab');
+  await padding.release();
+  await editorHolds('', '.webkit-css-property');
+  await cancel();
+  await idle(frontend);
+  assert.equal((await state('color')).text, rule('color: green', 'padding: 2px'));
+  assert.deepEqual(await shown(), ['color: green', 'padding: 2px']);
+});
+
+test('Enter commits a value whose preview is still unanswered', { skip }, async () => {
+  await edit(() => find('.webkit-css-property', 'color'));
+  await page.keyboard.press('Tab');
+  const held = await typeUnanswered('blue');
+  await page.keyboard.press('Enter');
+  await held.release();
+  await editorHolds('padding', '.webkit-css-property');
+  await cancel();
+  await idle(frontend);
+  assert.equal((await state('color')).computed, 'rgb(0, 0, 255)');
+  assert.equal((await state('color')).text, rule('color: blue', 'padding: 2px'));
+  assert.deepEqual(await shown(), ['color: blue', 'padding: 2px']);
 });
 
 test('changing the selector writes it as typed', { skip }, async () => {
