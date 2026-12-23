@@ -254,9 +254,10 @@ describe('sendBeacon, EventSource and WebSocket', () => {
             resolve(log);
           }
         });
+        // In the same task as the source is made: a later one may come after its first error.
+        log.push('offline');
       })`
     );
-    await t.page.evaluate(`window.__es.push('offline')`);
     await until(
       async () => (await log()).filter(l => l.startsWith('error')),
       errors => errors.length >= 3,
