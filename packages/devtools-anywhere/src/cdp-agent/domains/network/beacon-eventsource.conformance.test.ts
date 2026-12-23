@@ -108,28 +108,41 @@ async function eventsOf(side: Side, marker: string) {
     });
 }
 
+/** Whether every request and socket of `list` has ended, and there is one. */
+function allEnded(list: Awaited<ReturnType<typeof eventsOf>>) {
+  const ends = list.filter(e => /^(loadingFinished|loadingFailed|webSocketClosed)$/.test(e.name)).length;
+  const starts = list.filter(e => /^(requestWillBeSent|webSocketCreated)$/.test(e.name)).length;
+  return starts > 0 && ends === starts;
+}
+
 /** What the page and the side's client see of `code` run with `marker` under `setup`. */
 async function on(side: Side, setup: keyof typeof SETUPS, marker: string, code: string) {
   const [setUp, tearDown] = SETUPS[setup];
+  const upper = marker.toUpperCase();
   await side.clear();
   await setUp(side);
-  const seen: unknown = await t.page.evaluate(
-    code
-      .replaceAll('UPMARK', marker.toUpperCase())
-      .replaceAll('MARK', marker)
-      .replaceAll('OTHER', other)
-      .replaceAll('WSORIGIN', (env?.baseUrl ?? '').replace('http', 'ws'))
-  );
-  await tearDown(side);
-  const sent = () => hits.filter(h => h.toLowerCase().includes(marker)).length;
-  // Until every request and socket of the marker has ended, and the beacons sent have arrived.
-  const events = await until(async () => {
-    const list = await eventsOf(side, marker);
-    const ends = list.filter(e => /^(loadingFinished|loadingFailed|webSocketClosed)$/.test(e.name)).length;
-    const starts = list.filter(e => /^(requestWillBeSent|webSocketCreated)$/.test(e.name)).length;
-    return starts > 0 && ends === starts && (setup !== 'normal' || !code.includes('UPMARK') || sent() > 0) && list;
-  }, `the requests of ${marker} to end`);
-  return { seen, events, hits: sent() };
+  try {
+    const seen: unknown = await t.page.evaluate(
+      code
+        .replaceAll('UPMARK', upper)
+        .replaceAll('MARK', marker)
+        .replaceAll('OTHER', other)
+        .replaceAll('WSORIGIN', (env?.baseUrl ?? '').replace('http', 'ws'))
+    );
+    const sent = () => hits.filter(h => h.toLowerCase().includes(marker)).length;
+    // Until every request and socket of the marker has ended, and the beacons sent have arrived.
+    // The setup stays until then, for the beacon to the other origin too: sendBeacon() returns
+    // before Chrome starts the request, which would go out if Chrome were online again by then.
+    const events = await until(async () => {
+      const list = await eventsOf(side, marker);
+      if (!allEnded(list)) return false;
+      if (!code.includes('UPMARK')) return list;
+      return (setup === 'normal' ? sent() > 0 : allEnded(await eventsOf(side, upper))) && list;
+    }, `the requests of ${marker} to end`);
+    return { seen, events, hits: sent() };
+  } finally {
+    await tearDown(side);
+  }
 }
 
 /** `known` turns Chrome's result into what the page can know of it, where it cannot know all. */
