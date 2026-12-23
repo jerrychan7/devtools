@@ -125,6 +125,11 @@ function sawAt(now: number): typeof last {
 
 /** Time spent on searches in this frame's draw, given back once it returns. */
 let spent = 0;
+/**
+ * The step of performance.now() in a page not cross-origin isolated, in ms: a small chunk may measure
+ * as none, by which the next would take thousands of elements at once.
+ */
+const CLOCK_STEP = 0.1;
 /** Time one element takes, from the last chunk: sizes the next one. */
 let perElement = 0.05;
 
@@ -143,7 +148,7 @@ function advance(container: Element, pass: Pass, queries: ContainerQueries): boo
     const rules = queries(chunk);
     chunk.forEach((d, i) => queriesContainer(container, d, rules[i]) && pass.found.push(d));
     const took = performance.now() - start;
-    perElement = Math.max(took / Math.min(size, pass.els.length - pass.next), 0.001);
+    perElement = Math.max(took, CLOCK_STEP) / Math.min(size, pass.els.length - pass.next);
     pass.next += size;
     pass.took += took;
     spend(took);
