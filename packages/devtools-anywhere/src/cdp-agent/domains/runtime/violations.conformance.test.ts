@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import type { Page } from 'puppeteer-core';
 import { CDP_BUNDLE, launch, openPage, setUpAndTearDown } from '../../../../test-support/conformance.ts';
 import type { Env, Side, TestPage } from '../../../../test-support/conformance.ts';
 import { until } from '../../../../test-support/until.ts';
@@ -23,7 +24,7 @@ const CONFIG = [
   { name: 'discouragedAPIUse', threshold: -1 },
 ] as const;
 
-/** One side's violation messages, the time in them rounded to tens of ms. */
+/** One side's violation messages, the time in them apart. */
 async function violations(side: Side, count: number) {
   for (const start = Date.now(); Date.now() - start < 5000; await new Promise(r => setTimeout(r, 20))) {
     const entries = (await side.events('Log.entryAdded')).map(e => e.entry).filter(e => e.source === 'violation');
@@ -34,12 +35,52 @@ async function violations(side: Side, count: number) {
           url: e.url,
           lineNumber: e.lineNumber,
           stackTrace: e.stackTrace,
-          text: e.text.replace(/\d+ms$/, ms => `${Math.round(parseInt(ms) / 10) * 10}ms`),
+          text: e.text.replace(/\d+ms$/, '<n>ms'),
+          ms: Number(/(\d+)ms$/.exec(e.text)?.[1]),
         }))
         .sort((a, b) => a.text.localeCompare(b.text));
     }
   }
   throw new Error(`timed out waiting for ${count} violations: ${JSON.stringify(await side.events('Log.entryAdded'))}`);
+}
+
+type Violation = Awaited<ReturnType<typeof violations>>[number];
+
+/** The `invoker` of the scripts the browser times, for each handler whose time is checked. */
+const INVOKERS: Record<string, string> = {
+  click: 'BODY.onclick',
+  setTimeout: 'TimerHandler:setTimeout',
+  requestAnimationFrame: 'FrameRequestCallback',
+};
+
+/**
+ * The same messages, the time in ours the one the browser's long animation frames give the handler.
+ * It holds Chrome's, but is no measure of the machine alone: Chrome makes up its own message within
+ * it, which takes from some ms to tens on a slow machine.
+ */
+async function assertSame(page: Page, ours: Violation[], chrome: Violation[]) {
+  const untimed = (all: Violation[]) => all.map(e => ({ ...e, ms: undefined }));
+  assert.deepEqual(untimed(ours), untimed(chrome));
+  const timed = await page.evaluate(
+    () =>
+      new Promise<{ invoker: string; ms: number }[]>(resolve =>
+        new PerformanceObserver((list, observer) => {
+          observer.disconnect();
+          const scripts = list.getEntries().flatMap(e => Reflect.get(e, 'scripts'));
+          resolve(scripts.map(({ invoker, duration }) => ({ invoker, ms: Math.round(duration) })));
+        }).observe({ type: 'long-animation-frame', buffered: true })
+      )
+  );
+  ours.forEach(({ text, ms }, i) => {
+    const invoker = INVOKERS[/^'(\w+)'/.exec(text)?.[1] ?? ''];
+    const what = `${text}: ours ${ms}, Chrome's ${chrome[i]?.ms}, the browser's ${JSON.stringify(timed)}`;
+    assert.ok(
+      timed.some(e => e.invoker === invoker && e.ms === ms),
+      what
+    );
+    // Rounded by each side in its way.
+    assert.ok((chrome[i]?.ms ?? NaN) <= ms + 1, what);
+  });
 }
 
 describe('Log.startViolationsReport', () => {
@@ -70,7 +111,7 @@ describe('Log.startViolationsReport', () => {
     // An added inline script has no URL: the line is in its own text.
     const chrome = await violations(t.chrome, 2);
     const ours = await violations(t.ours, 2);
-    assert.deepEqual(ours, chrome);
+    await assertSame(t.page, ours, chrome);
     assert.ok(chrome.every(e => typeof e.lineNumber === 'number'));
   });
 
@@ -84,7 +125,7 @@ describe('Log.startViolationsReport', () => {
     await t.page.click('body');
     const chrome = await violations(t.chrome, 2);
     const ours = await violations(t.ours, 2);
-    assert.deepEqual(ours, chrome);
+    await assertSame(t.page, ours, chrome);
     assert.deepEqual(
       chrome.map(e => e.lineNumber),
       [10, 5]
@@ -102,7 +143,8 @@ describe('Log.startViolationsReport', () => {
     await t.page.click('body');
     const chrome = await violations(t.chrome, 2);
     const ours = await violations(t.ours, 2);
-    assert.deepEqual(
+    await assertSame(
+      t.page,
       ours,
       chrome.map(e => ({ ...e, lineNumber: undefined }))
     );
@@ -128,7 +170,8 @@ describe('Log.startViolationsReport', () => {
       await t.page.click('body');
       const chrome = await violations(t.chrome, 2);
       const ours = await violations(t.ours, 2);
-      assert.deepEqual(
+      await assertSame(
+        t.page,
         ours,
         chrome.map(e => ({ ...e, lineNumber: undefined }))
       );
