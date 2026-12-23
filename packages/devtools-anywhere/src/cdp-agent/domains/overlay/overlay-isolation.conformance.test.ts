@@ -296,12 +296,14 @@ const recorded = () => t.page.evaluate(() => (window as unknown as { __log: stri
  * there, a release where the last left off. The element's inline style after, and the page's events
  * from the press to the release. The moves say the left button is held (`button`) when `held`, as
  * the browser's own input does: Chrome's overlay then has them all; else the page gets them too.
+ * Frames go by after each step: the hover is taken again in the frame after the one that lays the new
+ * size out, and whether that came before the next step would depend on how fast the machine is.
  */
 async function drag(side: Side, id: string, resizer: keyof typeof RESIZERS, moves: Move[], held = false) {
   await show(side, [id]);
   const start = await contentPoint(id, RESIZERS[resizer]);
-  const mouse = (type: string, x: number, y: number, buttons: number) =>
-    side.send('Input.dispatchMouseEvent', {
+  const mouse = async (type: string, x: number, y: number, buttons: number) => {
+    await side.send('Input.dispatchMouseEvent', {
       type: type as 'mouseMoved',
       x,
       y,
@@ -309,6 +311,9 @@ async function drag(side: Side, id: string, resizer: keyof typeof RESIZERS, move
       buttons,
       clickCount: type === 'mouseMoved' ? 0 : 1,
     });
+    await frames();
+    await frames();
+  };
   await mouse('mouseMoved', start.x, start.y, 0);
   await record();
   await mouse('mousePressed', start.x, start.y, 1);
@@ -319,7 +324,6 @@ async function drag(side: Side, id: string, resizer: keyof typeof RESIZERS, move
   }
   await mouse('mouseReleased', at.x, at.y, 0);
   const events = await recorded();
-  await frames();
   const style = await t.page.evaluate(id => document.getElementById(id)?.style.cssText, id);
   await hide(side);
   // Off the element, so that the next drag starts from the same hover.
